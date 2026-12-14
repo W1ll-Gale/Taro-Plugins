@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "org.taro.github",
   "name": "GitHub",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "Explore multiple GitHub repositories in your workspace with an interactive branch graph, commits, diffs, code browser, issues, PRs, Actions CI, stats, and native Taro sync.",
   "author": "Taro Contributors",
   "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/github",
@@ -46,10 +46,17 @@
     },
     {
       "key": "target_calendar",
-      "label": "Calendar for milestones (optional)",
+      "label": "Calendar for milestones & releases (optional)",
       "type": "item",
       "scope": "workspace",
       "itemKinds": ["calendar"]
+    },
+    {
+      "key": "target_board",
+      "label": "Board for pinned issues, PRs & commits (optional)",
+      "type": "item",
+      "scope": "workspace",
+      "itemKinds": ["board"]
     }
   ],
   "itemKinds": [

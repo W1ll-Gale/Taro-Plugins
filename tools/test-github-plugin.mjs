@@ -24,6 +24,7 @@ async function loadTsBundle() {
     export * from ${JSON.stringify(path.join(ghSrc, 'diffHighlight.ts'))};
     export * from ${JSON.stringify(path.join(ghSrc, 'markdown.ts'))};
     export * from ${JSON.stringify(path.join(ghSrc, 'charts.ts'))};
+    export * from ${JSON.stringify(path.join(ghSrc, 'logFormat.ts'))};
     export * from ${JSON.stringify(path.join(ghSrc, 'githubApi.ts'))};
     export * from ${JSON.stringify(path.join(ghSrc, 'sync.ts'))};
     `,
@@ -294,6 +295,43 @@ try {
   await mod.handleTaskCompletedEvent(mockTaro, gh, { listId: 'list-1', taskId: tasks[0].id });
   assert.deepEqual(closedOnGitHub, [{ state: 'closed' }]);
   console.log('  ok  ETag 304 caching, private-repo sync guard, idempotent task sync, and close-on-complete');
+
+  // 6. Actions log ANSI stripping, error classification, and code search line lookup
+  const rawLog = [
+    '2026-12-14T14:38:26.450Z ##[group]Run npm test',
+    '2026-12-14T14:38:26.900Z \u001b[32mPASS\u001b[0m scripts/test-a.ts',
+    '2026-12-14T14:38:27.174Z \u001b[31mFAIL\u001b[0m scripts/test-b.ts',
+    '2026-12-14T14:38:27.209Z AssertionError [ERR_ASSERTION]: mismatch',
+  ].join('\n');
+  const parsedLog = mod.parseWorkflowJobLogs(rawLog);
+  assert.equal(parsedLog.totalLines, 4);
+  assert.equal(parsedLog.lines[0].level, 'group');
+  assert.equal(parsedLog.lines[1].text, 'PASS scripts/test-a.ts');
+  assert.equal(parsedLog.errorCount, 2);
+  assert.equal(parsedLog.firstErrorLineNo, 3);
+  assert.equal(mod.findFirstMatchingLine('line1\nconst target = 42;\nline3', 'target'), 2);
+  console.log('  ok  Actions job log ANSI stripping, error highlighting, and search line finder');
+
+  // 7. In-flight GET request deduplication
+  let dedupCalls = 0;
+  const dedupTaro = {
+    ...mockTaro,
+    net: {
+      fetch: async (url) => {
+        dedupCalls++;
+        await new Promise((r) => setTimeout(r, 15));
+        return { status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json', headers: {}, body: JSON.stringify({ ok: true }) };
+      },
+    },
+  };
+  const dedupGh = new mod.GitHubClient(dedupTaro);
+  await Promise.all([
+    dedupGh.request('/repos/octo/demo', { cacheTtlMs: 30_000 }),
+    dedupGh.request('/repos/octo/demo', { cacheTtlMs: 30_000 }),
+    dedupGh.request('/repos/octo/demo', { cacheTtlMs: 30_000 }),
+  ]);
+  assert.equal(dedupCalls, 1, 'concurrent identical GET calls must coalesce into one fetch');
+  console.log('  ok  in-flight GET request deduplication');
 
   console.log('All GitHub plugin tests passed.');
 } finally {

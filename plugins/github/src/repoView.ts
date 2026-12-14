@@ -15,6 +15,7 @@ import {
   renderRefBadges,
 } from './gitGraph';
 import { GitHubApiError, GitHubClient } from './githubApi';
+import { findFirstMatchingLine, renderJobLogsHtml } from './logFormat';
 import { renderMarkdown } from './markdown';
 import {
   buildPrivateRepoFallbackSummary,
@@ -24,6 +25,9 @@ import {
 } from './privacy';
 import {
   draftChangelogNote,
+  loadWarmRepoCache,
+  pinCardToBoard,
+  saveWarmRepoCache,
   syncIssueToTaskList,
   syncMilestonesToCalendar,
   syncReposToTaskList,
@@ -38,14 +42,17 @@ import type {
   GitHubContributorStat,
   GitHubDiffFile,
   GitHubIssue,
+  GitHubLabel,
   GitHubMilestone,
   GitHubPullRequest,
+  GitHubPullRequestReview,
   GitHubRelease,
   GitHubRepo,
   GitHubTag,
   GitHubTreeEntry,
   GitHubUser,
   GitHubWeeklyActivity,
+  GitHubWorkflow,
   GitHubWorkflowJob,
   GitHubWorkflowRun,
   RepoItemConfig,
@@ -77,6 +84,7 @@ interface RepoState {
   viewer: GitHubUser | null;
   activeTab: RepoTabId;
   embedLens: EmbedLensId;
+  embedBranch: string;
   configuring: boolean;
   pickerRepos: GitHubRepo[];
   pickerFilter: string;
@@ -119,6 +127,9 @@ interface RepoState {
   selectedCommitSha: string | null;
   selectedCommitDetail: GitHubCommit | null;
   loadingCommitDetail: boolean;
+  graphCompareSha: string | null;
+  graphCompareResult: GitHubCompareResult | null;
+  loadingGraphCompare: boolean;
 
   // Branches & compare
   compareBase: string;
@@ -138,6 +149,11 @@ interface RepoState {
   codeFilter: string;
   selectedFile: string | null;
   selectedFileContent: string | null;
+  selectedFileImageUrl: string | null;
+  selectedFileHighlightLine: number | null;
+  showFileHistory: boolean;
+  fileHistoryCommits: GitHubCommit[];
+  loadingFileHistory: boolean;
   loadingFile: boolean;
   renderMdPreview: boolean;
   codeLoadedRef: string | null;
@@ -150,6 +166,10 @@ interface RepoState {
   issuesLoaded: boolean;
   loadingIssues: boolean;
   showNewIssueForm: boolean;
+  editingIssue: boolean;
+  repoLabels: GitHubLabel[];
+  repoAssignees: Array<{ login: string }>;
+  triageMetaLoaded: boolean;
   selectedIssueNum: number | null;
   selectedIssueComments: GitHubComment[];
   loadingIssueDetail: boolean;
@@ -162,6 +182,8 @@ interface RepoState {
   loadingPrs: boolean;
   selectedPrNum: number | null;
   selectedPrDetail: GitHubPullRequest | null;
+  selectedPrReviews: GitHubPullRequestReview[];
+  prActionBusy: boolean;
   selectedPrSubTab: 'overview' | 'files' | 'checks';
   selectedPrComments: GitHubComment[];
   selectedPrFiles: GitHubDiffFile[];
@@ -175,6 +197,13 @@ interface RepoState {
   loadingRuns: boolean;
   expandedRunId: number | null;
   runJobs: Record<number, GitHubWorkflowJob[]>;
+  openLogJobId: number | null;
+  jobLogs: Record<number, string>;
+  loadingJobLogId: number | null;
+  workflows: GitHubWorkflow[];
+  workflowsLoaded: boolean;
+  showDispatchForm: boolean;
+  dispatchingWorkflow: boolean;
 }
 
 function ciStatusPill(status: string, conclusion: string | null): string {
@@ -199,6 +228,10 @@ export async function mountRepoView(
   let autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
   let silentRefreshing = false;
   let lastRefreshMs = Date.now();
+  let repoLoadGen = 0;
+  let statsRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingChordG = false;
+  let chordTimer: ReturnType<typeof setTimeout> | null = null;
   const repoImgCache = new Map<string, string>();
 
   const initialData = (await taro.item.getData()) as Partial<RepoItemConfig>;
@@ -208,6 +241,7 @@ export async function mountRepoView(
     viewer: null,
     activeTab: (initialData?.defaultTab as RepoTabId) || 'overview',
     embedLens: (initialData?.embedLens as EmbedLensId) || 'overview',
+    embedBranch: initialData?.embedBranch || '',
     configuring: !(initialData?.owner && initialData?.repo),
     pickerRepos: [],
     pickerFilter: '',
@@ -247,6 +281,9 @@ export async function mountRepoView(
     selectedCommitSha: null,
     selectedCommitDetail: null,
     loadingCommitDetail: false,
+    graphCompareSha: null,
+    graphCompareResult: null,
+    loadingGraphCompare: false,
 
     compareBase: '',
     compareHead: '',
@@ -264,6 +301,11 @@ export async function mountRepoView(
     codeFilter: '',
     selectedFile: null,
     selectedFileContent: null,
+    selectedFileImageUrl: null,
+    selectedFileHighlightLine: null,
+    showFileHistory: false,
+    fileHistoryCommits: [],
+    loadingFileHistory: false,
     loadingFile: false,
     renderMdPreview: true,
     codeLoadedRef: null,
@@ -275,6 +317,10 @@ export async function mountRepoView(
     issuesLoaded: false,
     loadingIssues: false,
     showNewIssueForm: false,
+    editingIssue: false,
+    repoLabels: [],
+    repoAssignees: [],
+    triageMetaLoaded: false,
     selectedIssueNum: null,
     selectedIssueComments: [],
     loadingIssueDetail: false,
@@ -286,6 +332,8 @@ export async function mountRepoView(
     loadingPrs: false,
     selectedPrNum: null,
     selectedPrDetail: null,
+    selectedPrReviews: [],
+    prActionBusy: false,
     selectedPrSubTab: 'overview',
     selectedPrComments: [],
     selectedPrFiles: [],
@@ -298,9 +346,21 @@ export async function mountRepoView(
     loadingRuns: false,
     expandedRunId: null,
     runJobs: {},
+    openLogJobId: null,
+    jobLogs: {},
+    loadingJobLogId: null,
+    workflows: [],
+    workflowsLoaded: false,
+    showDispatchForm: false,
+    dispatchingWorkflow: false,
   };
 
   const resetRepoTransientState = () => {
+    repoLoadGen++;
+    if (statsRetryTimer) {
+      clearTimeout(statsRetryTimer);
+      statsRetryTimer = null;
+    }
     state.repo = null;
     state.repoError = null;
     state.noAccess = false;
@@ -315,6 +375,8 @@ export async function mountRepoView(
     state.graphCommits = [];
     state.selectedCommitSha = null;
     state.selectedCommitDetail = null;
+    state.graphCompareSha = null;
+    state.graphCompareResult = null;
     state.compareResult = null;
     state.branchAheadBehind = {};
     state.milestones = [];
@@ -324,18 +386,32 @@ export async function mountRepoView(
     state.codeLoadedRef = null;
     state.selectedFile = null;
     state.selectedFileContent = null;
+    state.selectedFileImageUrl = null;
+    state.selectedFileHighlightLine = null;
+    state.showFileHistory = false;
+    state.fileHistoryCommits = [];
     state.codePath = '';
     state.issues = [];
     state.issuesLoaded = false;
+    state.editingIssue = false;
+    state.repoLabels = [];
+    state.repoAssignees = [];
+    state.triageMetaLoaded = false;
     state.selectedIssueNum = null;
     state.prs = [];
     state.prsLoaded = false;
     state.selectedPrNum = null;
     state.selectedPrDetail = null;
+    state.selectedPrReviews = [];
     state.runs = [];
     state.runsLoaded = false;
     state.expandedRunId = null;
     state.runJobs = {};
+    state.openLogJobId = null;
+    state.jobLogs = {};
+    state.workflows = [];
+    state.workflowsLoaded = false;
+    state.showDispatchForm = false;
   };
 
   const loadPickerRepos = async () => {
@@ -370,11 +446,45 @@ export async function mountRepoView(
       render();
       return;
     }
+    const gen = ++repoLoadGen;
     state.configuring = false;
-    state.loadingRepo = true;
     state.repoError = null;
     state.noAccess = false;
-    render();
+
+    // Hydrate instantly from encrypted per-user warm cache so reopening a repo paints immediately.
+    if (!bypassCache && !state.repo) {
+      const warm = await loadWarmRepoCache(taro, owner, repoName);
+      if (warm && gen === repoLoadGen && !unmounted) {
+        state.repo = warm.repo;
+        if (warm.languages) state.languages = warm.languages;
+        if (warm.branches?.length) state.branches = warm.branches;
+        if (warm.runs?.length) {
+          state.runs = warm.runs;
+          state.runsLoaded = true;
+        }
+        if (warm.latestCommits?.length) {
+          state.graphCommits = warm.latestCommits;
+          state.activityWeeks = synthesizeWeeklyActivityFromCommits(warm.latestCommits);
+        }
+        if (warm.readme !== undefined) {
+          state.readme = warm.readme;
+          state.readmeLoaded = true;
+        }
+        if (!state.codeRef) state.codeRef = warm.repo.default_branch;
+        if (!state.compareBase) state.compareBase = warm.repo.default_branch;
+        // Seed ETags so the live revalidation below gets free 304 responses when unchanged.
+        const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`;
+        gh.seedWarmEntry(repoPath, warm.repo, warm.etags?.[repoPath]);
+        if (warm.languages) {
+          const langPath = `${repoPath}/languages`;
+          gh.seedWarmEntry(langPath, warm.languages, warm.etags?.[langPath]);
+        }
+        render();
+      }
+    }
+
+    state.loadingRepo = !state.repo;
+    if (state.loadingRepo) render();
 
     try {
       state.signedIn = await gh.hasToken();
@@ -382,7 +492,7 @@ export async function mountRepoView(
         state.viewer = await gh.getViewer().catch(() => null);
       }
       const repo = await gh.getRepo(owner, repoName, bypassCache);
-      if (unmounted) return;
+      if (unmounted || gen !== repoLoadGen) return;
       state.repo = repo;
       if (!state.codeRef) state.codeRef = repo.default_branch;
       if (!state.compareBase) state.compareBase = repo.default_branch;
@@ -390,42 +500,100 @@ export async function mountRepoView(
       // Update encrypted item summary & search text strictly obeying shared-workspace privacy.
       void persistSafeRepoMeta(repo);
 
-      // Load initial overview + branches/commits in parallel.
-      const [langs, branches, tags, commits, act, contribs, runs] = await Promise.all([
-        gh.getLanguages(owner, repoName).catch(() => ({})),
-        gh.listBranches(owner, repoName, 40).catch(() => []),
-        gh.listTags(owner, repoName, 30).catch(() => []),
-        gh.listCommits(owner, repoName, { sha: repo.default_branch, perPage: 35 }).catch(() => []),
-        gh.getCommitActivity(owner, repoName).catch(() => ({ status: 0, weeks: [] })),
-        gh.getContributorsStats(owner, repoName).catch(() => ({ status: 0, contributors: [] })),
-        gh.listWorkflowRuns(owner, repoName, { perPage: 10 }).catch(() => []),
-      ]);
-      if (unmounted) return;
+      const activeEmbedBranch = state.embedBranch || repo.default_branch;
 
-      state.languages = langs;
-      state.branches = branches;
-      state.tags = tags;
-      state.graphCommits = commits;
-      state.activityComputing = act.status === 202;
-      state.activityWeeks = act.weeks.length > 0 ? act.weeks : synthesizeWeeklyActivityFromCommits(commits);
-      state.contributors = contribs.contributors;
-      state.runs = runs;
-      state.runsLoaded = true;
-      if (!state.compareHead && branches.length > 1) {
-        const other = branches.find((b) => b.name !== repo.default_branch);
-        if (other) state.compareHead = other.name;
-      }
+      if (isEmbedded) {
+        // Lightweight Board embed load: skip heavy stats, tags, and README.
+        const [langs, branches, commits, runs] = await Promise.all([
+          gh.getLanguages(owner, repoName).catch(() => state.languages),
+          gh.listBranches(owner, repoName, 15).catch(() => state.branches),
+          gh.listCommits(owner, repoName, { sha: activeEmbedBranch, perPage: 10 }).catch(() => state.graphCommits),
+          gh.listWorkflowRuns(owner, repoName, { branch: state.embedBranch || undefined, perPage: 6 }).catch(() => state.runs),
+        ]);
+        if (unmounted || gen !== repoLoadGen) return;
+        state.languages = langs;
+        state.branches = branches;
+        state.graphCommits = commits;
+        state.activityWeeks = synthesizeWeeklyActivityFromCommits(commits);
+        state.runs = runs;
+        state.runsLoaded = true;
+        void ensureEmbedLensLoaded(state.embedLens);
+      } else {
+        // Stage 1: paint core repo + README + latest commits + CI first.
+        const [commits, runs, langs, branches] = await Promise.all([
+          gh.listCommits(owner, repoName, { sha: repo.default_branch, perPage: 35 }).catch(() => state.graphCommits),
+          gh.listWorkflowRuns(owner, repoName, { perPage: 10 }).catch(() => state.runs),
+          gh.getLanguages(owner, repoName).catch(() => state.languages),
+          gh.listBranches(owner, repoName, 40).catch(() => state.branches),
+        ]);
+        if (unmounted || gen !== repoLoadGen) return;
+        state.graphCommits = commits;
+        state.runs = runs;
+        state.runsLoaded = true;
+        state.languages = langs;
+        state.branches = branches;
+        if (!state.activityWeeks.length && commits.length) {
+          state.activityWeeks = synthesizeWeeklyActivityFromCommits(commits);
+        }
+        if (!state.compareHead && branches.length > 1) {
+          const other = branches.find((b) => b.name !== repo.default_branch);
+          if (other) state.compareHead = other.name;
+        }
+        state.loadingRepo = false;
+        render();
 
-      if (!isEmbedded) {
-        void loadReadme(owner, repoName, repo.default_branch);
+        // Stage 2: fetch README + secondary stats/tags after core is visible.
+        const readmePromise = loadReadme(owner, repoName, repo.default_branch, gen);
         if (state.activeTab !== 'overview') {
           void ensureTabLoaded(state.activeTab);
         }
-      } else {
-        void ensureEmbedLensLoaded(state.embedLens);
+
+        const [tags, act, contribs] = await Promise.all([
+          gh.listTags(owner, repoName, 30).catch(() => state.tags),
+          gh.getCommitActivity(owner, repoName).catch(() => ({ status: 0, weeks: [] })),
+          gh.getContributorsStats(owner, repoName).catch(() => ({ status: 0, contributors: [] })),
+        ]);
+        if (unmounted || gen !== repoLoadGen) return;
+        state.tags = tags;
+        state.activityComputing = act.status === 202;
+        if (act.weeks.length > 0) state.activityWeeks = act.weeks;
+        if (contribs.contributors.length > 0) state.contributors = contribs.contributors;
+
+        // Auto-retry once after 2.5s if GitHub is computing stats (202 Accepted).
+        if (state.activityComputing && !statsRetryTimer) {
+          statsRetryTimer = setTimeout(async () => {
+            statsRetryTimer = null;
+            if (unmounted || gen !== repoLoadGen || !state.repo) return;
+            const [act2, contribs2] = await Promise.all([
+              gh.getCommitActivity(owner, repoName).catch(() => ({ status: 0, weeks: [] })),
+              gh.getContributorsStats(owner, repoName).catch(() => ({ status: 0, contributors: [] })),
+            ]);
+            if (unmounted || gen !== repoLoadGen) return;
+            state.activityComputing = act2.status === 202;
+            if (act2.weeks.length > 0) state.activityWeeks = act2.weeks;
+            if (contribs2.contributors.length > 0) state.contributors = contribs2.contributors;
+            render();
+          }, 2500);
+        }
+
+        await readmePromise;
+        if (unmounted || gen !== repoLoadGen) return;
+
+        // Persist compact per-user encrypted warm cache for fast next open.
+        const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`;
+        void saveWarmRepoCache(taro, owner, repoName, {
+          savedAt: Date.now(),
+          repo,
+          languages: state.languages,
+          branches: state.branches,
+          runs: state.runs,
+          latestCommits: state.graphCommits,
+          readme: state.readme,
+          etags: gh.exportEtags([repoPath, `${repoPath}/languages`]),
+        });
       }
     } catch (err) {
-      if (unmounted) return;
+      if (unmounted || gen !== repoLoadGen) return;
       if (err instanceof GitHubApiError && (err.isNotFound || err.isAuthError)) {
         state.noAccess = true;
         state.repoError = err.message;
@@ -436,20 +604,27 @@ export async function mountRepoView(
         state.repoError = err instanceof Error ? err.message : 'Could not load repository.';
       }
     } finally {
-      lastRefreshMs = Date.now();
-      state.loadingRepo = false;
-      render();
+      if (gen === repoLoadGen) {
+        lastRefreshMs = Date.now();
+        state.loadingRepo = false;
+        render();
+      }
     }
   };
 
-  const loadReadme = async (owner: string, repoName: string, ref: string) => {
+  const loadReadme = async (owner: string, repoName: string, ref: string, gen = repoLoadGen) => {
     try {
-      state.readme = await gh.getReadme(owner, repoName, ref);
+      const next = await gh.getReadme(owner, repoName, ref);
+      if (unmounted || gen !== repoLoadGen) return;
+      state.readme = next;
     } catch {
-      state.readme = null;
+      if (unmounted || gen !== repoLoadGen) return;
+      if (!state.readmeLoaded) state.readme = null;
     } finally {
-      state.readmeLoaded = true;
-      if (!unmounted) render();
+      if (!unmounted && gen === repoLoadGen) {
+        state.readmeLoaded = true;
+        render();
+      }
     }
   };
 
@@ -500,6 +675,8 @@ export async function mountRepoView(
     if (!state.repo) return;
     state.selectedCommitSha = sha;
     state.selectedCommitDetail = null;
+    state.graphCompareSha = null;
+    state.graphCompareResult = null;
     state.loadingCommitDetail = true;
     render();
     try {
@@ -508,6 +685,22 @@ export async function mountRepoView(
       await taro.ui.toast(err instanceof Error ? err.message : 'Could not load commit diff.', 'error');
     } finally {
       state.loadingCommitDetail = false;
+      render();
+    }
+  };
+
+  const loadCommitCompare = async (baseSha: string, headSha: string) => {
+    if (!state.repo || baseSha === headSha) return;
+    state.graphCompareSha = headSha;
+    state.graphCompareResult = null;
+    state.loadingGraphCompare = true;
+    render();
+    try {
+      state.graphCompareResult = await gh.compareRefs(state.repo.owner.login, state.repo.name, baseSha, headSha);
+    } catch (err) {
+      await taro.ui.toast(err instanceof Error ? err.message : 'Could not compare commits.', 'error');
+    } finally {
+      state.loadingGraphCompare = false;
       render();
     }
   };
@@ -572,25 +765,75 @@ export async function mountRepoView(
     render();
   };
 
-  const loadCodeFile = async (filePath: string) => {
+  const isImageFile = (filePath: string): boolean => /\.(png|jpe?g|gif|webp|svg|ico)$/i.test(filePath);
+
+  const loadCodeFile = async (filePath: string, highlightQuery?: string) => {
     if (!state.repo) return;
+    const owner = state.repo.owner.login;
+    const repoName = state.repo.name;
+    const ref = state.codeRef || state.repo.default_branch;
     state.selectedFile = filePath;
     state.selectedFileContent = null;
+    state.selectedFileImageUrl = null;
+    state.selectedFileHighlightLine = null;
+    state.showFileHistory = false;
+    state.fileHistoryCommits = [];
     state.loadingFile = true;
     render();
     try {
-      state.selectedFileContent = await gh.getRawFile(
-        state.repo.owner.login,
-        state.repo.name,
-        filePath,
-        state.codeRef || state.repo.default_branch
-      );
+      if (isImageFile(filePath)) {
+        const cacheKey = `${owner}/${repoName}@${ref}:${filePath}`;
+        const dataUrl = repoImgCache.get(cacheKey) || (await gh.getRepoImageDataUrl(owner, repoName, filePath, ref));
+        if (dataUrl) repoImgCache.set(cacheKey, dataUrl);
+        state.selectedFileImageUrl = dataUrl;
+      } else {
+        const text = await gh.getRawFile(owner, repoName, filePath, ref);
+        state.selectedFileContent = text;
+        if (highlightQuery) {
+          state.selectedFileHighlightLine = findFirstMatchingLine(text, highlightQuery);
+        }
+      }
     } catch (err) {
       state.selectedFileContent = `Error loading file: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
       state.loadingFile = false;
       render();
     }
+  };
+
+  const loadFileHistory = async (filePath: string) => {
+    if (!state.repo) return;
+    state.showFileHistory = true;
+    state.loadingFileHistory = true;
+    render();
+    try {
+      state.fileHistoryCommits = await gh.listCommits(state.repo.owner.login, state.repo.name, {
+        sha: state.codeRef || state.repo.default_branch,
+        path: filePath,
+        perPage: 20,
+      });
+    } catch (err) {
+      await taro.ui.toast(err instanceof Error ? err.message : 'Could not load file history.', 'error');
+    } finally {
+      state.loadingFileHistory = false;
+      render();
+    }
+  };
+
+  const ensureTriageMeta = async () => {
+    if (!state.repo || state.triageMetaLoaded) return;
+    const owner = state.repo.owner.login;
+    const repoName = state.repo.name;
+    const [labels, assignees, milestones] = await Promise.all([
+      gh.listLabels(owner, repoName).catch(() => []),
+      gh.listAssignees(owner, repoName).catch(() => []),
+      state.milestones.length ? Promise.resolve(state.milestones) : gh.listMilestones(owner, repoName, 'open').catch(() => []),
+    ]);
+    state.repoLabels = labels;
+    state.repoAssignees = assignees;
+    if (!state.milestones.length) state.milestones = milestones;
+    state.triageMetaLoaded = true;
+    if (!unmounted) render();
   };
 
   const loadIssues = async () => {
@@ -616,11 +859,15 @@ export async function mountRepoView(
   const loadIssueDetail = async (num: number) => {
     if (!state.repo) return;
     state.selectedIssueNum = num;
+    state.editingIssue = false;
     state.selectedIssueComments = [];
     state.loadingIssueDetail = true;
     render();
     try {
       state.selectedIssueComments = await gh.listIssueComments(state.repo.owner.login, state.repo.name, num);
+      if (state.signedIn && !state.triageMetaLoaded) {
+        void ensureTriageMeta();
+      }
     } catch {
       state.selectedIssueComments = [];
     } finally {
@@ -656,20 +903,23 @@ export async function mountRepoView(
     const repoName = state.repo.name;
     state.selectedPrNum = num;
     state.selectedPrDetail = null;
+    state.selectedPrReviews = [];
     state.selectedPrComments = [];
     state.selectedPrFiles = [];
     state.selectedPrChecks = [];
     state.loadingPrDetail = true;
     render();
     try {
-      const [detail, comments, files] = await Promise.all([
+      const [detail, comments, files, reviews] = await Promise.all([
         gh.getPullRequest(owner, repoName, num),
         gh.listIssueComments(owner, repoName, num),
         gh.listPullRequestFiles(owner, repoName, num),
+        gh.listPullRequestReviews(owner, repoName, num),
       ]);
       state.selectedPrDetail = detail;
       state.selectedPrComments = comments;
       state.selectedPrFiles = files;
+      state.selectedPrReviews = reviews;
       state.selectedPrChecks = await gh.listCheckRuns(owner, repoName, detail.head.sha);
     } catch (err) {
       await taro.ui.toast(err instanceof Error ? err.message : 'Could not load pull request.', 'error');
@@ -677,6 +927,37 @@ export async function mountRepoView(
       state.loadingPrDetail = false;
       render();
     }
+  };
+
+  const loadJobLogs = async (jobId: number) => {
+    if (!state.repo) return;
+    if (state.openLogJobId === jobId) {
+      state.openLogJobId = null;
+      render();
+      return;
+    }
+    state.openLogJobId = jobId;
+    if (state.jobLogs[jobId]) {
+      render();
+      return;
+    }
+    state.loadingJobLogId = jobId;
+    render();
+    try {
+      state.jobLogs[jobId] = await gh.getWorkflowJobLogs(state.repo.owner.login, state.repo.name, jobId);
+    } catch (err) {
+      state.jobLogs[jobId] = `Could not fetch job logs: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      state.loadingJobLogId = null;
+      render();
+    }
+  };
+
+  const loadWorkflows = async () => {
+    if (!state.repo || state.workflowsLoaded) return;
+    state.workflows = await gh.listWorkflows(state.repo.owner.login, state.repo.name);
+    state.workflowsLoaded = true;
+    if (!unmounted) render();
   };
 
   const loadRuns = async () => {
@@ -1013,14 +1294,26 @@ export async function mountRepoView(
             ${repo.private ? `<span class="gh-embed-lock" title="Private repository">${uiIcon('lock', 12)}</span>` : ''}
             ${ciDot}
           </div>
-          <button type="button" class="gh-icon-btn" id="gh-refresh-all" title="Refresh">${uiIcon('refresh', 13)}</button>
+          <div class="gh-row-inline">
+            ${context.itemId ? `<button type="button" class="gh-icon-btn" id="gh-embed-open-full" title="Open full repository view">${uiIcon('external', 13)}</button>` : ''}
+            <button type="button" class="gh-icon-btn" id="gh-refresh-all" title="Refresh">${uiIcon('refresh', 13)}</button>
+          </div>
         </div>
         <div class="gh-embed-lenses">
           ${lenses.map(([id, label]) => `<button type="button" class="gh-embed-lens ${state.embedLens === id ? 'is-active' : ''}" data-embed-lens="${id}">${label}</button>`).join('')}
         </div>
         <div class="gh-embed-body">${body}</div>
         <div class="gh-embed-foot">
-          <span class="gh-branch-chip">${escapeHtml(repo.default_branch)}</span>
+          ${state.branches.length > 1
+            ? `<select id="gh-embed-branch" class="gh-embed-branch-sel" aria-label="Pinned branch">
+                <option value="" ${!state.embedBranch ? 'selected' : ''}>${escapeHtml(repo.default_branch)}</option>
+                ${state.branches
+                  .filter((b) => b.name !== repo.default_branch)
+                  .slice(0, 15)
+                  .map((b) => `<option value="${escapeHtml(b.name)}" ${state.embedBranch === b.name ? 'selected' : ''}>${escapeHtml(b.name)}</option>`)
+                  .join('')}
+              </select>`
+            : `<span class="gh-branch-chip">${escapeHtml(state.embedBranch || repo.default_branch)}</span>`}
           <span class="taro-muted gh-small">Last push <span data-rel-time="${escapeHtml(repo.pushed_at)}">${relativeTime(repo.pushed_at)}</span></span>
         </div>
       </div>
@@ -1290,9 +1583,10 @@ export async function mountRepoView(
               .map((row) => {
                 const c = row.commit;
                 const selected = c.sha === state.selectedCommitSha;
+                const compared = c.sha === state.graphCompareSha;
                 const author = c.author?.login || c.commit.author.name || 'unknown';
                 return `
-                  <div class="gh-graph-row ${selected ? 'is-selected' : ''}" data-commit-sha="${escapeHtml(c.sha)}">
+                  <div class="gh-graph-row ${selected ? 'is-selected' : ''} ${compared ? 'is-compared' : ''}" data-commit-sha="${escapeHtml(c.sha)}" title="Click to inspect · Shift+click another commit to compare">
                     <div class="gh-graph-rail">${renderGraphRowSvg(row, 42, 14)}</div>
                     <div class="gh-graph-body">
                       <div class="gh-graph-msg">
@@ -1305,6 +1599,7 @@ export async function mountRepoView(
                         <code class="gh-sha">${shortSha(c.sha)}</code>
                         <span>${relativeTime(c.commit.author.date)}</span>
                         ${row.isMerge ? '<span class="gh-pill">merge</span>' : ''}
+                        ${compared ? '<span class="gh-pill gh-pill-ok">compare target</span>' : ''}
                       </div>
                     </div>
                   </div>
@@ -1322,6 +1617,46 @@ export async function mountRepoView(
   };
 
   const renderCommitInspector = (repo: GitHubRepo): string => {
+    if (state.graphCompareSha && state.selectedCommitSha) {
+      if (state.loadingGraphCompare || !state.graphCompareResult) {
+        return `<div class="taro-card gh-detail-pane"><div class="gh-empty taro-muted">Comparing ${shortSha(state.selectedCommitSha)}...${shortSha(state.graphCompareSha)}...</div></div>`;
+      }
+      const cmp = state.graphCompareResult;
+      const files = cmp.files || [];
+      return `
+        <div class="taro-card gh-detail-pane">
+          <div class="gh-detail-head">
+            <div>
+              <div class="gh-strong">Compare <code class="gh-sha">${shortSha(state.selectedCommitSha)}</code> … <code class="gh-sha">${shortSha(state.graphCompareSha)}</code></div>
+              <div class="gh-row-sub taro-muted">
+                <span>${cmp.status}</span>
+                <span>· ${cmp.total_commits} commit(s)</span>
+                <span>· ${files.length} file(s) changed</span>
+              </div>
+            </div>
+            <div class="gh-row-inline">
+              <button type="button" class="taro-btn gh-btn-xs" data-ext-url="${escapeHtml(cmp.html_url)}">GitHub</button>
+              <button type="button" class="taro-btn gh-btn-xs" id="gh-clear-graph-compare">Back to commit</button>
+            </div>
+          </div>
+          <div class="gh-files-diff-list">
+            ${files
+              .slice(0, 30)
+              .map((f, idx) => `
+                <details class="gh-file-diff" ${idx < 4 ? 'open' : ''}>
+                  <summary class="gh-file-diff-head">
+                    <span class="gh-file-status gh-st-${escapeHtml(f.status)}">${escapeHtml(f.status)}</span>
+                    <code class="gh-file-name">${escapeHtml(f.filename)}</code>
+                    <span class="gh-file-delta"><span class="gh-add">+${f.additions}</span> <span class="gh-del">-${f.deletions}</span></span>
+                  </summary>
+                  ${renderUnifiedDiffHtml(f.patch, f.filename, 180)}
+                </details>
+              `)
+              .join('')}
+          </div>
+        </div>
+      `;
+    }
     if (state.loadingCommitDetail || !state.selectedCommitDetail) {
       return `<div class="taro-card gh-detail-pane"><div class="gh-empty taro-muted">Loading commit diff...</div></div>`;
     }
@@ -1343,11 +1678,13 @@ export async function mountRepoView(
             </div>
           </div>
           <div class="gh-row-inline">
+            <button type="button" class="taro-btn gh-btn-xs" id="gh-commit-to-board">Pin to Board</button>
             <button type="button" class="taro-btn gh-btn-xs" id="gh-commit-to-note">Save Note</button>
             <button type="button" class="taro-btn gh-btn-xs" data-ext-url="${escapeHtml(c.html_url)}">GitHub</button>
             <button type="button" class="taro-btn gh-btn-xs" id="gh-close-commit">Close</button>
           </div>
         </div>
+        <div class="taro-muted gh-small">Tip: Shift+click any other commit in the graph to compare the range.</div>
         ${c.commit.message.includes('\n') ? `<pre class="gh-commit-fullmsg">${escapeHtml(c.commit.message)}</pre>` : ''}
         <div class="gh-diff-stats">
           <span><strong>${files.length}</strong> file(s) changed</span>
@@ -1592,15 +1929,36 @@ export async function mountRepoView(
               <code class="gh-strong">${escapeHtml(state.selectedFile)}</code>
               <div class="gh-row-inline">
                 ${isMd ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-md-view">${state.renderMdPreview ? 'Raw code' : 'Rendered'}</button>` : ''}
-                <button type="button" class="taro-btn gh-btn-xs" id="gh-copy-file">Copy</button>
-                <button type="button" class="taro-btn gh-btn-xs" id="gh-file-to-note">Save to Note</button>
+                <button type="button" class="taro-btn gh-btn-xs ${state.showFileHistory ? 'taro-btn-primary' : ''}" id="gh-toggle-file-history">History</button>
+                ${!state.selectedFileImageUrl ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-copy-file">Copy</button>` : ''}
+                ${!state.selectedFileImageUrl ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-file-to-note">Save to Note</button>` : ''}
               </div>
             </div>
-            ${state.loadingFile
+            ${state.showFileHistory ? `
+              <div class="gh-file-history">
+                <div class="gh-subhead">Commit history for ${escapeHtml(state.selectedFile)}</div>
+                ${state.loadingFileHistory ? '<div class="taro-muted gh-small">Loading file history...</div>' : ''}
+                ${!state.loadingFileHistory && !state.fileHistoryCommits.length ? '<div class="taro-muted gh-small">No commits found.</div>' : ''}
+                <div class="gh-list">
+                  ${state.fileHistoryCommits
+                    .map((c) => `
+                      <div class="gh-list-row" data-jump-commit="${escapeHtml(c.sha)}">
+                        <div class="gh-list-main">
+                          <div class="gh-strong gh-small">${escapeHtml(firstLine(c.commit.message))}</div>
+                          <div class="gh-row-sub taro-muted"><code class="gh-sha">${shortSha(c.sha)}</code><span>${escapeHtml(c.author?.login || c.commit.author.name)}</span><span>· ${relativeTime(c.commit.author.date)}</span></div>
+                        </div>
+                      </div>
+                    `)
+                    .join('')}
+                </div>
+              </div>
+            ` : state.loadingFile
               ? '<div class="gh-empty taro-muted">Loading file...</div>'
-              : isMd && state.renderMdPreview
-                ? renderMarkdown(state.selectedFileContent)
-                : renderCodeViewerHtml(state.selectedFileContent || '', state.selectedFile)}
+              : state.selectedFileImageUrl
+                ? `<div class="gh-code-img-wrap"><img src="${state.selectedFileImageUrl}" alt="${escapeHtml(state.selectedFile)}" class="gh-code-img" /></div>`
+                : isMd && state.renderMdPreview
+                  ? renderMarkdown(state.selectedFileContent)
+                  : renderCodeViewerHtml(state.selectedFileContent || '', state.selectedFile, 1200, state.selectedFileHighlightLine)}
           ` : '<div class="gh-empty taro-muted">Select a file from the repository tree to inspect its contents.</div>'}
         </div>
       </div>
@@ -1686,14 +2044,65 @@ export async function mountRepoView(
               </div>
               <div class="gh-row-inline">
                 <button type="button" class="taro-btn gh-btn-xs" id="gh-issue-to-task">+ Task</button>
+                <button type="button" class="taro-btn gh-btn-xs" id="gh-issue-to-board">Pin to Board</button>
                 <button type="button" class="taro-btn gh-btn-xs" id="gh-issue-to-note">Note</button>
+                ${state.signedIn ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-issue-edit-toggle">${state.editingIssue ? 'Cancel' : 'Edit'}</button>` : ''}
                 ${state.signedIn ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-issue-toggle-state">${selected.state === 'open' ? 'Close' : 'Reopen'}</button>` : ''}
                 <button type="button" class="taro-btn gh-btn-xs" data-ext-url="${escapeHtml(selected.html_url)}">GitHub</button>
                 <button type="button" class="taro-btn gh-btn-xs" id="gh-close-issue-pane">✕</button>
               </div>
             </div>
             ${selected.labels.length ? `<div class="gh-topics">${selected.labels.map((l) => renderLabelPill(l.name, l.color)).join('')}</div>` : ''}
-            <div class="gh-detail-body">${renderMarkdown(selected.body)}</div>
+            ${state.editingIssue ? `
+              <div class="gh-form-card">
+                <input id="gh-edit-issue-title" class="taro-input" value="${escapeHtml(selected.title)}" />
+                <textarea id="gh-edit-issue-body" class="taro-input" rows="5">${escapeHtml(selected.body || '')}</textarea>
+                <div class="gh-row-inline">
+                  <button type="button" class="taro-btn taro-btn-primary gh-btn-sm" id="gh-edit-issue-save">Save changes</button>
+                  <button type="button" class="taro-btn gh-btn-sm" id="gh-issue-edit-cancel">Cancel</button>
+                </div>
+              </div>
+            ` : `<div class="gh-detail-body">${renderMarkdown(selected.body)}</div>`}
+
+            ${state.signedIn ? `
+              <details class="gh-triage-box">
+                <summary class="gh-triage-summary">
+                  <span>Triage (labels, assignees, milestone)</span>
+                  <span class="taro-muted gh-small">${selected.assignees?.map((a) => `@${a.login}`).join(', ') || 'Unassigned'}${selected.milestone ? ` · ${escapeHtml(selected.milestone.title)}` : ''}</span>
+                </summary>
+                <div class="gh-triage-body">
+                  ${state.repoLabels.length ? `
+                    <div class="gh-triage-section">
+                      <span class="gh-small gh-strong">Labels</span>
+                      <div class="gh-topics">
+                        ${state.repoLabels.slice(0, 24).map((l) => {
+                          const active = selected.labels.some((sl) => sl.name === l.name);
+                          return `<button type="button" class="gh-triage-chip ${active ? 'is-on' : ''}" data-triage-label="${escapeHtml(l.name)}" style="--lbl:#${escapeHtml(l.color)}">${active ? '✓ ' : ''}${escapeHtml(l.name)}</button>`;
+                        }).join('')}
+                      </div>
+                    </div>
+                  ` : ''}
+                  ${state.repoAssignees.length ? `
+                    <div class="gh-triage-section">
+                      <span class="gh-small gh-strong">Assignees</span>
+                      <div class="gh-topics">
+                        ${state.repoAssignees.slice(0, 14).map((a) => {
+                          const active = Boolean(selected.assignees?.some((sa) => sa.login === a.login));
+                          return `<button type="button" class="gh-triage-chip ${active ? 'is-on' : ''}" data-triage-assignee="${escapeHtml(a.login)}">${active ? '✓ ' : ''}@${escapeHtml(a.login)}</button>`;
+                        }).join('')}
+                      </div>
+                    </div>
+                  ` : ''}
+                  <div class="gh-triage-section">
+                    <span class="gh-small gh-strong">Milestone</span>
+                    <select id="gh-triage-milestone" class="taro-input gh-select-sm">
+                      <option value="">No milestone</option>
+                      ${state.milestones.map((m) => `<option value="${m.number}" ${selected.milestone?.number === m.number ? 'selected' : ''}>${escapeHtml(m.title)}</option>`).join('')}
+                    </select>
+                  </div>
+                </div>
+              </details>
+            ` : ''}
 
             <div class="gh-subhead gh-mt-10">Comments (${state.selectedIssueComments.length})</div>
             ${state.loadingIssueDetail ? '<div class="taro-muted gh-small">Loading comments...</div>' : ''}
@@ -1793,10 +2202,38 @@ export async function mountRepoView(
                 </div>
                 <div class="gh-row-inline">
                   <button type="button" class="taro-btn gh-btn-xs" id="gh-pr-to-task">+ Review task</button>
+                  <button type="button" class="taro-btn gh-btn-xs" id="gh-pr-to-board">Pin to Board</button>
                   <button type="button" class="taro-btn gh-btn-xs" data-ext-url="${escapeHtml(detail.html_url)}">GitHub</button>
                   <button type="button" class="taro-btn gh-btn-xs" id="gh-close-pr-pane">✕</button>
                 </div>
               </div>
+
+              ${state.selectedPrReviews.length ? `
+                <div class="gh-topics">
+                  ${state.selectedPrReviews
+                    .filter((r) => r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED')
+                    .slice(-6)
+                    .map((r) => `<span class="gh-pill ${r.state === 'APPROVED' ? 'gh-pill-ok' : 'gh-pill-fail'}">${escapeHtml(r.user?.login || 'reviewer')}: ${r.state === 'APPROVED' ? 'approved' : 'changes requested'}</span>`)
+                    .join('')}
+                </div>
+              ` : ''}
+
+              ${state.signedIn && detail.state === 'open' && !detail.merged ? `
+                <div class="gh-pr-actions-bar">
+                  <div class="gh-row-inline">
+                    <select id="gh-pr-merge-method" class="taro-input gh-select-xs">
+                      <option value="squash">Squash &amp; merge</option>
+                      <option value="merge">Create merge commit</option>
+                      <option value="rebase">Rebase &amp; merge</option>
+                    </select>
+                    <button type="button" class="taro-btn taro-btn-primary gh-btn-xs" id="gh-pr-merge-btn" ${state.prActionBusy || detail.draft ? 'disabled' : ''}>${detail.draft ? 'Draft PR' : 'Merge PR'}</button>
+                  </div>
+                  <div class="gh-row-inline">
+                    <button type="button" class="taro-btn gh-btn-xs" id="gh-pr-approve-btn" ${state.prActionBusy ? 'disabled' : ''}>Approve</button>
+                    <button type="button" class="taro-btn gh-btn-xs gh-btn-danger" id="gh-pr-reqchanges-btn" ${state.prActionBusy ? 'disabled' : ''}>Request changes</button>
+                  </div>
+                </div>
+              ` : ''}
 
               <div class="gh-tabs gh-tabs-compact gh-mt-8">
                 <button type="button" class="gh-tab ${state.selectedPrSubTab === 'overview' ? 'is-active' : ''}" data-pr-sub="overview">Conversation (${state.selectedPrComments.length})</button>
@@ -1877,7 +2314,27 @@ export async function mountRepoView(
         <button type="button" class="taro-btn gh-btn-sm" id="gh-runs-reload" ${state.loadingRuns ? 'disabled' : ''}>
           ${state.loadingRuns ? 'Refreshing...' : 'Refresh runs'}
         </button>
+        ${state.signedIn ? `<button type="button" class="taro-btn taro-btn-primary gh-btn-sm" id="gh-dispatch-toggle">${state.showDispatchForm ? 'Cancel' : 'Run workflow'}</button>` : ''}
       </div>
+
+      ${state.showDispatchForm ? `
+        <div class="taro-card gh-form-card">
+          <div class="gh-strong gh-small">Trigger workflow_dispatch run</div>
+          ${!state.workflowsLoaded ? '<div class="taro-muted gh-small">Loading workflows...</div>' : !state.workflows.length ? '<div class="taro-muted gh-small">No active workflows found.</div>' : `
+            <div class="gh-row-inline">
+              <select id="gh-dispatch-wf" class="taro-input gh-select-sm">
+                ${state.workflows.map((w) => `<option value="${w.id}">${escapeHtml(w.name)} (${escapeHtml(w.path.split('/').pop() || w.path)})</option>`).join('')}
+              </select>
+              <select id="gh-dispatch-ref" class="taro-input gh-select-xs">
+                ${state.branches.map((b) => `<option value="${escapeHtml(b.name)}" ${b.name === state.repo?.default_branch ? 'selected' : ''}>${escapeHtml(b.name)}</option>`).join('')}
+              </select>
+              <button type="button" class="taro-btn taro-btn-primary gh-btn-sm" id="gh-dispatch-submit" ${state.dispatchingWorkflow ? 'disabled' : ''}>${state.dispatchingWorkflow ? 'Starting...' : 'Run'}</button>
+            </div>
+            <input id="gh-dispatch-inputs" class="taro-input" placeholder='Optional JSON inputs, e.g. {"environment":"staging"}' />
+          `}
+        </div>
+      ` : ''}
+
       <div class="taro-card">
         ${state.loadingRuns && !state.runs.length ? '<div class="gh-empty taro-muted">Loading Actions workflow runs...</div>' : ''}
         ${!state.loadingRuns && !state.runs.length ? '<div class="gh-empty taro-muted">No workflow runs found for this repository.</div>' : ''}
@@ -1905,30 +2362,40 @@ export async function mountRepoView(
                     </div>
                     <div class="gh-row-inline">
                       ${state.signedIn && run.conclusion === 'failure' ? `<button type="button" class="taro-btn gh-btn-xs" data-rerun-id="${run.id}">Re-run failed</button>` : ''}
-                      <button type="button" class="taro-btn gh-btn-xs" data-ext-url="${escapeHtml(run.html_url)}">Logs</button>
+                      <button type="button" class="taro-btn gh-btn-xs" data-ext-url="${escapeHtml(run.html_url)}">GitHub</button>
                     </div>
                   </div>
                   ${expanded ? `
                     <div class="gh-run-jobs">
                       ${!jobs ? '<div class="taro-muted gh-small">Loading jobs...</div>' : jobs
-                        .map((j) => `
-                          <div class="gh-job-row">
-                            <div class="gh-row-inline">
-                              ${ciStatusPill(j.status, j.conclusion)}
-                              <span class="gh-strong">${escapeHtml(j.name)}</span>
-                              <span class="taro-muted gh-small">${formatDurationMs(j.started_at, j.completed_at)}</span>
-                            </div>
-                            ${j.steps?.length ? `
-                              <div class="gh-job-steps">
-                                ${j.steps
-                                  .filter((st) => st.conclusion === 'failure' || st.status === 'in_progress')
-                                  .slice(0, 6)
-                                  .map((st) => `<div class="gh-step-row">${ciStatusPill(st.status, st.conclusion)} <span>${escapeHtml(st.name)}</span></div>`)
-                                  .join('')}
+                        .map((j) => {
+                          const logOpen = state.openLogJobId === j.id;
+                          const logLoading = state.loadingJobLogId === j.id;
+                          return `
+                            <div class="gh-job-row">
+                              <div class="gh-job-head">
+                                <div class="gh-row-inline">
+                                  ${ciStatusPill(j.status, j.conclusion)}
+                                  <span class="gh-strong">${escapeHtml(j.name)}</span>
+                                  <span class="taro-muted gh-small">${formatDurationMs(j.started_at, j.completed_at)}</span>
+                                </div>
+                                <div class="gh-row-inline">
+                                  <button type="button" class="taro-btn gh-btn-xs" data-view-job-log="${j.id}">${logOpen ? 'Hide log' : 'View log'}</button>
+                                </div>
                               </div>
-                            ` : ''}
-                          </div>
-                        `)
+                              ${j.steps?.length ? `
+                                <div class="gh-job-steps">
+                                  ${j.steps
+                                    .filter((st) => st.conclusion === 'failure' || st.status === 'in_progress')
+                                    .slice(0, 6)
+                                    .map((st) => `<div class="gh-step-row">${ciStatusPill(st.status, st.conclusion)} <span>${escapeHtml(st.name)}</span></div>`)
+                                    .join('')}
+                                </div>
+                              ` : ''}
+                              ${logOpen ? (logLoading ? '<div class="taro-muted gh-small gh-mt-8">Fetching job log...</div>' : renderJobLogsHtml(state.jobLogs[j.id] || '', j.id)) : ''}
+                            </div>
+                          `;
+                        })
                         .join('')}
                     </div>
                   ` : ''}
@@ -1941,28 +2408,53 @@ export async function mountRepoView(
     `;
   };
 
-  // ---- Main Render ----
+  // ---- Main Render (scroll-preserving) ----
+
+  const SCROLL_SELECTORS = ['.gh-tree-list', '.gh-embed-body', '.gh-log-scroll'];
 
   const render = () => {
     if (unmounted) return;
     cleanupAuth?.();
     cleanupAuth = null;
 
+    // Snapshot scroll offsets before updating DOM so list/tree clicks never jump.
+    const docScrollY = window.scrollY;
+    const savedScrolls = new Map<string, number>();
+    for (const sel of SCROLL_SELECTORS) {
+      const node = root.querySelector<HTMLElement>(sel);
+      if (node && node.scrollTop > 0) savedScrolls.set(sel, node.scrollTop);
+    }
+
+    const finishRender = () => {
+      bindEvents();
+      if (!isEmbedded && docScrollY > 0) {
+        window.scrollTo(0, docScrollY);
+      }
+      for (const [sel, top] of savedScrolls) {
+        const node = root.querySelector<HTMLElement>(sel);
+        if (node) node.scrollTop = top;
+      }
+      if (state.activeTab === 'code' && state.selectedFileHighlightLine) {
+        const hlRow = root.querySelector<HTMLElement>(`[data-code-line="${state.selectedFileHighlightLine}"]`);
+        hlRow?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    };
+
     if (isEmbedded) {
       root.innerHTML = renderEmbedCard();
-      bindEvents();
+      finishRender();
       return;
     }
 
     if (state.configuring) {
       root.innerHTML = renderSetupView();
-      bindEvents();
+      finishRender();
       return;
     }
 
     if (state.noAccess) {
       root.innerHTML = renderNoAccessView();
-      bindEvents();
+      finishRender();
       return;
     }
 
@@ -1981,7 +2473,7 @@ export async function mountRepoView(
           </div>
         </div>
       `;
-      bindEvents();
+      finishRender();
       return;
     }
 
@@ -1997,6 +2489,8 @@ export async function mountRepoView(
     ];
 
     const isSharedPrivate = repo.private && !isPersonal;
+    const rl = gh.getRateLimit();
+    const lowRateLimit = rl && rl.remaining < 100 ? formatRateLimitDetails(rl) : null;
 
     let tabBody = '';
     if (state.activeTab === 'overview') tabBody = renderOverviewTab(repo);
@@ -2038,6 +2532,12 @@ export async function mountRepoView(
             </div>
           </header>
 
+          ${lowRateLimit ? `
+            <div class="gh-alert gh-alert-warn">
+              <strong>GitHub API rate limit running low:</strong> ${escapeHtml(lowRateLimit.short)} requests remaining (${escapeHtml(lowRateLimit.resetText)}). Unchanged cached checks (<code>304</code>) do not consume requests.
+            </div>
+          ` : ''}
+
           ${isSharedPrivate ? `
             <div class="gh-privacy-bar">
               <span><strong>Private repository (live per-member view):</strong> content is fetched with your own GitHub sign-in and is not cached in shared workspace storage.</span>
@@ -2061,7 +2561,7 @@ export async function mountRepoView(
       </div>
     `;
 
-    bindEvents();
+    finishRender();
     void hydrateRepoImages();
   };
 
@@ -2246,6 +2746,7 @@ export async function mountRepoView(
         const filePath = el.dataset.jumpFile;
         if (!filePath || !state.repo) return;
         const ref = state.codeRef || state.repo.default_branch;
+        const queryHint = state.repoSearchQuery.trim() || undefined;
         state.activeTab = 'code';
         const parts = filePath.split('/');
         parts.pop();
@@ -2254,7 +2755,7 @@ export async function mountRepoView(
         if (state.codeLoadedRef !== ref) {
           await loadCodeTree(ref);
         }
-        await loadCodeFile(filePath);
+        await loadCodeFile(filePath, queryHint);
       });
     });
 
@@ -2336,7 +2837,27 @@ export async function mountRepoView(
       }
     });
 
-    // Embed lens switch
+    // Embed lens switch, pinned branch & open full repo
+    root.querySelector('#gh-embed-open-full')?.addEventListener('click', () => {
+      if (context.itemId) void taro.ui.openItem(context.itemId);
+    });
+    root.querySelector<HTMLSelectElement>('#gh-embed-branch')?.addEventListener('change', async (ev) => {
+      const nextBranch = (ev.target as HTMLSelectElement).value;
+      state.embedBranch = nextBranch;
+      if (context.canEdit) void taro.item.setData({ embedBranch: nextBranch || undefined }).catch(() => {});
+      if (state.repo) {
+        const owner = state.repo.owner.login;
+        const repoName = state.repo.name;
+        const [commits, runs] = await Promise.all([
+          gh.listCommits(owner, repoName, { sha: nextBranch || state.repo.default_branch, perPage: 10 }).catch(() => state.graphCommits),
+          gh.listWorkflowRuns(owner, repoName, { branch: nextBranch || undefined, perPage: 6 }).catch(() => state.runs),
+        ]);
+        state.graphCommits = commits;
+        state.activityWeeks = synthesizeWeeklyActivityFromCommits(commits);
+        state.runs = runs;
+        render();
+      }
+    });
     root.querySelectorAll<HTMLButtonElement>('[data-embed-lens]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const lens = btn.dataset.embedLens as EmbedLensId;
@@ -2405,16 +2926,47 @@ export async function mountRepoView(
     });
 
     root.querySelectorAll<HTMLElement>('[data-commit-sha]').forEach((el) => {
-      el.addEventListener('click', () => {
+      el.addEventListener('click', (ev) => {
         const sha = el.dataset.commitSha;
-        if (sha) void loadCommitDetail(sha);
+        if (!sha) return;
+        if (ev.shiftKey && state.selectedCommitSha && state.selectedCommitSha !== sha) {
+          void loadCommitCompare(sha, state.selectedCommitSha);
+          return;
+        }
+        void loadCommitDetail(sha);
       });
+    });
+
+    root.querySelector('#gh-clear-graph-compare')?.addEventListener('click', () => {
+      state.graphCompareSha = null;
+      state.graphCompareResult = null;
+      render();
     });
 
     root.querySelector('#gh-close-commit')?.addEventListener('click', () => {
       state.selectedCommitSha = null;
       state.selectedCommitDetail = null;
+      state.graphCompareSha = null;
+      state.graphCompareResult = null;
       render();
+    });
+
+    root.querySelector('#gh-commit-to-board')?.addEventListener('click', async () => {
+      if (!state.repo || !state.selectedCommitDetail) return;
+      const c = state.selectedCommitDetail;
+      try {
+        const pinned = await pinCardToBoard(taro, {
+          repoFullName: state.repo.full_name,
+          isPrivate: state.repo.private,
+          heading: `${state.repo.name} · ${shortSha(c.sha)}`,
+          details: `${firstLine(c.commit.message)}\nBy ${c.author?.login || c.commit.author.name}${c.stats ? ` (+${c.stats.additions} / -${c.stats.deletions})` : ''}`,
+          url: c.html_url,
+          color: '#f1f5f9',
+        });
+        if (pinned) await taro.ui.toast(`Pinned commit to "${pinned.boardTitle}".`, 'success');
+      } catch (err) {
+        await taro.ui.toast(err instanceof Error ? err.message : 'Could not pin to Board.', 'error');
+      }
     });
 
     root.querySelector('#gh-commit-to-note')?.addEventListener('click', async () => {
@@ -2521,6 +3073,15 @@ export async function mountRepoView(
       state.renderMdPreview = !state.renderMdPreview;
       render();
     });
+    root.querySelector('#gh-toggle-file-history')?.addEventListener('click', () => {
+      if (!state.selectedFile) return;
+      if (state.showFileHistory) {
+        state.showFileHistory = false;
+        render();
+      } else {
+        void loadFileHistory(state.selectedFile);
+      }
+    });
     root.querySelector('#gh-copy-file')?.addEventListener('click', async () => {
       if (!state.selectedFileContent) return;
       try {
@@ -2623,6 +3184,98 @@ export async function mountRepoView(
       await syncIssueToTaskList(taro, listId, state.repo.owner.login, state.repo.name, iss);
       await taro.ui.toast(`Synced #${iss.number} to your Task List.`, 'success');
     });
+    root.querySelector('#gh-issue-to-board')?.addEventListener('click', async () => {
+      if (!state.repo || !state.selectedIssueNum) return;
+      const iss = state.issues.find((i) => i.number === state.selectedIssueNum);
+      if (!iss) return;
+      try {
+        const lbls = iss.labels.length ? `\nLabels: ${iss.labels.map((l) => l.name).join(', ')}` : '';
+        const pinned = await pinCardToBoard(taro, {
+          repoFullName: state.repo.full_name,
+          isPrivate: state.repo.private,
+          heading: `#${iss.number} ${iss.title}`,
+          details: `${state.repo.full_name} (${iss.state})${lbls}`,
+          url: iss.html_url,
+          color: '#fef9c3',
+        });
+        if (pinned) await taro.ui.toast(`Pinned #${iss.number} to "${pinned.boardTitle}".`, 'success');
+      } catch (err) {
+        await taro.ui.toast(err instanceof Error ? err.message : 'Could not pin to Board.', 'error');
+      }
+    });
+    root.querySelector('#gh-issue-edit-toggle')?.addEventListener('click', () => {
+      state.editingIssue = !state.editingIssue;
+      render();
+    });
+    root.querySelector('#gh-issue-edit-cancel')?.addEventListener('click', () => {
+      state.editingIssue = false;
+      render();
+    });
+    root.querySelector('#gh-edit-issue-save')?.addEventListener('click', async () => {
+      if (!state.repo || !state.selectedIssueNum) return;
+      const title = (root.querySelector<HTMLInputElement>('#gh-edit-issue-title')?.value || '').trim();
+      const body = root.querySelector<HTMLTextAreaElement>('#gh-edit-issue-body')?.value || '';
+      if (!title) {
+        await taro.ui.toast('Issue title cannot be empty.', 'error');
+        return;
+      }
+      try {
+        const updated = await gh.updateIssue(state.repo.owner.login, state.repo.name, state.selectedIssueNum, { title, body });
+        state.issues = state.issues.map((i) => (i.number === updated.number ? updated : i));
+        state.editingIssue = false;
+        await taro.ui.toast(`Updated issue #${updated.number}.`, 'success');
+        render();
+      } catch (err) {
+        await taro.ui.toast(err instanceof Error ? err.message : 'Could not update issue.', 'error');
+      }
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-triage-label]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!state.repo || !state.selectedIssueNum) return;
+        const iss = state.issues.find((i) => i.number === state.selectedIssueNum);
+        const label = btn.dataset.triageLabel;
+        if (!iss || !label) return;
+        const cur = iss.labels.map((l) => l.name);
+        const next = cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label];
+        try {
+          const updated = await gh.updateIssue(state.repo.owner.login, state.repo.name, iss.number, { labels: next });
+          state.issues = state.issues.map((i) => (i.number === updated.number ? updated : i));
+          render();
+        } catch (err) {
+          await taro.ui.toast(err instanceof Error ? err.message : 'Could not update labels.', 'error');
+        }
+      });
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-triage-assignee]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!state.repo || !state.selectedIssueNum) return;
+        const iss = state.issues.find((i) => i.number === state.selectedIssueNum);
+        const login = btn.dataset.triageAssignee;
+        if (!iss || !login) return;
+        const cur = (iss.assignees || []).map((a) => a.login);
+        const next = cur.includes(login) ? cur.filter((x) => x !== login) : [...cur, login];
+        try {
+          const updated = await gh.updateIssue(state.repo.owner.login, state.repo.name, iss.number, { assignees: next });
+          state.issues = state.issues.map((i) => (i.number === updated.number ? updated : i));
+          render();
+        } catch (err) {
+          await taro.ui.toast(err instanceof Error ? err.message : 'Could not update assignees.', 'error');
+        }
+      });
+    });
+    root.querySelector<HTMLSelectElement>('#gh-triage-milestone')?.addEventListener('change', async (ev) => {
+      if (!state.repo || !state.selectedIssueNum) return;
+      const val = (ev.target as HTMLSelectElement).value;
+      const milestone = val ? Number(val) : null;
+      try {
+        const updated = await gh.updateIssue(state.repo.owner.login, state.repo.name, state.selectedIssueNum, { milestone });
+        state.issues = state.issues.map((i) => (i.number === updated.number ? updated : i));
+        await taro.ui.toast(milestone ? 'Milestone assigned.' : 'Milestone cleared.', 'success');
+        render();
+      } catch (err) {
+        await taro.ui.toast(err instanceof Error ? err.message : 'Could not update milestone.', 'error');
+      }
+    });
     root.querySelector('#gh-issue-to-note')?.addEventListener('click', async () => {
       if (!state.repo || !state.selectedIssueNum) return;
       const iss = state.issues.find((i) => i.number === state.selectedIssueNum);
@@ -2702,6 +3355,86 @@ export async function mountRepoView(
         render();
       });
     });
+    root.querySelector('#gh-pr-to-board')?.addEventListener('click', async () => {
+      if (!state.repo || !state.selectedPrDetail) return;
+      const pr = state.selectedPrDetail;
+      try {
+        const pinned = await pinCardToBoard(taro, {
+          repoFullName: state.repo.full_name,
+          isPrivate: state.repo.private,
+          heading: `PR #${pr.number}: ${pr.title}`,
+          details: `${pr.head.ref} → ${pr.base.ref} (+${pr.additions ?? 0} / -${pr.deletions ?? 0})`,
+          url: pr.html_url,
+          color: '#e0e7ff',
+        });
+        if (pinned) await taro.ui.toast(`Pinned PR #${pr.number} to "${pinned.boardTitle}".`, 'success');
+      } catch (err) {
+        await taro.ui.toast(err instanceof Error ? err.message : 'Could not pin PR to Board.', 'error');
+      }
+    });
+    root.querySelector('#gh-pr-approve-btn')?.addEventListener('click', async () => {
+      if (!state.repo || !state.selectedPrNum) return;
+      const body = (root.querySelector<HTMLTextAreaElement>('#gh-pr-comment-input')?.value || '').trim();
+      state.prActionBusy = true;
+      render();
+      try {
+        await gh.submitPullRequestReview(state.repo.owner.login, state.repo.name, state.selectedPrNum, {
+          event: 'APPROVE',
+          body,
+        });
+        await taro.ui.toast(`Approved PR #${state.selectedPrNum}.`, 'success');
+        await loadPrDetail(state.selectedPrNum);
+      } catch (err) {
+        await taro.ui.toast(err instanceof Error ? err.message : 'Could not approve PR.', 'error');
+      } finally {
+        state.prActionBusy = false;
+        render();
+      }
+    });
+    root.querySelector('#gh-pr-reqchanges-btn')?.addEventListener('click', async () => {
+      if (!state.repo || !state.selectedPrNum) return;
+      const body = (root.querySelector<HTMLTextAreaElement>('#gh-pr-comment-input')?.value || '').trim();
+      if (!body) {
+        await taro.ui.toast('Write a note in the comment box first before requesting changes.', 'info');
+        root.querySelector<HTMLTextAreaElement>('#gh-pr-comment-input')?.focus();
+        return;
+      }
+      state.prActionBusy = true;
+      render();
+      try {
+        await gh.submitPullRequestReview(state.repo.owner.login, state.repo.name, state.selectedPrNum, {
+          event: 'REQUEST_CHANGES',
+          body,
+        });
+        await taro.ui.toast(`Requested changes on PR #${state.selectedPrNum}.`, 'success');
+        await loadPrDetail(state.selectedPrNum);
+      } catch (err) {
+        await taro.ui.toast(err instanceof Error ? err.message : 'Could not submit review.', 'error');
+      } finally {
+        state.prActionBusy = false;
+        render();
+      }
+    });
+    root.querySelector('#gh-pr-merge-btn')?.addEventListener('click', async () => {
+      if (!state.repo || !state.selectedPrDetail) return;
+      const pr = state.selectedPrDetail;
+      const method = (root.querySelector<HTMLSelectElement>('#gh-pr-merge-method')?.value || 'squash') as 'merge' | 'squash' | 'rebase';
+      const ok = await taro.ui.confirm(`Merge PR #${pr.number} ("${pr.title}") into ${pr.base.ref} using ${method}?`);
+      if (!ok) return;
+      state.prActionBusy = true;
+      render();
+      try {
+        await gh.mergePullRequest(state.repo.owner.login, state.repo.name, pr.number, { mergeMethod: method });
+        await taro.ui.toast(`Merged PR #${pr.number}.`, 'success');
+        await loadPrs();
+        await loadPrDetail(pr.number);
+      } catch (err) {
+        await taro.ui.toast(err instanceof Error ? err.message : 'Merge failed.', 'error');
+      } finally {
+        state.prActionBusy = false;
+        render();
+      }
+    });
     root.querySelector('#gh-pr-to-task')?.addEventListener('click', async () => {
       if (!state.repo || !state.selectedPrDetail) return;
       const wsCfg = await taro.config.getWorkspace();
@@ -2776,6 +3509,90 @@ export async function mountRepoView(
           state.runJobs[id] = await gh.listWorkflowRunJobs(state.repo.owner.login, state.repo.name, id).catch(() => []);
           render();
         }
+      });
+    });
+    root.querySelector('#gh-dispatch-toggle')?.addEventListener('click', () => {
+      state.showDispatchForm = !state.showDispatchForm;
+      render();
+      if (state.showDispatchForm && !state.workflowsLoaded) {
+        void loadWorkflows();
+      }
+    });
+    root.querySelector('#gh-dispatch-submit')?.addEventListener('click', async () => {
+      if (!state.repo) return;
+      const wfId = Number(root.querySelector<HTMLSelectElement>('#gh-dispatch-wf')?.value || 0);
+      const ref = root.querySelector<HTMLSelectElement>('#gh-dispatch-ref')?.value || state.repo.default_branch;
+      const rawInputs = (root.querySelector<HTMLInputElement>('#gh-dispatch-inputs')?.value || '').trim();
+      let inputs: Record<string, string> | undefined;
+      if (rawInputs) {
+        try {
+          inputs = JSON.parse(rawInputs) as Record<string, string>;
+        } catch {
+          await taro.ui.toast('Workflow inputs must be valid JSON (e.g. {"env":"staging"}).', 'error');
+          return;
+        }
+      }
+      if (!wfId) return;
+      state.dispatchingWorkflow = true;
+      render();
+      try {
+        await gh.dispatchWorkflow(state.repo.owner.login, state.repo.name, wfId, ref, inputs);
+        state.showDispatchForm = false;
+        await taro.ui.toast(`Dispatched workflow on ${ref}.`, 'success');
+        setTimeout(() => {
+          gh.clearCache();
+          void loadRuns();
+        }, 1500);
+      } catch (err) {
+        await taro.ui.toast(err instanceof Error ? err.message : 'Could not dispatch workflow (check it supports workflow_dispatch).', 'error');
+      } finally {
+        state.dispatchingWorkflow = false;
+        render();
+      }
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-view-job-log]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const jobId = Number(btn.dataset.viewJobLog);
+        if (jobId) void loadJobLogs(jobId);
+      });
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-log-jump-err]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const line = btn.dataset.errLine;
+        const jobId = btn.dataset.logJumpErr;
+        const box = root.querySelector<HTMLElement>(`[data-log-job="${jobId}"]`);
+        const target = box?.querySelector<HTMLElement>(`[data-log-line="${line}"]`);
+        target?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      });
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-log-copy]').forEach((btn) => {
+      btn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        const jobId = Number(btn.dataset.logCopy);
+        const text = state.jobLogs[jobId];
+        if (!text) return;
+        try {
+          if (typeof taro.ui.copyText === 'function') {
+            const r = await taro.ui.copyText(text);
+            if (r?.ok) {
+              await taro.ui.toast('Copied job log.', 'success');
+              return;
+            }
+          }
+          await navigator.clipboard.writeText(text);
+          await taro.ui.toast('Copied job log.', 'success');
+        } catch {
+          await taro.ui.toast('Clipboard unavailable.', 'info');
+        }
+      });
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-log-close]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        state.openLogJobId = null;
+        render();
       });
     });
     root.querySelectorAll<HTMLButtonElement>('[data-rerun-id]').forEach((btn) => {
@@ -2874,7 +3691,7 @@ export async function mountRepoView(
       gh.expireTtl();
       const [repo, runs] = await Promise.all([
         gh.getRepo(owner, repoName),
-        gh.listWorkflowRuns(owner, repoName, { branch: state.runsBranch || undefined, perPage: isEmbedded ? 5 : 25 }).catch(() => state.runs),
+        gh.listWorkflowRuns(owner, repoName, { branch: (isEmbedded ? state.embedBranch : state.runsBranch) || undefined, perPage: isEmbedded ? 6 : 25 }).catch(() => state.runs),
       ]);
       if (unmounted) return;
       state.repo = repo;
@@ -2913,7 +3730,7 @@ export async function mountRepoView(
         }
       } else {
         if (state.embedLens === 'commits') {
-          state.graphCommits = await gh.listCommits(owner, repoName, { sha: repo.default_branch, perPage: 10 }).catch(() => state.graphCommits);
+          state.graphCommits = await gh.listCommits(owner, repoName, { sha: state.embedBranch || repo.default_branch, perPage: 10 }).catch(() => state.graphCommits);
         } else if (state.embedLens === 'issues') {
           const raw = await gh.listIssues(owner, repoName, { state: 'open', perPage: 15 }).catch(() => null);
           if (raw) state.issues = raw.filter((it) => !it.pull_request);
@@ -2940,17 +3757,110 @@ export async function mountRepoView(
     }
   };
 
-  // '/' keyboard shortcut focuses the repo search box (when not already typing)
+  // Keyboard shortcuts: '/' search, 'Esc' close pane, 'j'/'k' list navigation, 'g'+key tab jumps
+  const CHORD_TAB_MAP: Record<string, RepoTabId> = {
+    o: 'overview',
+    g: 'graph',
+    b: 'branches',
+    c: 'code',
+    i: 'issues',
+    p: 'prs',
+    a: 'actions',
+    s: 'search',
+  };
+
   document.addEventListener('keydown', (ev) => {
     if (isEmbedded || state.configuring || !state.repo) return;
-    if (ev.key !== '/' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const active = document.activeElement;
-    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')) return;
-    const input = root.querySelector<HTMLInputElement>('#gh-top-search-input, #gh-search-page-input');
-    if (input) {
-      ev.preventDefault();
-      input.focus();
-      input.select();
+    const isTyping = Boolean(active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT'));
+
+    if (ev.key === 'Escape') {
+      if (isTyping) {
+        (active as HTMLElement).blur();
+        return;
+      }
+      if (state.graphCompareSha) {
+        state.graphCompareSha = null;
+        state.graphCompareResult = null;
+        render();
+      } else if (state.selectedCommitSha) {
+        state.selectedCommitSha = null;
+        state.selectedCommitDetail = null;
+        render();
+      } else if (state.editingIssue) {
+        state.editingIssue = false;
+        render();
+      } else if (state.selectedIssueNum) {
+        state.selectedIssueNum = null;
+        render();
+      } else if (state.selectedPrNum) {
+        state.selectedPrNum = null;
+        state.selectedPrDetail = null;
+        render();
+      } else if (state.openLogJobId) {
+        state.openLogJobId = null;
+        render();
+      }
+      return;
+    }
+
+    if (isTyping) return;
+
+    if (ev.key === '/') {
+      const input = root.querySelector<HTMLInputElement>('#gh-top-search-input, #gh-search-page-input');
+      if (input) {
+        ev.preventDefault();
+        input.focus();
+        input.select();
+      }
+      return;
+    }
+
+    const lower = ev.key.toLowerCase();
+    if (pendingChordG) {
+      pendingChordG = false;
+      if (chordTimer) {
+        clearTimeout(chordTimer);
+        chordTimer = null;
+      }
+      const nextTab = CHORD_TAB_MAP[lower];
+      if (nextTab) {
+        ev.preventDefault();
+        state.activeTab = nextTab;
+        render();
+        void ensureTabLoaded(nextTab);
+        return;
+      }
+    }
+
+    if (lower === 'g') {
+      pendingChordG = true;
+      if (chordTimer) clearTimeout(chordTimer);
+      chordTimer = setTimeout(() => {
+        pendingChordG = false;
+      }, 800);
+      return;
+    }
+
+    if (lower === 'j' || lower === 'k') {
+      const dir = lower === 'j' ? 1 : -1;
+      if (state.activeTab === 'graph' && state.graphCommits.length) {
+        ev.preventDefault();
+        const idx = state.graphCommits.findIndex((c) => c.sha === state.selectedCommitSha);
+        const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(state.graphCommits.length - 1, idx + dir));
+        void loadCommitDetail(state.graphCommits[nextIdx].sha);
+      } else if (state.activeTab === 'issues' && state.issues.length) {
+        ev.preventDefault();
+        const idx = state.issues.findIndex((i) => i.number === state.selectedIssueNum);
+        const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(state.issues.length - 1, idx + dir));
+        void loadIssueDetail(state.issues[nextIdx].number);
+      } else if (state.activeTab === 'prs' && state.prs.length) {
+        ev.preventDefault();
+        const idx = state.prs.findIndex((p) => p.number === state.selectedPrNum);
+        const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(state.prs.length - 1, idx + dir));
+        void loadPrDetail(state.prs[nextIdx].number);
+      }
     }
   });
 

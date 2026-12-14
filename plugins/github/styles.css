@@ -2067,3 +2067,213 @@ body:has(.gh-embed) {
   padding-top: 10px;
   border-top: 1px solid var(--taro-border);
 }
+
+/* v1.4.0 additions: low rate limit, embed branch select, code image/highlight/history, triage, PR review bar, CI logs */
+.gh-alert-warn {
+  border-color: color-mix(in srgb, #d97706 45%, var(--taro-border));
+  color: #d97706;
+  background: color-mix(in srgb, #d97706 8%, transparent);
+}
+
+.gh-embed-branch-sel {
+  font-family: var(--taro-font-mono);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--taro-surface-2);
+  border: 1px solid var(--taro-border);
+  color: var(--taro-text);
+  max-width: 145px;
+  cursor: pointer;
+}
+
+.gh-graph-row.is-compared {
+  background: color-mix(in srgb, #159a5f 12%, var(--taro-surface));
+}
+
+.gh-code-hl {
+  background: color-mix(in srgb, #eab308 24%, transparent);
+}
+
+.gh-code-hl .gh-ln {
+  color: var(--taro-text);
+  font-weight: 700;
+}
+
+.gh-code-img-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  min-height: 180px;
+  background: var(--taro-bg);
+  border: 1px solid var(--taro-border);
+  border-radius: calc(var(--taro-radius) * 0.7);
+}
+
+.gh-code-img {
+  max-width: 100%;
+  max-height: 440px;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.gh-file-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.gh-triage-box {
+  border: 1px solid var(--taro-border);
+  border-radius: calc(var(--taro-radius) * 0.7);
+  background: var(--taro-surface-2);
+  padding: 8px 10px;
+}
+
+.gh-triage-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  list-style: none;
+}
+
+.gh-triage-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--taro-border);
+}
+
+.gh-triage-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.gh-triage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--taro-border);
+  background: var(--taro-surface);
+  color: var(--taro-muted);
+}
+
+.gh-triage-chip:hover {
+  color: var(--taro-text);
+  border-color: var(--taro-accent);
+}
+
+.gh-triage-chip.is-on {
+  border-color: color-mix(in srgb, var(--lbl, var(--taro-accent)) 55%, var(--taro-border));
+  background: color-mix(in srgb, var(--lbl, var(--taro-accent)) 18%, var(--taro-surface));
+  color: var(--taro-text);
+}
+
+.gh-pr-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: calc(var(--taro-radius) * 0.7);
+  background: var(--taro-surface-2);
+  border: 1px solid var(--taro-border);
+}
+
+.gh-job-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.gh-log-box {
+  margin-top: 8px;
+  border: 1px solid var(--taro-border);
+  border-radius: calc(var(--taro-radius) * 0.7);
+  background: var(--taro-bg);
+  overflow: hidden;
+}
+
+.gh-log-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--taro-surface-2);
+  border-bottom: 1px solid var(--taro-border);
+}
+
+.gh-log-scroll {
+  max-height: 360px;
+  overflow: auto;
+  font-family: var(--taro-font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 6px 0;
+}
+
+.gh-log-line {
+  display: grid;
+  grid-template-columns: 44px 66px minmax(0, 1fr);
+  gap: 8px;
+  padding: 1px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.gh-log-line.is-error {
+  background: color-mix(in srgb, var(--taro-danger) 15%, transparent);
+  color: var(--taro-danger);
+}
+
+.gh-log-line.is-warn {
+  background: color-mix(in srgb, #d97706 12%, transparent);
+  color: #d97706;
+}
+
+.gh-log-line.is-group {
+  color: var(--taro-accent);
+  font-weight: 600;
+}
+
+.gh-log-ln {
+  text-align: right;
+  color: var(--taro-muted);
+  user-select: none;
+  opacity: 0.7;
+}
+
+.gh-log-ts {
+  color: var(--taro-muted);
+  user-select: none;
+  opacity: 0.75;
+}
+
+.gh-log-gap {
+  padding: 4px 12px;
+  text-align: center;
+  color: var(--taro-muted);
+  font-size: 11px;
+  background: var(--taro-surface-2);
+  margin: 4px 0;
+}

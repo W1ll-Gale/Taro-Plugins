@@ -11,12 +11,14 @@ import type {
   GitHubLabel,
   GitHubMilestone,
   GitHubPullRequest,
+  GitHubPullRequestReview,
   GitHubRelease,
   GitHubRepo,
   GitHubTag,
   GitHubTreeEntry,
   GitHubUser,
   GitHubWeeklyActivity,
+  GitHubWorkflow,
   GitHubWorkflowJob,
   GitHubWorkflowRun,
   RateLimitInfo,
@@ -68,6 +70,7 @@ export function parseNextLink(linkHeader?: string): string | null {
 
 export class GitHubClient {
   private cache = new Map<string, CacheEntry<unknown>>();
+  private inFlight = new Map<string, Promise<{ data: unknown; status: number; headers: Record<string, string>; fromCache: boolean }>>();
   private rateLimit: RateLimitInfo | null = null;
   private maxCacheEntries = 180;
 
@@ -89,6 +92,26 @@ export class GitHubClient {
     for (const entry of this.cache.values()) {
       entry.fetchedAt = 0;
     }
+  }
+
+  /** Seed cached response + ETag from per-user encrypted warm cache so reopening a repo paints instantly. */
+  seedWarmEntry<T>(pathOrUrl: string, data: T, etag?: string, accept?: string): void {
+    const url = /^https:\/\//i.test(pathOrUrl) ? pathOrUrl : `${GITHUB_API_BASE}${pathOrUrl.startsWith('/') ? '' : '/'}${pathOrUrl}`;
+    const cacheKey = `${accept || 'json'}:${url}`;
+    if (!this.cache.has(cacheKey)) {
+      this.setCache(cacheKey, { data, etag, fetchedAt: 0 });
+    }
+  }
+
+  /** Export ETags for a set of API paths (stored only in per-user encrypted storage). */
+  exportEtags(paths: string[]): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const p of paths) {
+      const url = /^https:\/\//i.test(p) ? p : `${GITHUB_API_BASE}${p.startsWith('/') ? '' : '/'}${p}`;
+      const entry = this.cache.get(`json:${url}`);
+      if (entry?.etag) out[p] = entry.etag;
+    }
+    return out;
   }
 
   async hasToken(): Promise<boolean> {
@@ -136,6 +159,7 @@ export class GitHubClient {
       cacheTtlMs?: number;
       bypassCache?: boolean;
       allow202?: boolean;
+      mode?: 'auto' | 'direct' | 'relay';
     } = {}
   ): Promise<{ data: T; status: number; headers: Record<string, string>; fromCache: boolean }> {
     const method = opts.method || 'GET';
@@ -153,76 +177,96 @@ export class GitHubClient {
       return { data: existing.data, status: 200, headers: {}, fromCache: true };
     }
 
-    const signedIn = await this.hasToken();
-    const headers: Record<string, string> = {
-      Accept: opts.accept || 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-    };
-    if (signedIn) {
-      headers.Authorization = `Bearer {{secret:${GITHUB_SECRET_KEY}}}`;
-    }
-    if (method === 'GET' && existing?.etag && !opts.bypassCache) {
-      headers['If-None-Match'] = existing.etag;
-    }
-    if (opts.body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-    }
-
-    const res = await this.taro.net.fetch(url, {
-      method,
-      headers,
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      mode: 'auto',
-    });
-
-    this.updateRateLimit(res.headers || {});
-
-    if (res.status === 304 && existing) {
-      existing.fetchedAt = Date.now();
-      return { data: existing.data, status: 304, headers: res.headers || {}, fromCache: true };
-    }
-
-    if (res.status === 202 && opts.allow202) {
-      return { data: null as unknown as T, status: 202, headers: res.headers || {}, fromCache: false };
-    }
-
-    if (!res.ok) {
-      let msg = `GitHub API returned ${res.status}`;
-      try {
-        const errObj = JSON.parse(res.body);
-        if (errObj && typeof errObj.message === 'string') {
-          msg = errObj.message;
-        }
-      } catch {
-        // Ignore non-JSON error body.
+    // Coalesce concurrent identical GET requests into a single network fetch.
+    if (method === 'GET' && !opts.bypassCache) {
+      const pending = this.inFlight.get(cacheKey);
+      if (pending) {
+        return pending as Promise<{ data: T; status: number; headers: Record<string, string>; fromCache: boolean }>;
       }
-      if (res.status === 401) {
-        msg = 'GitHub token is invalid or expired. Sign in again in GitHub settings.';
-      } else if (res.status === 403 && this.rateLimit && this.rateLimit.remaining === 0) {
-        const mins = Math.max(1, Math.ceil((this.rateLimit.reset * 1000 - Date.now()) / 60_000));
-        msg = signedIn
-          ? `GitHub API rate limit reached. Resets in ~${mins} min.`
-          : `Unauthenticated GitHub rate limit (60 req/hr) reached. Sign in with GitHub for 5,000 req/hr (resets in ~${mins} min).`;
-      }
-      throw new GitHubApiError(msg, res.status, url);
     }
 
-    const data = opts.rawText
-      ? (res.body as unknown as T)
-      : (res.body ? (JSON.parse(res.body) as T) : (null as unknown as T));
+    const run = async (): Promise<{ data: T; status: number; headers: Record<string, string>; fromCache: boolean }> => {
+      const signedIn = await this.hasToken();
+      const headers: Record<string, string> = {
+        Accept: opts.accept || 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+      };
+      if (signedIn) {
+        headers.Authorization = `Bearer {{secret:${GITHUB_SECRET_KEY}}}`;
+      }
+      if (method === 'GET' && existing?.etag && !opts.bypassCache) {
+        headers['If-None-Match'] = existing.etag;
+      }
+      if (opts.body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
 
-    if (method === 'GET') {
-      this.setCache(cacheKey, {
-        etag: res.headers?.etag,
-        data,
-        fetchedAt: Date.now(),
+      const res = await this.taro.net.fetch(url, {
+        method,
+        headers,
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        mode: opts.mode || 'auto',
       });
-    } else {
-      // Mutating call: clear cached reads so UI reflects fresh server state.
-      this.clearCache();
+
+      this.updateRateLimit(res.headers || {});
+
+      if (res.status === 304 && existing) {
+        existing.fetchedAt = Date.now();
+        return { data: existing.data, status: 304, headers: res.headers || {}, fromCache: true };
+      }
+
+      if (res.status === 202 && opts.allow202) {
+        return { data: null as unknown as T, status: 202, headers: res.headers || {}, fromCache: false };
+      }
+
+      if (!res.ok) {
+        let msg = `GitHub API returned ${res.status}`;
+        try {
+          const errObj = JSON.parse(res.body);
+          if (errObj && typeof errObj.message === 'string') {
+            msg = errObj.message;
+          }
+        } catch {
+          // Ignore non-JSON error body.
+        }
+        if (res.status === 401) {
+          msg = 'GitHub token is invalid or expired. Sign in again in GitHub settings.';
+        } else if (res.status === 403 && this.rateLimit && this.rateLimit.remaining === 0) {
+          const mins = Math.max(1, Math.ceil((this.rateLimit.reset * 1000 - Date.now()) / 60_000));
+          msg = signedIn
+            ? `GitHub API rate limit reached. Resets in ~${mins} min.`
+            : `Unauthenticated GitHub rate limit (60 req/hr) reached. Sign in with GitHub for 5,000 req/hr (resets in ~${mins} min).`;
+        }
+        throw new GitHubApiError(msg, res.status, url);
+      }
+
+      const data = opts.rawText
+        ? (res.body as unknown as T)
+        : (res.body ? (JSON.parse(res.body) as T) : (null as unknown as T));
+
+      if (method === 'GET') {
+        this.setCache(cacheKey, {
+          etag: res.headers?.etag,
+          data,
+          fetchedAt: Date.now(),
+        });
+      } else {
+        // Mutating call: clear cached reads so UI reflects fresh server state.
+        this.clearCache();
+      }
+
+      return { data, status: res.status, headers: res.headers || {}, fromCache: false };
+    };
+
+    if (method === 'GET' && !opts.bypassCache) {
+      const p = run().finally(() => {
+        if (this.inFlight.get(cacheKey) === p) this.inFlight.delete(cacheKey);
+      });
+      this.inFlight.set(cacheKey, p);
+      return p;
     }
 
-    return { data, status: res.status, headers: res.headers || {}, fromCache: false };
+    return run();
   }
 
   async paginate<T>(path: string, maxPages = 3): Promise<T[]> {
@@ -469,11 +513,39 @@ export class GitHubClient {
   }
 
   async updateIssueState(owner: string, repo: string, number: number, state: 'open' | 'closed'): Promise<GitHubIssue> {
+    return this.updateIssue(owner, repo, number, { state });
+  }
+
+  async updateIssue(
+    owner: string,
+    repo: string,
+    number: number,
+    patch: {
+      title?: string;
+      body?: string;
+      state?: 'open' | 'closed';
+      labels?: string[];
+      assignees?: string[];
+      milestone?: number | null;
+    }
+  ): Promise<GitHubIssue> {
     const { data } = await this.request<GitHubIssue>(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${number}`,
-      { method: 'PATCH', body: { state } }
+      { method: 'PATCH', body: patch }
     );
     return data;
+  }
+
+  async listAssignees(owner: string, repo: string): Promise<Array<{ login: string }>> {
+    try {
+      const { data } = await this.request<Array<{ login: string }>>(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/assignees?per_page=50`,
+        { cacheTtlMs: 120_000 }
+      );
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
   }
 
   async addComment(owner: string, repo: string, number: number, body: string): Promise<GitHubComment> {
@@ -524,6 +596,56 @@ export class GitHubClient {
       { cacheTtlMs: 45_000 }
     );
     return Array.isArray(data) ? data : [];
+  }
+
+  async listPullRequestReviews(owner: string, repo: string, number: number): Promise<GitHubPullRequestReview[]> {
+    try {
+      const { data } = await this.request<GitHubPullRequestReview[]>(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}/reviews?per_page=30`,
+        { cacheTtlMs: 25_000 }
+      );
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async submitPullRequestReview(
+    owner: string,
+    repo: string,
+    number: number,
+    input: { event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT'; body?: string }
+  ): Promise<GitHubPullRequestReview> {
+    const { data } = await this.request<GitHubPullRequestReview>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}/reviews`,
+      {
+        method: 'POST',
+        body: {
+          event: input.event,
+          ...(input.body?.trim() ? { body: input.body.trim() } : {}),
+        },
+      }
+    );
+    return data;
+  }
+
+  async mergePullRequest(
+    owner: string,
+    repo: string,
+    number: number,
+    input: { mergeMethod: 'merge' | 'squash' | 'rebase'; commitTitle?: string }
+  ): Promise<{ sha: string; merged: boolean; message: string }> {
+    const { data } = await this.request<{ sha: string; merged: boolean; message: string }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}/merge`,
+      {
+        method: 'PUT',
+        body: {
+          merge_method: input.mergeMethod,
+          ...(input.commitTitle?.trim() ? { commit_title: input.commitTitle.trim() } : {}),
+        },
+      }
+    );
+    return data;
   }
 
   async listCheckRuns(owner: string, repo: string, ref: string): Promise<GitHubCheckRun[]> {
@@ -579,6 +701,48 @@ export class GitHubClient {
     await this.request(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/runs/${runId}/rerun-failed-jobs`,
       { method: 'POST', rawText: true }
+    );
+  }
+
+  async getWorkflowJobLogs(owner: string, repo: string, jobId: number): Promise<string> {
+    // GitHub responds with a 302 redirect to a signed blob URL that rarely sends CORS headers,
+    // so route through Taro's stateless relay (which strips Authorization on cross-origin redirect).
+    const { data } = await this.request<string>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/jobs/${jobId}/logs`,
+      { rawText: true, mode: 'relay', cacheTtlMs: 60_000 }
+    );
+    return typeof data === 'string' ? data : '';
+  }
+
+  async listWorkflows(owner: string, repo: string): Promise<GitHubWorkflow[]> {
+    try {
+      const { data } = await this.request<{ workflows: GitHubWorkflow[] }>(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows?per_page=40`,
+        { cacheTtlMs: 60_000 }
+      );
+      return Array.isArray(data?.workflows) ? data.workflows.filter((w) => w.state === 'active') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async dispatchWorkflow(
+    owner: string,
+    repo: string,
+    workflowId: number,
+    ref: string,
+    inputs?: Record<string, string>
+  ): Promise<void> {
+    await this.request(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/${workflowId}/dispatches`,
+      {
+        method: 'POST',
+        rawText: true,
+        body: {
+          ref,
+          ...(inputs && Object.keys(inputs).length ? { inputs } : {}),
+        },
+      }
     );
   }
 

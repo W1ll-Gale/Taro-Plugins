@@ -13,6 +13,7 @@ export interface RepoItemConfig {
   repo: string;
   defaultTab?: RepoTabId;
   embedLens?: EmbedLensId;
+  embedBranch?: string;
   branch?: string;
   /** Hint cached from the last fetch; true prevents writing any content to shared Yjs. */
   isPrivateHint?: boolean;
@@ -179,6 +180,8 @@ export interface GitHubPullRequest {
   draft: boolean;
   merged?: boolean;
   merged_at?: string | null;
+  mergeable?: boolean | null;
+  mergeable_state?: string;
   html_url: string;
   user?: { login: string } | null;
   assignees?: Array<{ login: string }>;
@@ -291,6 +294,34 @@ export interface SyncCalendarRecord {
   repo: string;
   kind: 'milestone' | 'release';
   key: string;
+}
+
+export interface GitHubPullRequestReview {
+  id: number;
+  state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED' | 'PENDING' | string;
+  body: string | null;
+  user?: { login: string } | null;
+  submitted_at?: string;
+  html_url?: string;
+}
+
+export interface GitHubWorkflow {
+  id: number;
+  name: string;
+  path: string;
+  state: string;
+  html_url: string;
+}
+
+export interface WarmRepoCache {
+  savedAt: number;
+  repo: GitHubRepo;
+  languages?: Record<string, number>;
+  branches?: GitHubBranch[];
+  runs?: GitHubWorkflowRun[];
+  latestCommits?: GitHubCommit[];
+  readme?: string | null;
+  etags?: Record<string, string>;
 }
 
 export interface InboxCache {

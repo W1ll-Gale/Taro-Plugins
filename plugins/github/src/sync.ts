@@ -7,6 +7,7 @@ import type {
   RepoItemConfig,
   SyncCalendarRecord,
   SyncTaskRecord,
+  WarmRepoCache,
 } from './types';
 import {
   firstLine,
@@ -22,6 +23,50 @@ export const STORAGE_TASK_MAP_KEY = 'github_task_sync_map_v1';
 export const STORAGE_CAL_MAP_KEY = 'github_calendar_sync_map_v1';
 export const STORAGE_INBOX_CACHE_KEY = 'github_inbox_cache_v1';
 export const STORAGE_LAST_SYNC_KEY = 'github_last_sync_at';
+export const STORAGE_ALERT_SEEN_KEY = 'github_alert_seen_v1';
+const WARM_CACHE_PREFIX = 'github_warm_v1:';
+const WARM_CACHE_MAX_AGE_MS = 1000 * 60 * 60 * 12; // 12h
+
+/** Read per-user encrypted warm cache for a repository (never stored in shared workspace storage). */
+export async function loadWarmRepoCache(
+  taro: TaroPluginSdk,
+  owner: string,
+  repo: string
+): Promise<WarmRepoCache | null> {
+  try {
+    const cached = await taro.storage.user.get<WarmRepoCache>(`${WARM_CACHE_PREFIX}${owner}/${repo}`.toLowerCase());
+    if (!cached || !cached.repo || Date.now() - Number(cached.savedAt || 0) > WARM_CACHE_MAX_AGE_MS) {
+      return null;
+    }
+    return cached;
+  } catch {
+    return null;
+  }
+}
+
+/** Persist a compact per-user encrypted warm snapshot for fast reopening + 304 revalidation. */
+export async function saveWarmRepoCache(
+  taro: TaroPluginSdk,
+  owner: string,
+  repo: string,
+  payload: WarmRepoCache
+): Promise<void> {
+  try {
+    const compact: WarmRepoCache = {
+      savedAt: Date.now(),
+      repo: payload.repo,
+      languages: payload.languages,
+      branches: payload.branches?.slice(0, 30),
+      runs: payload.runs?.slice(0, 10),
+      latestCommits: payload.latestCommits?.slice(0, 12),
+      readme: typeof payload.readme === 'string' ? payload.readme.slice(0, 28_000) : payload.readme,
+      etags: payload.etags,
+    };
+    await taro.storage.user.set(`${WARM_CACHE_PREFIX}${owner}/${repo}`.toLowerCase(), compact);
+  } catch {
+    // Non-fatal: warm cache is purely an optimisation.
+  }
+}
 
 export interface WorkspaceRepoEntry {
   itemId: string;
@@ -298,7 +343,7 @@ export async function syncReposToTaskList(
 export async function syncMilestonesToCalendar(
   taro: TaroPluginSdk,
   gh: GitHubClient,
-  opts: { calendarId?: string; onlyRepo?: { owner: string; repo: string }; interactive?: boolean } = {}
+  opts: { calendarId?: string; onlyRepo?: { owner: string; repo: string }; interactive?: boolean; includeReleases?: boolean } = {}
 ): Promise<{ created: number; updated: number; skippedPrivate: number }> {
   const wsCfg = await taro.config.getWorkspace();
   const calendarId = opts.calendarId || (typeof wsCfg.target_calendar === 'string' ? wsCfg.target_calendar : '');
@@ -306,6 +351,7 @@ export async function syncMilestonesToCalendar(
     throw new Error('Select a Target Calendar in GitHub plugin settings first.');
   }
 
+  const includeReleases = opts.includeReleases ?? (wsCfg.sync_include_releases !== false);
   const isPersonal = Boolean(taro.context.isPersonalWorkspace);
   const targets: Array<{ owner: string; repo: string; allowPrivate?: boolean }> = [];
   if (opts.onlyRepo) {
@@ -330,6 +376,14 @@ export async function syncMilestonesToCalendar(
       colour: '#2563eb',
     });
     layer = { ...added, kind: 'local', readOnly: false };
+  }
+  let relLayer = sources.find((c) => c.name === 'GitHub Releases');
+  if (includeReleases && !relLayer) {
+    const added = await taro.workspace.calendar.addCalendar(calendarId, {
+      name: 'GitHub Releases',
+      colour: '#159a5f',
+    });
+    relLayer = { ...added, kind: 'local', readOnly: false };
   }
 
   const calMap = (await taro.storage.workspace.get<Record<string, SyncCalendarRecord>>(STORAGE_CAL_MAP_KEY)) || {};
@@ -404,10 +458,178 @@ export async function syncMilestonesToCalendar(
       };
       created++;
     }
+
+    if (includeReleases && relLayer) {
+      const releases = await gh.listReleases(target.owner, target.repo, 12).catch(() => []);
+      for (const rel of releases) {
+        if (rel.draft) continue;
+        const dateIso = rel.published_at || rel.created_at;
+        if (!dateIso) continue;
+        const day = dateIso.slice(0, 10);
+        const mapKey = `${calendarId}:${repoMeta.full_name}:rel:${rel.tag_name}`;
+        const title = `${repoMeta.name} ${rel.tag_name}${rel.prerelease ? ' (pre)' : ''}`;
+        const notes = `Release ${rel.name || rel.tag_name}\n${rel.html_url}${rel.body ? `\n\n${rel.body.slice(0, 500)}` : ''}`;
+        const prev = calMap[mapKey];
+        if (prev) {
+          try {
+            await taro.workspace.calendar.updateEvent(calendarId, prev.eventId, {
+              title,
+              start: day,
+              end: day,
+              allDay: true,
+              notes,
+              calendarId: relLayer.id,
+            });
+            updated++;
+            continue;
+          } catch {
+            // Recreate if removed.
+          }
+        }
+        const added = await taro.workspace.calendar.addEvent(calendarId, {
+          title,
+          start: day,
+          end: day,
+          allDay: true,
+          notes,
+          calendarId: relLayer.id,
+          colour: relLayer.colour,
+        });
+        calMap[mapKey] = {
+          eventId: added.id,
+          calendarId,
+          sourceId: relLayer.id,
+          repo: repoMeta.full_name,
+          kind: 'release',
+          key: mapKey,
+        };
+        created++;
+      }
+    }
   }
 
   await taro.storage.workspace.set(STORAGE_CAL_MAP_KEY, calMap);
   return { created, updated, skippedPrivate };
+}
+
+/** Pin a single GitHub issue, PR, or commit summary card onto a Taro Board. */
+export async function pinCardToBoard(
+  taro: TaroPluginSdk,
+  opts: {
+    repoFullName: string;
+    isPrivate: boolean;
+    heading: string;
+    details: string;
+    url: string;
+    color?: string;
+    boardId?: string;
+  }
+): Promise<{ boardId: string; boardTitle: string; noteId: string } | null> {
+  if (opts.isPrivate && !taro.context.isPersonalWorkspace) {
+    const ok = await taro.ui.confirm(buildPrivateRepoSyncWarning(opts.repoFullName, 'Board'));
+    if (!ok) return null;
+  }
+
+  const wsCfg = await taro.config.getWorkspace();
+  const boards = await taro.workspace.listItems({ kind: 'board' });
+  const preferredId = opts.boardId || (typeof wsCfg.target_board === 'string' ? wsCfg.target_board : '');
+  const board = boards.find((b) => b.id === preferredId) || boards[0];
+  if (!board) {
+    throw new Error('No Board found in this workspace. Create a Board or set a Target Board in GitHub settings first.');
+  }
+
+  const existing = await taro.workspace.boards.listElements(board.id);
+  const baseY = existing.reduce((max, el) => Math.max(max, (el.y || 0) + (el.h || 0)), 0) + 32;
+  const text = `**${opts.heading}**\n\n${opts.details}\n\n[Open on GitHub](${opts.url})`;
+  const added = await taro.workspace.boards.addNote(board.id, {
+    text,
+    x: 40,
+    y: baseY,
+    w: 288,
+    h: 168,
+    color: opts.color || '#f8fafc',
+  });
+  return { boardId: board.id, boardTitle: board.title || 'Board', noteId: added.id };
+}
+
+interface AlertSeenState {
+  initialised: boolean;
+  failedRunIds: number[];
+  reviewPrIds: number[];
+}
+
+/**
+ * Quiet background watcher for newly failed default-branch CI runs and newly assigned PR reviews.
+ * Stores seen IDs strictly in per-user encrypted storage and establishes a silent baseline on first run.
+ */
+export async function checkWorkspaceAlerts(
+  taro: TaroPluginSdk,
+  gh: GitHubClient
+): Promise<{ newFailures: number; newReviews: number }> {
+  const userCfg = await taro.config.getUser();
+  if (userCfg.enable_alerts === false) return { newFailures: 0, newReviews: 0 };
+
+  const signedIn = await gh.hasToken();
+  const prev = (await taro.storage.user.get<AlertSeenState>(STORAGE_ALERT_SEEN_KEY)) || {
+    initialised: false,
+    failedRunIds: [],
+    reviewPrIds: [],
+  };
+  const seenRuns = new Set<number>(prev.failedRunIds || []);
+  const seenReviews = new Set<number>(prev.reviewPrIds || []);
+
+  const newFailureMsgs: string[] = [];
+  const newReviewMsgs: string[] = [];
+
+  const wsRepos = await listWorkspaceRepoItems(taro);
+  for (const r of wsRepos.slice(0, 8)) {
+    try {
+      const repo = await gh.getRepo(r.owner, r.repo);
+      const runs = await gh.listWorkflowRuns(r.owner, r.repo, { branch: repo.default_branch, perPage: 3 });
+      const latest = runs[0];
+      if (latest && latest.conclusion === 'failure' && !seenRuns.has(latest.id)) {
+        seenRuns.add(latest.id);
+        if (prev.initialised) {
+          newFailureMsgs.push(`${r.repo}: ${latest.display_title || latest.name || 'Workflow'} failed`);
+        }
+      }
+    } catch {
+      // Ignore unreachable or inaccessible repos.
+    }
+  }
+
+  if (signedIn) {
+    try {
+      const viewer = await gh.getViewer();
+      if (viewer?.login) {
+        const revRes = await gh.searchIssues(`is:open is:pr review-requested:${viewer.login}`, 10);
+        for (const pr of revRes.items) {
+          if (!seenReviews.has(pr.id)) {
+            seenReviews.add(pr.id);
+            if (prev.initialised) {
+              newReviewMsgs.push(`PR #${pr.number}: ${pr.title}`);
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore search errors.
+    }
+  }
+
+  await taro.storage.user.set(STORAGE_ALERT_SEEN_KEY, {
+    initialised: true,
+    failedRunIds: [...seenRuns].slice(-60),
+    reviewPrIds: [...seenReviews].slice(-60),
+  });
+
+  if (newFailureMsgs.length) {
+    await taro.ui.toast(`GitHub CI failed: ${newFailureMsgs[0]}${newFailureMsgs.length > 1 ? ` (+${newFailureMsgs.length - 1} more)` : ''}`, 'error');
+  } else if (newReviewMsgs.length) {
+    await taro.ui.toast(`New GitHub review request: ${newReviewMsgs[0]}${newReviewMsgs.length > 1 ? ` (+${newReviewMsgs.length - 1} more)` : ''}`, 'info');
+  }
+
+  return { newFailures: newFailureMsgs.length, newReviews: newReviewMsgs.length };
 }
 
 export async function createIssueFromNoteAction(taro: TaroPluginSdk, gh: GitHubClient, noteId: string): Promise<void> {

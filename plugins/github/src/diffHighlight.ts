@@ -108,12 +108,21 @@ export function renderUnifiedDiffHtml(patch: string | undefined, filename: strin
   return `<div class="gh-diff-wrap"><table class="gh-diff-table"><tbody>${htmlRows}</tbody></table>${truncated}</div>`;
 }
 
-export function renderCodeViewerHtml(content: string, filename: string, maxLines = 1200): string {
+export function renderCodeViewerHtml(
+  content: string,
+  filename: string,
+  maxLines = 1200,
+  highlightLine: number | null = null
+): string {
   const lang = extFromPath(filename);
   const allLines = content.split(/\r?\n/);
   const shown = allLines.slice(0, maxLines);
   const rows = shown
-    .map((line, i) => `<tr><td class="gh-ln">${i + 1}</td><td class="gh-code">${highlightCodeLine(line, lang)}</td></tr>`)
+    .map((line, i) => {
+      const ln = i + 1;
+      const cls = highlightLine === ln ? ' class="gh-code-hl"' : '';
+      return `<tr${cls} data-code-line="${ln}"><td class="gh-ln">${ln}</td><td class="gh-code">${highlightCodeLine(line, lang)}</td></tr>`;
+    })
     .join('');
   const note = allLines.length > maxLines
     ? `<div class="gh-diff-empty">Showing first ${maxLines} of ${allLines.length} lines.</div>`

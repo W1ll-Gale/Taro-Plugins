@@ -85,6 +85,7 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
 
     const sectionMode = String(wsCfg.sync_section_mode || 'repo');
     const includePrs = Boolean(wsCfg.sync_include_prs);
+    const includeReleases = wsCfg.sync_include_releases !== false;
     const closeOnComplete = Boolean(wsCfg.close_on_complete);
     const defaultRepo = String(wsCfg.default_repo || '');
     const priorityLabels = String(
@@ -95,6 +96,7 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
       typeof userCfg.auto_refresh_sec === 'number' && Number.isFinite(userCfg.auto_refresh_sec)
         ? Math.round(userCfg.auto_refresh_sec)
         : 60;
+    const enableAlerts = userCfg.enable_alerts !== false;
 
     root.innerHTML = `
       <div class="gh-settings gh-settings-pad">
@@ -172,6 +174,10 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
               </select>
               <span class="taro-muted gh-small">Uses GitHub ETag checks so unchanged refreshes (304) cost 0 API requests.</span>
             </label>
+            <label class="gh-privacy-toggle">
+              <input type="checkbox" id="gh-adv-alerts" ${enableAlerts ? 'checked' : ''} />
+              <span>Show toast alerts for new default-branch CI failures and PR review requests</span>
+            </label>
             ${taro.context.canEdit ? `
               <label class="gh-field">
                 <span class="gh-small gh-strong">Default repository (for Note/Board actions)</span>
@@ -189,6 +195,10 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
               <label class="gh-privacy-toggle">
                 <input type="checkbox" id="gh-adv-prs" ${includePrs ? 'checked' : ''} />
                 <span>Include Pull Requests in Task List sync</span>
+              </label>
+              <label class="gh-privacy-toggle">
+                <input type="checkbox" id="gh-adv-releases" ${includeReleases ? 'checked' : ''} />
+                <span>Include GitHub Releases when syncing to Calendar</span>
               </label>
               <label class="gh-privacy-toggle">
                 <input type="checkbox" id="gh-adv-close" ${closeOnComplete ? 'checked' : ''} />
@@ -293,11 +303,19 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
       await taro.ui.toast(val > 0 ? `Auto-refresh set to every ${val}s.` : 'Auto-refresh turned off.', 'success');
     });
 
+    root.querySelector<HTMLInputElement>('#gh-adv-alerts')?.addEventListener('change', async (ev) => {
+      const checked = (ev.target as HTMLInputElement).checked;
+      userCfg = { ...userCfg, enable_alerts: checked };
+      await taro.config.setUser({ enable_alerts: checked });
+      await taro.ui.toast(checked ? 'GitHub CI & review alerts enabled.' : 'GitHub alerts paused.', 'info');
+    });
+
     root.querySelector('#gh-save-adv-btn')?.addEventListener('click', async () => {
       const patch = {
         default_repo: (root.querySelector<HTMLInputElement>('#gh-adv-default-repo')?.value || '').trim(),
         sync_section_mode: root.querySelector<HTMLSelectElement>('#gh-adv-section')?.value || 'repo',
         sync_include_prs: Boolean(root.querySelector<HTMLInputElement>('#gh-adv-prs')?.checked),
+        sync_include_releases: Boolean(root.querySelector<HTMLInputElement>('#gh-adv-releases')?.checked),
         close_on_complete: Boolean(root.querySelector<HTMLInputElement>('#gh-adv-close')?.checked),
         priority_labels: (root.querySelector<HTMLInputElement>('#gh-adv-prio')?.value || '').trim(),
         oauth_client_id: (root.querySelector<HTMLInputElement>('#gh-adv-cid')?.value || '').trim(),

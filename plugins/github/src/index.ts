@@ -3,6 +3,7 @@ import { GitHubClient } from './githubApi';
 import { mountRepoView } from './repoView';
 import { mountSettingsView } from './settingsView';
 import {
+  checkWorkspaceAlerts,
   createIssueFromNoteAction,
   draftChangelogNote,
   dropIssuesOntoBoardAction,
@@ -91,6 +92,7 @@ taro.register.onSchedule('refresh_inbox', async () => {
   if (signedIn) {
     await refreshPersonalInbox(taro, gh).catch(() => {});
   }
+  await checkWorkspaceAlerts(taro, gh).catch(() => {});
   const wsCfg = await taro.config.getWorkspace();
   if (wsCfg.target_tasklist && taro.context.canEdit) {
     await syncReposToTaskList(taro, gh, { interactive: false }).catch(() => {});
