@@ -60,18 +60,20 @@ try {
   assert.ok(newCheck.includes('com.example.demo-widget@0.1.0'));
   console.log('  ok  new scaffolds a valid plugin from templates/starter');
 
-  // 5. Build GitHub Pages registry output
+  // 5. Build Cloudflare Pages registry output (defaults to https://plugins.taro.gay + CORS _headers)
   const distDir = path.join(tmp, 'dist');
-  runCli(['build-registry', '--out', distDir, '--base-url', 'https://example.github.io/Taro-Plugins']);
+  runCli(['build-registry', '--out', distDir]);
   const builtReg = JSON.parse(fs.readFileSync(path.join(distDir, 'registry.json'), 'utf8'));
   assert.equal(builtReg.version, 1);
-  assert.equal(builtReg.plugins[0].manifestUrl, 'https://example.github.io/Taro-Plugins/plugins/hello-taro/manifest.json');
+  assert.equal(builtReg.plugins[0].manifestUrl, 'https://plugins.taro.gay/plugins/hello-taro/manifest.json');
   assert.equal(builtReg.plugins[0].localDir, undefined, 'localDir stripped from published registry');
   assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/manifest.json')));
   assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/plugin.js')));
   assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/org.taro.hello-1.0.0.taro-plugin.json')));
   assert.ok(fs.existsSync(path.join(distDir, 'sdk/schema/manifest.schema.json')));
-  console.log('  ok  build-registry emits complete static directory and plugin bundles');
+  const headersFile = fs.readFileSync(path.join(distDir, '_headers'), 'utf8');
+  assert.ok(headersFile.includes('Access-Control-Allow-Origin: *'), 'Cloudflare Pages _headers must include CORS');
+  console.log('  ok  build-registry emits Cloudflare Pages dist/ with CORS _headers and plugins.taro.gay URLs');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

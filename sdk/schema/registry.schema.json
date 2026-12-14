@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://w1ll-gale.github.io/Taro-Plugins/sdk/schema/registry.schema.json",
+  "$id": "https://plugins.taro.gay/sdk/schema/registry.schema.json",
   "title": "Taro Plugin Directory Registry (v1)",
   "type": "object",
   "required": ["version", "plugins"],

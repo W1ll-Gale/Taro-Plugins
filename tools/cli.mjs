@@ -248,6 +248,7 @@ function cmdNew(pluginId, customDir) {
 
 function cmdBuildRegistry(outDirArg, baseUrlArg) {
   const outDir = path.resolve(outDirArg || path.join(REPO_ROOT, 'dist'));
+  const baseUrl = (baseUrlArg || process.env.PLUGINS_BASE_URL || 'https://plugins.taro.gay').replace(/\/+$/, '');
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
@@ -285,10 +286,7 @@ function cmdBuildRegistry(outDirArg, baseUrlArg) {
       outEntry.description = manifest.description;
       if (manifest.author) outEntry.author = manifest.author;
       if (manifest.icon) outEntry.icon = manifest.icon;
-      if (baseUrlArg) {
-        const cleanBase = baseUrlArg.replace(/\/+$/, '');
-        outEntry.manifestUrl = `${cleanBase}/${entry.localDir.replace(/^\/+/, '')}/manifest.json`;
-      }
+      outEntry.manifestUrl = `${baseUrl}/${entry.localDir.replace(/^\/+/, '')}/manifest.json`;
       console.log(`Built ${manifest.id}@${manifest.version} -> ${pluginOutDir} (sha256: ${sha256.slice(0, 12)}...)`);
     }
     publishedPlugins.push(outEntry);
@@ -301,8 +299,12 @@ function cmdBuildRegistry(outDirArg, baseUrlArg) {
   };
   fs.writeFileSync(path.join(outDir, 'registry.json'), `${JSON.stringify(finalRegistry, null, 2)}\n`);
   fs.writeFileSync(
+    path.join(outDir, '_headers'),
+    `/*\n  Access-Control-Allow-Origin: *\n  Access-Control-Allow-Methods: GET, HEAD, OPTIONS\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  Cache-Control: public, max-age=300\n`
+  );
+  fs.writeFileSync(
     path.join(outDir, 'index.html'),
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${finalRegistry.name}</title></head><body style="font-family:system-ui;max-width:720px;margin:40px auto;padding:0 16px;background:#020617;color:#f1f5f9"><h1>${finalRegistry.name}</h1><p>Add <a style="color:#34d399" href="./registry.json">registry.json</a> in Taro Admin &gt; Settings &gt; External plugin directory URL.</p><ul>${publishedPlugins.map((p) => `<li><strong>${p.icon || '🧩'} ${p.name}</strong> v${p.version} - ${p.description} (<a style="color:#38bdf8" href="${p.manifestUrl}">manifest.json</a>)</li>`).join('')}</ul></body></html>`
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${finalRegistry.name}</title></head><body style="font-family:system-ui;max-width:720px;margin:40px auto;padding:0 16px;background:#020617;color:#f1f5f9"><h1>${finalRegistry.name}</h1><p>Add <a style="color:#34d399" href="./registry.json">${baseUrl}/registry.json</a> in Taro Admin &gt; Settings &gt; External plugin directory URL.</p><ul>${publishedPlugins.map((p) => `<li><strong>${p.icon || '🧩'} ${p.name}</strong> v${p.version} - ${p.description} (<a style="color:#38bdf8" href="${p.manifestUrl}">manifest.json</a>)</li>`).join('')}</ul></body></html>`
   );
   console.log(`Wrote ${path.join(outDir, 'registry.json')} (${publishedPlugins.length} plugin(s))`);
 }

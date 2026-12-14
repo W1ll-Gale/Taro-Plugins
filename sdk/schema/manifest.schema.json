@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://w1ll-gale.github.io/Taro-Plugins/sdk/schema/manifest.schema.json",
+  "$id": "https://plugins.taro.gay/sdk/schema/manifest.schema.json",
   "title": "Taro Plugin Manifest (API v1)",
   "type": "object",
   "additionalProperties": false,

@@ -81,10 +81,10 @@ TypeScript definitions live in [`sdk/index.d.ts`](./sdk/index.d.ts) and JSON Sch
 
 ## Plugins in this repo
 
-Plugins under [`plugins/`](./plugins/) are validated and published automatically to GitHub Pages. Taro admins can point **Admin > Settings > External plugin directory URL** at:
+Plugins under [`plugins/`](./plugins/) are validated and deployed to Cloudflare Pages at [`plugins.taro.gay`](https://plugins.taro.gay). Taro's default plugin directory points at:
 
 ```text
-https://w1ll-gale.github.io/Taro-Plugins/registry.json
+https://plugins.taro.gay/registry.json
 ```
 
 Currently included:

@@ -1,0 +1,21 @@
+name: Validate and build Taro Plugins
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate plugins and registry
+        run: npm run validate
+      - name: Run CLI and schema tests
+        run: npm test
+      - name: Verify Cloudflare Pages build output
+        run: npm run build:pages
