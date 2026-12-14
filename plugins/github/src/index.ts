@@ -7,6 +7,7 @@ import {
   createIssueFromNoteAction,
   draftChangelogNote,
   dropIssuesOntoBoardAction,
+  exportRepoToSheet,
   handleTaskCompletedEvent,
   refreshPersonalInbox,
   registerSproutTools,
@@ -54,6 +55,14 @@ taro.register.onCommand('sync_milestones', async () => {
 taro.register.onCommand('draft_changelog', async () => {
   const res = await draftChangelogNote(taro, gh);
   await taro.ui.toast('Drafted GitHub changelog Note.', 'success');
+  return res;
+});
+
+taro.register.onCommand('export_to_sheet', async () => {
+  const res = await exportRepoToSheet(taro, gh);
+  if (res) {
+    await taro.ui.toast(`Exported GitHub report (${res.rowCount} rows) to a new Sheet.`, 'success');
+  }
   return res;
 });
 

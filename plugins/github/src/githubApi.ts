@@ -12,6 +12,7 @@ import type {
   GitHubMilestone,
   GitHubPullRequest,
   GitHubPullRequestReview,
+  GitHubPullRequestReviewComment,
   GitHubRelease,
   GitHubRepo,
   GitHubTag,
@@ -415,6 +416,52 @@ export class GitHubClient {
     return { truncated: Boolean(data?.truncated), tree: Array.isArray(data?.tree) ? data.tree : [] };
   }
 
+  async getFileWithSha(owner: string, repo: string, filePath: string, ref?: string): Promise<{ content: string; sha: string }> {
+    const encodedPath = filePath.split('/').map((s) => encodeURIComponent(s)).join('/');
+    const q = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+    const { data } = await this.request<{ content?: string; encoding?: string; sha: string }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}${q}`,
+      { bypassCache: true }
+    );
+    let content = '';
+    if (data?.content && data.encoding === 'base64') {
+      const bin = atob(data.content.replace(/\s+/g, ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      content = new TextDecoder().decode(bytes);
+    }
+    return { content, sha: data.sha };
+  }
+
+  async updateFileContent(
+    owner: string,
+    repo: string,
+    filePath: string,
+    input: { content: string; sha: string; message: string; branch: string }
+  ): Promise<{ commitSha: string; newBlobSha: string }> {
+    const encodedPath = filePath.split('/').map((s) => encodeURIComponent(s)).join('/');
+    const bytes = new TextEncoder().encode(input.content);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const b64 = btoa(bin);
+    const { data } = await this.request<{ commit?: { sha?: string }; content?: { sha?: string } }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}`,
+      {
+        method: 'PUT',
+        body: {
+          message: input.message,
+          content: b64,
+          sha: input.sha,
+          branch: input.branch,
+        },
+      }
+    );
+    return {
+      commitSha: data?.commit?.sha || '',
+      newBlobSha: data?.content?.sha || input.sha,
+    };
+  }
+
   async getRawFile(owner: string, repo: string, filePath: string, ref?: string): Promise<string> {
     const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
     const qs = ref ? `?ref=${encodeURIComponent(ref)}` : '';
@@ -596,6 +643,57 @@ export class GitHubClient {
       { cacheTtlMs: 45_000 }
     );
     return Array.isArray(data) ? data : [];
+  }
+
+  async createPullRequest(
+    owner: string,
+    repo: string,
+    input: { title: string; head: string; base: string; body?: string; draft?: boolean }
+  ): Promise<GitHubPullRequest> {
+    const { data } = await this.request<GitHubPullRequest>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`,
+      {
+        method: 'POST',
+        body: {
+          title: input.title,
+          head: input.head,
+          base: input.base,
+          ...(input.body ? { body: input.body } : {}),
+          ...(input.draft ? { draft: true } : {}),
+        },
+      }
+    );
+    return data;
+  }
+
+  async listPullRequestReviewComments(
+    owner: string,
+    repo: string,
+    number: number
+  ): Promise<GitHubPullRequestReviewComment[]> {
+    try {
+      const { data } = await this.request<GitHubPullRequestReviewComment[]>(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}/comments?per_page=80`,
+        { cacheTtlMs: 25_000 }
+      );
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async replyToPullRequestReviewComment(
+    owner: string,
+    repo: string,
+    number: number,
+    commentId: number,
+    body: string
+  ): Promise<GitHubPullRequestReviewComment> {
+    const { data } = await this.request<GitHubPullRequestReviewComment>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}/comments/${commentId}/replies`,
+      { method: 'POST', body: { body } }
+    );
+    return data;
   }
 
   async listPullRequestReviews(owner: string, repo: string, number: number): Promise<GitHubPullRequestReview[]> {

@@ -137,12 +137,17 @@ try {
   console.log('  ok  multi-branch commit DAG merger and SVG graph renderer');
 
   // 4. Unified diff parser & XSS/CSP-safe Markdown renderer
-  const parsedPatch = mod.parseUnifiedPatch('@@ -10,3 +10,4 @@\n const a = 1;\n-const b = 2;\n+const b = 3;\n+const c = 4;');
+  const samplePatch = '@@ -10,3 +10,4 @@\n const a = 1;\n-const b = 2;\n+const b = 3;\n+const c = 4;';
+  const parsedPatch = mod.parseUnifiedPatch(samplePatch);
   assert.equal(parsedPatch[0].kind, 'hunk');
   assert.equal(parsedPatch[1].oldLine, 10);
   assert.equal(parsedPatch[2].kind, 'del');
   assert.equal(parsedPatch[3].kind, 'add');
   assert.equal(parsedPatch[4].newLine, 12);
+
+  const splitHtml = mod.renderSplitDiffHtml(samplePatch, 'app.ts');
+  assert.ok(splitHtml.includes('gh-diff-split'), 'split diff renderer must output side-by-side table');
+  assert.ok(splitHtml.includes('gh-diff-del') && splitHtml.includes('gh-diff-add'), 'split diff must pair deletions and additions');
 
   const mdHtml = mod.renderMarkdown('<p align="center">\n  <img src="public/pwa-192x192.png" width="96" alt="Taro">\n</p>\n<h1 align="center">Taro</h1>\n\n<script>alert(1)</script>\n\n- [x] Done\n- [ ] Todo\n\n![Logo](https://example.com/logo.png)\n\n[Bad](javascript:alert(2))');
   assert.ok(!mdHtml.includes('<script>'), 'raw script tags must be escaped/stripped');

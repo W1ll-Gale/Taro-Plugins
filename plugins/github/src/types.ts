@@ -305,6 +305,20 @@ export interface GitHubPullRequestReview {
   html_url?: string;
 }
 
+export interface GitHubPullRequestReviewComment {
+  id: number;
+  path: string;
+  line?: number | null;
+  original_line?: number | null;
+  side?: 'LEFT' | 'RIGHT' | string;
+  body: string;
+  user?: { login: string } | null;
+  created_at: string;
+  html_url: string;
+  in_reply_to_id?: number;
+  diff_hunk?: string;
+}
+
 export interface GitHubWorkflow {
   id: number;
   name: string;

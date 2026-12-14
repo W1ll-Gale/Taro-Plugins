@@ -301,6 +301,45 @@
       );
       return { truncated: Boolean(data?.truncated), tree: Array.isArray(data?.tree) ? data.tree : [] };
     }
+    async getFileWithSha(owner, repo, filePath, ref) {
+      const encodedPath = filePath.split("/").map((s) => encodeURIComponent(s)).join("/");
+      const q = ref ? `?ref=${encodeURIComponent(ref)}` : "";
+      const { data } = await this.request(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}${q}`,
+        { bypassCache: true }
+      );
+      let content = "";
+      if (data?.content && data.encoding === "base64") {
+        const bin = atob(data.content.replace(/\s+/g, ""));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        content = new TextDecoder().decode(bytes);
+      }
+      return { content, sha: data.sha };
+    }
+    async updateFileContent(owner, repo, filePath, input) {
+      const encodedPath = filePath.split("/").map((s) => encodeURIComponent(s)).join("/");
+      const bytes = new TextEncoder().encode(input.content);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      const b64 = btoa(bin);
+      const { data } = await this.request(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}`,
+        {
+          method: "PUT",
+          body: {
+            message: input.message,
+            content: b64,
+            sha: input.sha,
+            branch: input.branch
+          }
+        }
+      );
+      return {
+        commitSha: data?.commit?.sha || "",
+        newBlobSha: data?.content?.sha || input.sha
+      };
+    }
     async getRawFile(owner, repo, filePath, ref) {
       const encodedPath = filePath.split("/").map(encodeURIComponent).join("/");
       const qs = ref ? `?ref=${encodeURIComponent(ref)}` : "";
@@ -438,6 +477,40 @@
         { cacheTtlMs: 45e3 }
       );
       return Array.isArray(data) ? data : [];
+    }
+    async createPullRequest(owner, repo, input) {
+      const { data } = await this.request(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`,
+        {
+          method: "POST",
+          body: {
+            title: input.title,
+            head: input.head,
+            base: input.base,
+            ...input.body ? { body: input.body } : {},
+            ...input.draft ? { draft: true } : {}
+          }
+        }
+      );
+      return data;
+    }
+    async listPullRequestReviewComments(owner, repo, number) {
+      try {
+        const { data } = await this.request(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}/comments?per_page=80`,
+          { cacheTtlMs: 25e3 }
+        );
+        return Array.isArray(data) ? data : [];
+      } catch {
+        return [];
+      }
+    }
+    async replyToPullRequestReviewComment(owner, repo, number, commentId, body) {
+      const { data } = await this.request(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}/comments/${commentId}/replies`,
+        { method: "POST", body: { body } }
+      );
+      return data;
     }
     async listPullRequestReviews(owner, repo, number) {
       try {
@@ -1362,6 +1435,69 @@
     }).join("");
     const truncated = rows.length > maxLines ? `<div class="gh-diff-empty">Showing first ${maxLines} of ${rows.length} diff lines.</div>` : "";
     return `<div class="gh-diff-wrap"><table class="gh-diff-table"><tbody>${htmlRows}</tbody></table>${truncated}</div>`;
+  }
+  function renderSplitDiffHtml(patch, filename, maxLines = 250) {
+    const rows = parseUnifiedPatch(patch);
+    if (!rows.length) {
+      return `<div class="gh-diff-empty">No text diff available (binary file or large change).</div>`;
+    }
+    const lang = extFromPath(filename);
+    const shown = rows.slice(0, maxLines);
+    const pairs = [];
+    let i = 0;
+    while (i < shown.length) {
+      const cur = shown[i];
+      if (cur.kind === "hunk") {
+        pairs.push({ kind: "hunk", text: cur.text });
+        i++;
+      } else if (cur.kind === "ctx") {
+        pairs.push({
+          kind: "pair",
+          leftLine: cur.oldLine,
+          leftText: cur.text,
+          leftKind: "ctx",
+          rightLine: cur.newLine,
+          rightText: cur.text,
+          rightKind: "ctx"
+        });
+        i++;
+      } else {
+        const dels = [];
+        const adds = [];
+        while (i < shown.length && shown[i].kind === "del") {
+          dels.push(shown[i]);
+          i++;
+        }
+        while (i < shown.length && shown[i].kind === "add") {
+          adds.push(shown[i]);
+          i++;
+        }
+        const len = Math.max(dels.length, adds.length);
+        for (let k = 0; k < len; k++) {
+          const d = dels[k];
+          const a = adds[k];
+          pairs.push({
+            kind: "pair",
+            leftLine: d ? d.oldLine : null,
+            leftText: d ? d.text : "",
+            leftKind: d ? "del" : "empty",
+            rightLine: a ? a.newLine : null,
+            rightText: a ? a.text : "",
+            rightKind: a ? "add" : "empty"
+          });
+        }
+      }
+    }
+    const htmlRows = pairs.map((p) => {
+      if (p.kind === "hunk") {
+        return `<tr class="gh-diff-hunk"><td colspan="4" class="gh-code">${escapeHtml(p.text)}</td></tr>`;
+      }
+      const lCls = p.leftKind === "del" ? "gh-diff-del" : p.leftKind === "empty" ? "gh-diff-pad" : "";
+      const rCls = p.rightKind === "add" ? "gh-diff-add" : p.rightKind === "empty" ? "gh-diff-pad" : "";
+      return `<tr><td class="gh-ln ${lCls}">${p.leftLine ?? ""}</td><td class="gh-code gh-split-cell ${lCls}">${p.leftKind === "empty" ? "" : highlightCodeLine(p.leftText, lang)}</td><td class="gh-ln ${rCls}">${p.rightLine ?? ""}</td><td class="gh-code gh-split-cell ${rCls}">${p.rightKind === "empty" ? "" : highlightCodeLine(p.rightText, lang)}</td></tr>`;
+    }).join("");
+    const truncated = rows.length > maxLines ? `<div class="gh-diff-empty">Showing first ${maxLines} of ${rows.length} diff lines.</div>` : "";
+    return `<div class="gh-diff-wrap"><table class="gh-diff-table gh-diff-split"><tbody>${htmlRows}</tbody></table>${truncated}</div>`;
   }
   function renderCodeViewerHtml(content, filename, maxLines = 1200, highlightLine = null) {
     const lang = extFromPath(filename);
@@ -2533,6 +2669,64 @@ ${opts.details}
     });
     return { boardId: board.id, boardTitle: board.title || "Board", noteId: added.id };
   }
+  async function exportRepoToSheet(taro2, gh2, spec) {
+    const target = spec || await resolveDefaultRepoSpec(taro2);
+    if (!target) {
+      throw new Error("Add a GitHub Repository item or set a Default repository in settings first.");
+    }
+    const repo = await gh2.getRepo(target.owner, target.repo);
+    if (repo.private && !taro2.context.isPersonalWorkspace) {
+      const ok = await taro2.ui.confirm(buildPrivateRepoSyncWarning(repo.full_name, "Spreadsheet"));
+      if (!ok) return null;
+    }
+    const [rawIssues, contributors] = await Promise.all([
+      gh2.listIssues(target.owner, target.repo, { state: "all", perPage: 40 }).catch(() => []),
+      gh2.getContributorsStats(target.owner, target.repo).catch(() => ({ status: 0, contributors: [] }))
+    ]);
+    const created = await taro2.workspace.createItem({
+      kind: "sheet",
+      title: `${repo.name} · GitHub Report`
+    });
+    const sheets = await taro2.workspace.sheets.listSheets(created.id);
+    const tabName = sheets[0]?.name || "Sheet1";
+    const rows = [
+      ["Repository", repo.full_name, "Stars", String(repo.stargazers_count), "Forks", String(repo.forks_count), "Open", String(repo.open_issues_count)],
+      [],
+      ["#", "Type", "State", "Title", "Author", "Labels", "Updated", "URL"]
+    ];
+    for (const it of rawIssues.slice(0, 35)) {
+      rows.push([
+        `#${it.number}`,
+        it.pull_request ? "PR" : "Issue",
+        it.state,
+        it.title,
+        it.user?.login || "",
+        it.labels.map((l) => l.name).join(", "),
+        it.updated_at.slice(0, 10),
+        it.html_url
+      ]);
+    }
+    if (contributors.contributors.length) {
+      rows.push([]);
+      rows.push(["Contributor", "Total Commits", "Additions", "Deletions"]);
+      const sorted = [...contributors.contributors].sort((a, b) => b.total - a.total).slice(0, 15);
+      for (const c of sorted) {
+        const adds = c.weeks.reduce((s, w) => s + w.a, 0);
+        const dels = c.weeks.reduce((s, w) => s + w.d, 0);
+        rows.push([c.author?.login || "unknown", String(c.total), String(adds), String(dels)]);
+      }
+    }
+    for (let r = 0; r < rows.length; r++) {
+      const line = rows[r];
+      for (let c = 0; c < line.length; c++) {
+        if (line[c] !== "") {
+          await taro2.workspace.sheets.setCell(created.id, tabName, r, c, line[c]);
+        }
+      }
+    }
+    await taro2.ui.openItem(created.id);
+    return { sheetItemId: created.id, rowCount: rows.length };
+  }
   async function checkWorkspaceAlerts(taro2, gh2) {
     const userCfg = await taro2.config.getUser();
     if (userCfg.enable_alerts === false) return { newFailures: 0, newReviews: 0 };
@@ -2983,6 +3177,8 @@ ${iss.html_url}`,
       compareHead: "",
       compareResult: null,
       loadingCompare: false,
+      showCreatePrForm: false,
+      creatingPr: false,
       branchAheadBehind: {},
       milestones: [],
       releases: [],
@@ -2996,6 +3192,9 @@ ${iss.html_url}`,
       selectedFileContent: null,
       selectedFileImageUrl: null,
       selectedFileHighlightLine: null,
+      editingFile: false,
+      editingFileSha: null,
+      committingFile: false,
       showFileHistory: false,
       fileHistoryCommits: [],
       loadingFileHistory: false,
@@ -3024,6 +3223,10 @@ ${iss.html_url}`,
       selectedPrNum: null,
       selectedPrDetail: null,
       selectedPrReviews: [],
+      selectedPrReviewComments: [],
+      replyingThreadId: null,
+      diffMode: "unified",
+      showShortcuts: false,
       prActionBusy: false,
       selectedPrSubTab: "overview",
       selectedPrComments: [],
@@ -3434,6 +3637,8 @@ ${iss.html_url}`,
       state.selectedFileContent = null;
       state.selectedFileImageUrl = null;
       state.selectedFileHighlightLine = null;
+      state.editingFile = false;
+      state.editingFileSha = null;
       state.showFileHistory = false;
       state.fileHistoryCommits = [];
       state.loadingFile = true;
@@ -3556,22 +3761,26 @@ ${iss.html_url}`,
       state.selectedPrNum = num;
       state.selectedPrDetail = null;
       state.selectedPrReviews = [];
+      state.selectedPrReviewComments = [];
+      state.replyingThreadId = null;
       state.selectedPrComments = [];
       state.selectedPrFiles = [];
       state.selectedPrChecks = [];
       state.loadingPrDetail = true;
       render();
       try {
-        const [detail, comments, files, reviews] = await Promise.all([
+        const [detail, comments, files, reviews, reviewComments] = await Promise.all([
           gh2.getPullRequest(owner, repoName, num),
           gh2.listIssueComments(owner, repoName, num),
           gh2.listPullRequestFiles(owner, repoName, num),
-          gh2.listPullRequestReviews(owner, repoName, num)
+          gh2.listPullRequestReviews(owner, repoName, num),
+          gh2.listPullRequestReviewComments(owner, repoName, num)
         ]);
         state.selectedPrDetail = detail;
         state.selectedPrComments = comments;
         state.selectedPrFiles = files;
         state.selectedPrReviews = reviews;
+        state.selectedPrReviewComments = reviewComments;
         state.selectedPrChecks = await gh2.listCheckRuns(owner, repoName, detail.head.sha);
       } catch (err) {
         await taro2.ui.toast(err instanceof Error ? err.message : "Could not load pull request.", "error");
@@ -3973,6 +4182,11 @@ ${iss.html_url}`,
                 </p>
               </details>
             ` : ""}
+            ${context.canEdit ? `
+              <div class="gh-side-actions">
+                <button type="button" class="gh-link-btn" id="gh-export-sheet-btn">Export report to Sheet →</button>
+              </div>
+            ` : ""}
           </div>
 
           <div class="taro-card gh-side-card">
@@ -4180,6 +4394,7 @@ ${iss.html_url}`,
               </div>
             </div>
             <div class="gh-row-inline">
+              <button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-diff-mode">${state.diffMode === "split" ? "Unified diff" : "Split diff"}</button>
               <button type="button" class="taro-btn gh-btn-xs" data-ext-url="${escapeHtml(cmp.html_url)}">GitHub</button>
               <button type="button" class="taro-btn gh-btn-xs" id="gh-clear-graph-compare">Back to commit</button>
             </div>
@@ -4192,7 +4407,7 @@ ${iss.html_url}`,
                     <code class="gh-file-name">${escapeHtml(f.filename)}</code>
                     <span class="gh-file-delta"><span class="gh-add">+${f.additions}</span> <span class="gh-del">-${f.deletions}</span></span>
                   </summary>
-                  ${renderUnifiedDiffHtml(f.patch, f.filename, 180)}
+                  ${state.diffMode === "split" ? renderSplitDiffHtml(f.patch, f.filename, 180) : renderUnifiedDiffHtml(f.patch, f.filename, 180)}
                 </details>
               `).join("")}
           </div>
@@ -4220,6 +4435,7 @@ ${iss.html_url}`,
             </div>
           </div>
           <div class="gh-row-inline">
+            <button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-diff-mode">${state.diffMode === "split" ? "Unified" : "Split"}</button>
             <button type="button" class="taro-btn gh-btn-xs" id="gh-commit-to-board">Pin to Board</button>
             <button type="button" class="taro-btn gh-btn-xs" id="gh-commit-to-note">Save Note</button>
             <button type="button" class="taro-btn gh-btn-xs" data-ext-url="${escapeHtml(c.html_url)}">GitHub</button>
@@ -4241,7 +4457,7 @@ ${iss.html_url}`,
                   <code class="gh-file-name">${escapeHtml(f.filename)}</code>
                   <span class="gh-file-delta"><span class="gh-add">+${f.additions}</span> <span class="gh-del">-${f.deletions}</span></span>
                 </summary>
-                ${renderUnifiedDiffHtml(f.patch, f.filename, 180)}
+                ${state.diffMode === "split" ? renderSplitDiffHtml(f.patch, f.filename, 180) : renderUnifiedDiffHtml(f.patch, f.filename, 180)}
               </details>
             `).join("")}
         </div>
@@ -4270,7 +4486,22 @@ ${iss.html_url}`,
               ${state.loadingCompare ? "Comparing..." : "Compare"}
             </button>
             ${state.compareResult ? `<button type="button" class="taro-btn gh-btn-sm" id="gh-cmp-changelog">Draft changelog Note</button>` : ""}
+            ${state.compareResult && state.compareResult.ahead_by > 0 && state.signedIn && state.compareBase !== state.compareHead ? `<button type="button" class="taro-btn taro-btn-primary gh-btn-sm" id="gh-cmp-open-pr-toggle">${state.showCreatePrForm ? "Cancel PR" : "Open Pull Request"}</button>` : ""}
           </div>
+          ${state.showCreatePrForm && state.compareResult ? `
+            <div class="gh-form-card gh-mt-8">
+              <div class="gh-small gh-strong">Create Pull Request: <code>${escapeHtml(state.compareHead)}</code> → <code>${escapeHtml(state.compareBase)}</code></div>
+              <input id="gh-new-pr-title" class="taro-input" value="${escapeHtml(state.compareResult.commits[0] ? firstLine(state.compareResult.commits[state.compareResult.commits.length - 1].commit.message) : `Merge ${state.compareHead} into ${state.compareBase}`)}" placeholder="Pull request title" />
+              <textarea id="gh-new-pr-body" class="taro-input" rows="4" placeholder="Description in Markdown (optional)"></textarea>
+              <div class="gh-row-inline">
+                <label class="gh-privacy-toggle">
+                  <input type="checkbox" id="gh-new-pr-draft" />
+                  <span>Open as draft</span>
+                </label>
+                <button type="button" class="taro-btn taro-btn-primary gh-btn-sm" id="gh-new-pr-submit" ${state.creatingPr ? "disabled" : ""}>${state.creatingPr ? "Creating..." : "Create Pull Request"}</button>
+              </div>
+            </div>
+          ` : ""}
           ${state.compareResult ? `
             <div class="gh-compare-res">
               <div class="gh-row-sub">
@@ -4442,13 +4673,22 @@ ${iss.html_url}`,
             <div class="gh-detail-head">
               <code class="gh-strong">${escapeHtml(state.selectedFile)}</code>
               <div class="gh-row-inline">
-                ${isMd ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-md-view">${state.renderMdPreview ? "Raw code" : "Rendered"}</button>` : ""}
+                ${isMd && !state.editingFile ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-md-view">${state.renderMdPreview ? "Raw code" : "Rendered"}</button>` : ""}
+                ${state.signedIn && !state.selectedFileImageUrl && !state.loadingFile ? `<button type="button" class="taro-btn gh-btn-xs ${state.editingFile ? "taro-btn-primary" : ""}" id="gh-edit-file-toggle">${state.editingFile ? "Cancel edit" : "Edit & commit"}</button>` : ""}
                 <button type="button" class="taro-btn gh-btn-xs ${state.showFileHistory ? "taro-btn-primary" : ""}" id="gh-toggle-file-history">History</button>
-                ${!state.selectedFileImageUrl ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-copy-file">Copy</button>` : ""}
-                ${!state.selectedFileImageUrl ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-file-to-note">Save to Note</button>` : ""}
+                ${!state.selectedFileImageUrl && !state.editingFile ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-copy-file">Copy</button>` : ""}
+                ${!state.selectedFileImageUrl && !state.editingFile ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-file-to-note">Save to Note</button>` : ""}
               </div>
             </div>
-            ${state.showFileHistory ? `
+            ${state.editingFile ? `
+              <div class="gh-form-card">
+                <textarea id="gh-edit-file-content" class="taro-input gh-code-editor" rows="18" spellcheck="false">${escapeHtml(state.selectedFileContent || "")}</textarea>
+                <div class="gh-row-inline">
+                  <input id="gh-edit-file-msg" class="taro-input gh-search-sm" value="Update ${escapeHtml(state.selectedFile.split("/").pop() || state.selectedFile)}" placeholder="Commit message" />
+                  <button type="button" class="taro-btn taro-btn-primary gh-btn-sm" id="gh-edit-file-commit" ${state.committingFile ? "disabled" : ""}>${state.committingFile ? "Committing..." : `Commit to ${escapeHtml(state.codeRef || repo.default_branch)}`}</button>
+                </div>
+              </div>
+            ` : state.showFileHistory ? `
               <div class="gh-file-history">
                 <div class="gh-subhead">Commit history for ${escapeHtml(state.selectedFile)}</div>
                 ${state.loadingFileHistory ? '<div class="taro-muted gh-small">Loading file history...</div>' : ""}
@@ -4747,17 +4987,71 @@ ${iss.html_url}`,
                   </div>
                 ` : ""}
               ` : state.selectedPrSubTab === "files" ? `
+                <div class="gh-row-inline gh-mt-8" style="justify-content: space-between;">
+                  <span class="taro-muted gh-small">${state.selectedPrFiles.length} file(s) · ${state.selectedPrReviewComments.length} inline comment(s)</span>
+                  <button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-diff-mode">${state.diffMode === "split" ? "Unified diff" : "Split diff"}</button>
+                </div>
                 <div class="gh-files-diff-list gh-mt-8">
-                  ${state.selectedPrFiles.slice(0, 30).map((f, idx) => `
-                      <details class="gh-file-diff" ${idx < 3 ? "open" : ""}>
-                        <summary class="gh-file-diff-head">
-                          <span class="gh-file-status gh-st-${escapeHtml(f.status)}">${escapeHtml(f.status)}</span>
-                          <code class="gh-file-name">${escapeHtml(f.filename)}</code>
-                          <span class="gh-file-delta"><span class="gh-add">+${f.additions}</span> <span class="gh-del">-${f.deletions}</span></span>
-                        </summary>
-                        ${renderUnifiedDiffHtml(f.patch, f.filename, 180)}
-                      </details>
-                    `).join("")}
+                  ${state.selectedPrFiles.slice(0, 30).map((f, idx) => {
+        const fileComments = state.selectedPrReviewComments.filter((rc) => rc.path === f.filename);
+        const roots = fileComments.filter((rc) => !rc.in_reply_to_id);
+        const repliesByRoot = /* @__PURE__ */ new Map();
+        for (const rc of fileComments) {
+          if (rc.in_reply_to_id) {
+            const arr = repliesByRoot.get(rc.in_reply_to_id) || [];
+            arr.push(rc);
+            repliesByRoot.set(rc.in_reply_to_id, arr);
+          }
+        }
+        return `
+                        <details class="gh-file-diff" ${idx < 3 || fileComments.length > 0 ? "open" : ""}>
+                          <summary class="gh-file-diff-head">
+                            <span class="gh-file-status gh-st-${escapeHtml(f.status)}">${escapeHtml(f.status)}</span>
+                            <code class="gh-file-name">${escapeHtml(f.filename)}</code>
+                            ${fileComments.length ? `<span class="gh-pill">${fileComments.length} comment${fileComments.length > 1 ? "s" : ""}</span>` : ""}
+                            <span class="gh-file-delta"><span class="gh-add">+${f.additions}</span> <span class="gh-del">-${f.deletions}</span></span>
+                          </summary>
+                          ${state.diffMode === "split" ? renderSplitDiffHtml(f.patch, f.filename, 180) : renderUnifiedDiffHtml(f.patch, f.filename, 180)}
+                          ${roots.length ? `
+                            <div class="gh-inline-threads">
+                              ${roots.map((rc) => {
+          const replies = repliesByRoot.get(rc.id) || [];
+          const ln = rc.line ?? rc.original_line;
+          const isReplying = state.replyingThreadId === rc.id;
+          return `
+                                    <div class="gh-inline-thread">
+                                      <div class="gh-row-sub taro-muted">
+                                        ${renderAvatarBadge(rc.user?.login || "reviewer", 16)}
+                                        <span class="gh-strong">${escapeHtml(rc.user?.login || "reviewer")}</span>
+                                        ${ln ? `<code class="gh-sha">L${ln}</code>` : ""}
+                                        <span>${relativeTime(rc.created_at)}</span>
+                                      </div>
+                                      <div class="gh-inline-thread-body">${renderMarkdown(rc.body)}</div>
+                                      ${replies.map((rep) => `
+                                        <div class="gh-inline-reply">
+                                          <div class="gh-row-sub taro-muted">
+                                            ${renderAvatarBadge(rep.user?.login || "user", 15)}
+                                            <span class="gh-strong">${escapeHtml(rep.user?.login || "user")}</span>
+                                            <span>${relativeTime(rep.created_at)}</span>
+                                          </div>
+                                          ${renderMarkdown(rep.body)}
+                                        </div>
+                                      `).join("")}
+                                      ${state.signedIn ? isReplying ? `
+                                        <div class="gh-row-inline gh-mt-8">
+                                          <input class="taro-input gh-search-sm" data-thread-reply-input="${rc.id}" placeholder="Write a reply..." />
+                                          <button type="button" class="taro-btn taro-btn-primary gh-btn-xs" data-thread-reply-send="${rc.id}">Reply</button>
+                                          <button type="button" class="taro-btn gh-btn-xs" data-thread-reply-cancel="${rc.id}">Cancel</button>
+                                        </div>
+                                      ` : `<button type="button" class="gh-link-btn gh-mt-8" data-thread-reply-open="${rc.id}">Reply</button>` : ""}
+                                    </div>
+                                  `;
+        }).join("")}
+                            </div>
+                          ` : ""}
+                        </details>
+                      `;
+      }).join("")}
                 </div>
               ` : `
                 <div class="gh-list gh-mt-8">
@@ -4979,6 +5273,7 @@ ${iss.html_url}`,
               </div>
               <button type="button" class="taro-btn gh-btn-sm" id="gh-sync-repo-tasks">Sync tasks</button>
               <button type="button" class="taro-btn gh-btn-sm gh-btn-icon" id="gh-refresh-all" title="Refresh from GitHub">${uiIcon("refresh", 14)}</button>
+              <button type="button" class="taro-btn gh-btn-sm gh-btn-icon" id="gh-shortcuts-btn" title="Keyboard shortcuts (?)">?</button>
               <button type="button" class="taro-btn gh-btn-sm" data-ext-url="${escapeHtml(repo.html_url)}">GitHub ${uiIcon("external", 12)}</button>
               ${context.canEdit ? '<button type="button" class="taro-btn gh-btn-sm" id="gh-change-repo-btn">Switch</button>' : ""}
             </div>
@@ -5008,6 +5303,32 @@ ${iss.html_url}`,
         </div>
 
         <main class="gh-main">${tabBody}</main>
+
+        ${state.showShortcuts ? `
+          <div class="gh-modal-backdrop" id="gh-shortcuts-backdrop" role="dialog" aria-label="Keyboard shortcuts">
+            <div class="taro-card gh-shortcuts-modal">
+              <div class="gh-section-head">
+                <h3 class="gh-section-title">Keyboard shortcuts</h3>
+                <button type="button" class="taro-btn gh-btn-xs" id="gh-shortcuts-close">Close</button>
+              </div>
+              <div class="gh-shortcuts-grid">
+                <div class="gh-shortcut-row"><span>Search repository</span><kbd class="gh-kbd-hint">/</kbd></div>
+                <div class="gh-shortcut-row"><span>Close inspector / modal</span><kbd class="gh-kbd-hint">Esc</kbd></div>
+                <div class="gh-shortcut-row"><span>Next / previous item</span><span><kbd class="gh-kbd-hint">j</kbd> / <kbd class="gh-kbd-hint">k</kbd></span></div>
+                <div class="gh-shortcut-row"><span>Compare commit range</span><kbd class="gh-kbd-hint">Shift + Click</kbd></div>
+                <div class="gh-shortcut-row"><span>Toggle this sheet</span><kbd class="gh-kbd-hint">?</kbd></div>
+                <div class="gh-shortcut-row"><span>Go to Overview</span><span><kbd class="gh-kbd-hint">g</kbd> <kbd class="gh-kbd-hint">o</kbd></span></div>
+                <div class="gh-shortcut-row"><span>Go to Branch Graph</span><span><kbd class="gh-kbd-hint">g</kbd> <kbd class="gh-kbd-hint">g</kbd></span></div>
+                <div class="gh-shortcut-row"><span>Go to Branches</span><span><kbd class="gh-kbd-hint">g</kbd> <kbd class="gh-kbd-hint">b</kbd></span></div>
+                <div class="gh-shortcut-row"><span>Go to Code</span><span><kbd class="gh-kbd-hint">g</kbd> <kbd class="gh-kbd-hint">c</kbd></span></div>
+                <div class="gh-shortcut-row"><span>Go to Issues</span><span><kbd class="gh-kbd-hint">g</kbd> <kbd class="gh-kbd-hint">i</kbd></span></div>
+                <div class="gh-shortcut-row"><span>Go to Pull Requests</span><span><kbd class="gh-kbd-hint">g</kbd> <kbd class="gh-kbd-hint">p</kbd></span></div>
+                <div class="gh-shortcut-row"><span>Go to Actions</span><span><kbd class="gh-kbd-hint">g</kbd> <kbd class="gh-kbd-hint">a</kbd></span></div>
+                <div class="gh-shortcut-row"><span>Go to Search</span><span><kbd class="gh-kbd-hint">g</kbd> <kbd class="gh-kbd-hint">s</kbd></span></div>
+              </div>
+            </div>
+          </div>
+        ` : ""}
       </div>
     `;
       finishRender();
@@ -5228,6 +5549,38 @@ ${iss.html_url}`,
         render();
         if (state.signedIn && !state.pickerRepos.length) void loadPickerRepos();
       });
+      root.querySelector("#gh-shortcuts-btn")?.addEventListener("click", () => {
+        state.showShortcuts = !state.showShortcuts;
+        render();
+      });
+      root.querySelector("#gh-shortcuts-close")?.addEventListener("click", () => {
+        state.showShortcuts = false;
+        render();
+      });
+      root.querySelector("#gh-shortcuts-backdrop")?.addEventListener("click", (ev) => {
+        if (ev.target.id === "gh-shortcuts-backdrop") {
+          state.showShortcuts = false;
+          render();
+        }
+      });
+      root.querySelector("#gh-export-sheet-btn")?.addEventListener("click", async () => {
+        if (!state.repo) return;
+        try {
+          const res = await exportRepoToSheet(taro2, gh2, {
+            owner: state.repo.owner.login,
+            repo: state.repo.name
+          });
+          if (res) {
+            await taro2.ui.toast(`Exported ${state.repo.name} report (${res.rowCount} rows) to a new Sheet.`, "success");
+          }
+        } catch (err) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Could not export to Sheet.", "error");
+        }
+      });
+      root.querySelector("#gh-toggle-diff-mode")?.addEventListener("click", () => {
+        state.diffMode = state.diffMode === "split" ? "unified" : "split";
+        render();
+      });
       root.querySelector("#gh-refresh-all")?.addEventListener("click", () => {
         gh2.clearCache();
         state.branchesLoaded = false;
@@ -5421,6 +5774,41 @@ ${filesList}`
           { base: state.compareBase, head: state.compareHead }
         );
       });
+      root.querySelector("#gh-cmp-open-pr-toggle")?.addEventListener("click", () => {
+        state.showCreatePrForm = !state.showCreatePrForm;
+        render();
+      });
+      root.querySelector("#gh-new-pr-submit")?.addEventListener("click", async () => {
+        if (!state.repo || !state.compareBase || !state.compareHead) return;
+        const title = (root.querySelector("#gh-new-pr-title")?.value || "").trim();
+        const body = root.querySelector("#gh-new-pr-body")?.value || "";
+        const draft = Boolean(root.querySelector("#gh-new-pr-draft")?.checked);
+        if (!title) {
+          await taro2.ui.toast("Enter a title for the pull request.", "error");
+          return;
+        }
+        state.creatingPr = true;
+        render();
+        try {
+          const created = await gh2.createPullRequest(state.repo.owner.login, state.repo.name, {
+            title,
+            head: state.compareHead,
+            base: state.compareBase,
+            body,
+            draft
+          });
+          state.showCreatePrForm = false;
+          await taro2.ui.toast(`Opened PR #${created.number}.`, "success");
+          state.activeTab = "prs";
+          await loadPrs();
+          await loadPrDetail(created.number);
+        } catch (err) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Could not open pull request.", "error");
+        } finally {
+          state.creatingPr = false;
+          render();
+        }
+      });
       root.querySelectorAll("[data-branch-graph]").forEach((btn) => {
         btn.addEventListener("click", () => {
           state.graphMode = btn.dataset.branchGraph || "all";
@@ -5487,6 +5875,54 @@ ${filesList}`
       root.querySelector("#gh-toggle-md-view")?.addEventListener("click", () => {
         state.renderMdPreview = !state.renderMdPreview;
         render();
+      });
+      root.querySelector("#gh-edit-file-toggle")?.addEventListener("click", async () => {
+        if (!state.repo || !state.selectedFile) return;
+        if (state.editingFile) {
+          state.editingFile = false;
+          render();
+          return;
+        }
+        try {
+          const ref = state.codeRef || state.repo.default_branch;
+          const fresh = await gh2.getFileWithSha(state.repo.owner.login, state.repo.name, state.selectedFile, ref);
+          state.selectedFileContent = fresh.content;
+          state.editingFileSha = fresh.sha;
+          state.editingFile = true;
+          state.showFileHistory = false;
+          render();
+        } catch (err) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Could not open file for editing.", "error");
+        }
+      });
+      root.querySelector("#gh-edit-file-commit")?.addEventListener("click", async () => {
+        if (!state.repo || !state.selectedFile || !state.editingFileSha) return;
+        const content = root.querySelector("#gh-edit-file-content")?.value ?? "";
+        const message = (root.querySelector("#gh-edit-file-msg")?.value || "").trim();
+        if (!message) {
+          await taro2.ui.toast("Enter a commit message.", "error");
+          return;
+        }
+        const branch = state.codeRef || state.repo.default_branch;
+        state.committingFile = true;
+        render();
+        try {
+          const res = await gh2.updateFileContent(state.repo.owner.login, state.repo.name, state.selectedFile, {
+            content,
+            sha: state.editingFileSha,
+            message,
+            branch
+          });
+          state.selectedFileContent = content;
+          state.editingFileSha = res.newBlobSha;
+          state.editingFile = false;
+          await taro2.ui.toast(`Committed ${state.selectedFile} to ${branch} (${shortSha(res.commitSha)}).`, "success");
+        } catch (err) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Commit failed.", "error");
+        } finally {
+          state.committingFile = false;
+          render();
+        }
       });
       root.querySelector("#gh-toggle-file-history")?.addEventListener("click", () => {
         if (!state.selectedFile) return;
@@ -5777,6 +6213,48 @@ ${iss.body || ""}`
         btn.addEventListener("click", () => {
           state.selectedPrSubTab = btn.dataset.prSub;
           render();
+        });
+      });
+      root.querySelectorAll("[data-thread-reply-open]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.replyingThreadId = Number(btn.dataset.threadReplyOpen) || null;
+          render();
+          const inp = root.querySelector(`[data-thread-reply-input="${state.replyingThreadId}"]`);
+          inp?.focus();
+        });
+      });
+      root.querySelectorAll("[data-thread-reply-cancel]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.replyingThreadId = null;
+          render();
+        });
+      });
+      const sendThreadReply = async (commentId) => {
+        if (!state.repo || !state.selectedPrNum) return;
+        const body = (root.querySelector(`[data-thread-reply-input="${commentId}"]`)?.value || "").trim();
+        if (!body) return;
+        try {
+          await gh2.replyToPullRequestReviewComment(state.repo.owner.login, state.repo.name, state.selectedPrNum, commentId, body);
+          state.replyingThreadId = null;
+          await taro2.ui.toast("Replied to review thread.", "success");
+          await loadPrDetail(state.selectedPrNum);
+        } catch (err) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Could not post reply.", "error");
+        }
+      };
+      root.querySelectorAll("[data-thread-reply-send]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const cid = Number(btn.dataset.threadReplySend);
+          if (cid) void sendThreadReply(cid);
+        });
+      });
+      root.querySelectorAll("[data-thread-reply-input]").forEach((inp) => {
+        inp.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            const cid = Number(inp.dataset.threadReplyInput);
+            if (cid) void sendThreadReply(cid);
+          }
         });
       });
       root.querySelector("#gh-pr-to-board")?.addEventListener("click", async () => {
@@ -6186,7 +6664,10 @@ ${iss.body || ""}`
           active.blur();
           return;
         }
-        if (state.graphCompareSha) {
+        if (state.showShortcuts) {
+          state.showShortcuts = false;
+          render();
+        } else if (state.graphCompareSha) {
           state.graphCompareSha = null;
           state.graphCompareResult = null;
           render();
@@ -6211,6 +6692,12 @@ ${iss.body || ""}`
         return;
       }
       if (isTyping) return;
+      if (ev.key === "?") {
+        ev.preventDefault();
+        state.showShortcuts = !state.showShortcuts;
+        render();
+        return;
+      }
       if (ev.key === "/") {
         const input = root.querySelector("#gh-top-search-input, #gh-search-page-input");
         if (input) {
@@ -6975,6 +7462,13 @@ ${iss.body || ""}`
   taro.register.onCommand("draft_changelog", async () => {
     const res = await draftChangelogNote(taro, gh);
     await taro.ui.toast("Drafted GitHub changelog Note.", "success");
+    return res;
+  });
+  taro.register.onCommand("export_to_sheet", async () => {
+    const res = await exportRepoToSheet(taro, gh);
+    if (res) {
+      await taro.ui.toast(`Exported GitHub report (${res.rowCount} rows) to a new Sheet.`, "success");
+    }
     return res;
   });
   taro.register.onItemAction("sync_list", async ({ itemId }) => {

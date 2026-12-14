@@ -108,6 +108,90 @@ export function renderUnifiedDiffHtml(patch: string | undefined, filename: strin
   return `<div class="gh-diff-wrap"><table class="gh-diff-table"><tbody>${htmlRows}</tbody></table>${truncated}</div>`;
 }
 
+export function renderSplitDiffHtml(patch: string | undefined, filename: string, maxLines = 250): string {
+  const rows = parseUnifiedPatch(patch);
+  if (!rows.length) {
+    return `<div class="gh-diff-empty">No text diff available (binary file or large change).</div>`;
+  }
+  const lang = extFromPath(filename);
+  const shown = rows.slice(0, maxLines);
+
+  type SplitRow =
+    | { kind: 'hunk'; text: string }
+    | {
+        kind: 'pair';
+        leftLine: number | null;
+        leftText: string;
+        leftKind: 'ctx' | 'del' | 'empty';
+        rightLine: number | null;
+        rightText: string;
+        rightKind: 'ctx' | 'add' | 'empty';
+      };
+
+  const pairs: SplitRow[] = [];
+  let i = 0;
+  while (i < shown.length) {
+    const cur = shown[i];
+    if (cur.kind === 'hunk') {
+      pairs.push({ kind: 'hunk', text: cur.text });
+      i++;
+    } else if (cur.kind === 'ctx') {
+      pairs.push({
+        kind: 'pair',
+        leftLine: cur.oldLine,
+        leftText: cur.text,
+        leftKind: 'ctx',
+        rightLine: cur.newLine,
+        rightText: cur.text,
+        rightKind: 'ctx',
+      });
+      i++;
+    } else {
+      // Group consecutive deletions + additions and pair them side-by-side.
+      const dels: DiffLine[] = [];
+      const adds: DiffLine[] = [];
+      while (i < shown.length && shown[i].kind === 'del') {
+        dels.push(shown[i]);
+        i++;
+      }
+      while (i < shown.length && shown[i].kind === 'add') {
+        adds.push(shown[i]);
+        i++;
+      }
+      const len = Math.max(dels.length, adds.length);
+      for (let k = 0; k < len; k++) {
+        const d = dels[k];
+        const a = adds[k];
+        pairs.push({
+          kind: 'pair',
+          leftLine: d ? d.oldLine : null,
+          leftText: d ? d.text : '',
+          leftKind: d ? 'del' : 'empty',
+          rightLine: a ? a.newLine : null,
+          rightText: a ? a.text : '',
+          rightKind: a ? 'add' : 'empty',
+        });
+      }
+    }
+  }
+
+  const htmlRows = pairs
+    .map((p) => {
+      if (p.kind === 'hunk') {
+        return `<tr class="gh-diff-hunk"><td colspan="4" class="gh-code">${escapeHtml(p.text)}</td></tr>`;
+      }
+      const lCls = p.leftKind === 'del' ? 'gh-diff-del' : p.leftKind === 'empty' ? 'gh-diff-pad' : '';
+      const rCls = p.rightKind === 'add' ? 'gh-diff-add' : p.rightKind === 'empty' ? 'gh-diff-pad' : '';
+      return `<tr><td class="gh-ln ${lCls}">${p.leftLine ?? ''}</td><td class="gh-code gh-split-cell ${lCls}">${p.leftKind === 'empty' ? '' : highlightCodeLine(p.leftText, lang)}</td><td class="gh-ln ${rCls}">${p.rightLine ?? ''}</td><td class="gh-code gh-split-cell ${rCls}">${p.rightKind === 'empty' ? '' : highlightCodeLine(p.rightText, lang)}</td></tr>`;
+    })
+    .join('');
+
+  const truncated = rows.length > maxLines
+    ? `<div class="gh-diff-empty">Showing first ${maxLines} of ${rows.length} diff lines.</div>`
+    : '';
+  return `<div class="gh-diff-wrap"><table class="gh-diff-table gh-diff-split"><tbody>${htmlRows}</tbody></table>${truncated}</div>`;
+}
+
 export function renderCodeViewerHtml(
   content: string,
   filename: string,

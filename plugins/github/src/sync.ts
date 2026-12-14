@@ -552,6 +552,80 @@ export async function pinCardToBoard(
   return { boardId: board.id, boardTitle: board.title || 'Board', noteId: added.id };
 }
 
+/**
+ * Export a repository's summary metrics, open issues/PRs, and recent commits into a new Taro Sheet.
+ * Respects the shared-workspace private-repo confirmation guard.
+ */
+export async function exportRepoToSheet(
+  taro: TaroPluginSdk,
+  gh: GitHubClient,
+  spec?: { owner: string; repo: string }
+): Promise<{ sheetItemId: string; rowCount: number } | null> {
+  const target = spec || (await resolveDefaultRepoSpec(taro));
+  if (!target) {
+    throw new Error('Add a GitHub Repository item or set a Default repository in settings first.');
+  }
+  const repo = await gh.getRepo(target.owner, target.repo);
+  if (repo.private && !taro.context.isPersonalWorkspace) {
+    const ok = await taro.ui.confirm(buildPrivateRepoSyncWarning(repo.full_name, 'Spreadsheet'));
+    if (!ok) return null;
+  }
+
+  const [rawIssues, contributors] = await Promise.all([
+    gh.listIssues(target.owner, target.repo, { state: 'all', perPage: 40 }).catch(() => []),
+    gh.getContributorsStats(target.owner, target.repo).catch(() => ({ status: 0, contributors: [] })),
+  ]);
+
+  const created = await taro.workspace.createItem({
+    kind: 'sheet',
+    title: `${repo.name} · GitHub Report`,
+  });
+  const sheets = await taro.workspace.sheets.listSheets(created.id);
+  const tabName = sheets[0]?.name || 'Sheet1';
+
+  const rows: string[][] = [
+    ['Repository', repo.full_name, 'Stars', String(repo.stargazers_count), 'Forks', String(repo.forks_count), 'Open', String(repo.open_issues_count)],
+    [],
+    ['#', 'Type', 'State', 'Title', 'Author', 'Labels', 'Updated', 'URL'],
+  ];
+
+  for (const it of rawIssues.slice(0, 35)) {
+    rows.push([
+      `#${it.number}`,
+      it.pull_request ? 'PR' : 'Issue',
+      it.state,
+      it.title,
+      it.user?.login || '',
+      it.labels.map((l) => l.name).join(', '),
+      it.updated_at.slice(0, 10),
+      it.html_url,
+    ]);
+  }
+
+  if (contributors.contributors.length) {
+    rows.push([]);
+    rows.push(['Contributor', 'Total Commits', 'Additions', 'Deletions']);
+    const sorted = [...contributors.contributors].sort((a, b) => b.total - a.total).slice(0, 15);
+    for (const c of sorted) {
+      const adds = c.weeks.reduce((s, w) => s + w.a, 0);
+      const dels = c.weeks.reduce((s, w) => s + w.d, 0);
+      rows.push([c.author?.login || 'unknown', String(c.total), String(adds), String(dels)]);
+    }
+  }
+
+  for (let r = 0; r < rows.length; r++) {
+    const line = rows[r];
+    for (let c = 0; c < line.length; c++) {
+      if (line[c] !== '') {
+        await taro.workspace.sheets.setCell(created.id, tabName, r, c, line[c]);
+      }
+    }
+  }
+
+  await taro.ui.openItem(created.id);
+  return { sheetItemId: created.id, rowCount: rows.length };
+}
+
 interface AlertSeenState {
   initialised: boolean;
   failedRunIds: number[];
