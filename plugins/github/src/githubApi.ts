@@ -31,7 +31,7 @@ export const GITHUB_SECRET_KEY = 'github_token';
  * Optional built-in public OAuth App Client ID (Device Flow enabled, no secret).
  * Can be overridden in Workspace Settings > GitHub OAuth App Client ID.
  */
-export const DEFAULT_GITHUB_OAUTH_CLIENT_ID = '';
+export const DEFAULT_GITHUB_OAUTH_CLIENT_ID = "Ov23ct7tNcE8EK7PCNJD";
 
 interface CacheEntry<T> {
   etag?: string;

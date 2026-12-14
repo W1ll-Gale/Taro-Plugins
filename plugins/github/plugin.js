@@ -5,7 +5,7 @@
   var GITHUB_DEVICE_CODE_URL = "https://github.com/login/device/code";
   var GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token";
   var GITHUB_SECRET_KEY = "github_token";
-  var DEFAULT_GITHUB_OAUTH_CLIENT_ID = "";
+  var DEFAULT_GITHUB_OAUTH_CLIENT_ID = "Ov23ct7tNcE8EK7PCNJD";
   var GitHubApiError = class extends Error {
     constructor(message, status, url) {
       super(message);

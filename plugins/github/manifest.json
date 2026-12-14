@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "org.taro.github",
   "name": "GitHub",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Explore multiple GitHub repositories in your workspace with an interactive branch graph, commits, diffs, code browser, issues, PRs, Actions CI, stats, and native Taro sync.",
   "author": "Taro Contributors",
   "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/github",
@@ -38,11 +38,11 @@
     },
     {
       "key": "oauth_client_id",
-      "label": "GitHub OAuth App Client ID",
-      "description": "Public Client ID of a free GitHub OAuth App with Device Flow enabled (no client secret needed).",
+      "label": "GitHub OAuth App Client ID (optional override)",
+      "description": "Leave blank to use Taro's built-in Sign in with GitHub app, or enter your own free GitHub OAuth App Client ID (Device Flow enabled).",
       "type": "text",
       "scope": "workspace",
-      "placeholder": "Ov23li..."
+      "placeholder": "Leave blank for built-in default"
     },
     {
       "key": "default_repo",
