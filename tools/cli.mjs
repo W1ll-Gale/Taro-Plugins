@@ -355,6 +355,7 @@ async function cmdBuildRegistry(outDirArg, baseUrlArg) {
       detailHref: null,
       bundleHref: null,
       bundleFileName: null,
+      iconHref: null,
       localOutDir: null,
     };
 
@@ -370,6 +371,16 @@ async function cmdBuildRegistry(outDirArg, baseUrlArg) {
       fs.writeFileSync(path.join(pluginOutDir, manifest.entry || 'plugin.js'), bundle.code);
       if (manifest.styles && bundle.styles !== undefined) {
         fs.writeFileSync(path.join(pluginOutDir, manifest.styles), bundle.styles);
+      }
+      let iconHref = null;
+      for (const iconFile of ['icon.svg', 'icon.png']) {
+        const iconSrc = path.join(localPath, iconFile);
+        if (fs.existsSync(iconSrc)) {
+          fs.copyFileSync(iconSrc, path.join(pluginOutDir, iconFile));
+          iconHref = `${relUrlBase}/${iconFile}`;
+          outEntry.iconUrl = `${baseUrl}${iconHref}`;
+          break;
+        }
       }
       fs.writeFileSync(
         path.join(pluginOutDir, bundleFileName),
@@ -390,6 +401,7 @@ async function cmdBuildRegistry(outDirArg, baseUrlArg) {
         detailHref: `${relUrlBase}/`,
         bundleHref: `${relUrlBase}/${bundleFileName}`,
         bundleFileName,
+        iconHref,
         localOutDir: pluginOutDir,
       };
       console.log(`Built ${manifest.id}@${manifest.version} -> ${pluginOutDir} (sha256: ${sha256.slice(0, 12)}...)`);
@@ -401,6 +413,7 @@ async function cmdBuildRegistry(outDirArg, baseUrlArg) {
   const finalRegistry = {
     version: 1,
     name: rawRegistry.name || 'Taro Plugins',
+    ...(Array.isArray(rawRegistry.mirrors) && rawRegistry.mirrors.length ? { mirrors: rawRegistry.mirrors } : {}),
     plugins: publishedPlugins,
   };
   fs.writeFileSync(path.join(outDir, 'registry.json'), `${JSON.stringify(finalRegistry, null, 2)}\n`);
@@ -427,7 +440,7 @@ async function cmdDev(dir, port) {
   const server = http.createServer(async (req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
     res.setHeader('Cache-Control', 'no-store');
 
@@ -440,6 +453,45 @@ async function cmdDev(dir, port) {
     if (urlPath === '/' || urlPath === '/index.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(playgroundHtml);
+      return;
+    }
+
+    if (urlPath === '/__relay' && req.method === 'POST') {
+      try {
+        const chunks = [];
+        let total = 0;
+        for await (const chunk of req) {
+          total += chunk.length;
+          if (total > 1024 * 1024) throw new Error('Relay request body too large.');
+          chunks.push(chunk);
+        }
+        const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const targetUrl = String(payload.url || '').trim();
+        const parsed = new URL(targetUrl);
+        if (parsed.protocol !== 'https:') throw new Error('Dev relay only supports HTTPS URLs.');
+        const method = String(payload.method || 'GET').toUpperCase();
+        const upstream = await fetch(targetUrl, {
+          method,
+          headers: payload.headers || {},
+          body: method === 'GET' || method === 'HEAD' ? undefined : payload.body,
+        });
+        const respHeaders = {};
+        upstream.headers.forEach((v, k) => { respHeaders[k.toLowerCase()] = v; });
+        const bodyText = method === 'HEAD' ? '' : await upstream.text();
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+          status: upstream.status,
+          statusText: upstream.statusText,
+          ok: upstream.ok,
+          url: upstream.url || targetUrl,
+          contentType: upstream.headers.get('content-type') || '',
+          headers: respHeaders,
+          body: bodyText,
+        }));
+      } catch (err) {
+        res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
       return;
     }
 

@@ -1,0 +1,315 @@
+{
+  "$schema": "../../sdk/schema/manifest.schema.json",
+  "apiVersion": 1,
+  "id": "org.taro.github",
+  "name": "GitHub",
+  "version": "1.0.0",
+  "description": "Explore multiple GitHub repositories in your workspace with an interactive branch graph, commits, diffs, code browser, issues, PRs, Actions CI, stats, and native Taro sync.",
+  "author": "Taro Contributors",
+  "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/github",
+  "icon": "🐙",
+  "entry": "plugin.js",
+  "styles": "styles.css",
+  "permissions": [
+    "workspace:tree",
+    "tasks:write",
+    "calendar:write",
+    "notes:write",
+    "boards:write",
+    "events:subscribe",
+    "sprout:tools",
+    "storage:workspace",
+    "storage:user",
+    "net",
+    "net:relay"
+  ],
+  "netDomains": [
+    "https://api.github.com",
+    "https://github.com/login/device/code",
+    "https://github.com/login/oauth/access_token"
+  ],
+  "settings": [
+    {
+      "key": "github_token",
+      "label": "GitHub access token",
+      "description": "Set automatically via Sign in with GitHub below, or paste a personal access token. Stored encrypted in your personal workspace only.",
+      "type": "secret",
+      "scope": "user"
+    },
+    {
+      "key": "oauth_client_id",
+      "label": "GitHub OAuth App Client ID",
+      "description": "Public Client ID of a free GitHub OAuth App with Device Flow enabled (no client secret needed).",
+      "type": "text",
+      "scope": "workspace",
+      "placeholder": "Ov23li..."
+    },
+    {
+      "key": "default_repo",
+      "label": "Default repository",
+      "description": "Fallback owner/repo for quick actions such as creating an issue from a Note.",
+      "type": "text",
+      "scope": "workspace",
+      "placeholder": "owner/repo"
+    },
+    {
+      "key": "target_tasklist",
+      "label": "Target Task List",
+      "description": "Task List where synced GitHub issues are added.",
+      "type": "item",
+      "scope": "workspace",
+      "itemKinds": ["tasklist"]
+    },
+    {
+      "key": "target_calendar",
+      "label": "Target Calendar (optional)",
+      "description": "Calendar where GitHub milestones and releases are synced as a dedicated layer.",
+      "type": "item",
+      "scope": "workspace",
+      "itemKinds": ["calendar"]
+    },
+    {
+      "key": "sync_section_mode",
+      "label": "Group synced tasks by",
+      "type": "select",
+      "scope": "workspace",
+      "default": "repo",
+      "options": [
+        { "label": "Repository", "value": "repo" },
+        { "label": "Milestone", "value": "milestone" },
+        { "label": "Issue vs Pull Request", "value": "type" },
+        { "label": "No sections", "value": "none" }
+      ]
+    },
+    {
+      "key": "sync_include_prs",
+      "label": "Include Pull Requests in Task List sync",
+      "type": "boolean",
+      "scope": "workspace",
+      "default": false
+    },
+    {
+      "key": "close_on_complete",
+      "label": "Close GitHub issue when synced task is completed",
+      "description": "Opt-in two-way write-back. Off by default.",
+      "type": "boolean",
+      "scope": "workspace",
+      "default": false
+    },
+    {
+      "key": "priority_labels",
+      "label": "Label-to-priority mapping",
+      "description": "Comma-separated label:priority pairs (priorities: low, medium, high, urgent).",
+      "type": "text",
+      "scope": "workspace",
+      "default": "urgent:urgent,p0:urgent,critical:urgent,high:high,p1:high,bug:medium,p2:medium,low:low,p3:low"
+    }
+  ],
+  "itemKinds": [
+    {
+      "id": "repo",
+      "label": "GitHub Repository",
+      "description": "Interactive repository explorer with branch graph, commit diffs, code browser, issues, PRs, Actions CI, and stats.",
+      "icon": "🐙",
+      "embeddable": true
+    }
+  ],
+  "widgets": [
+    {
+      "id": "inbox",
+      "title": "GitHub Inbox & Repos",
+      "description": "Personal review requests, assigned issues, open PRs, and live status for GitHub repositories in this workspace.",
+      "minHeight": 280
+    }
+  ],
+  "commands": [
+    {
+      "id": "sync_now",
+      "title": "GitHub: Sync issues & milestones now",
+      "description": "Syncs issues and milestones from GitHub repositories in this workspace.",
+      "keywords": ["github", "sync", "issues", "milestones"]
+    },
+    {
+      "id": "new_repo_item",
+      "title": "GitHub: Add repository to workspace",
+      "description": "Creates a new GitHub Repository item in the active workspace.",
+      "keywords": ["github", "repo", "repository", "add"]
+    },
+    {
+      "id": "sync_milestones",
+      "title": "GitHub: Sync milestones to Calendar",
+      "description": "Updates the GitHub Milestones calendar layer from workspace repositories.",
+      "keywords": ["github", "milestones", "calendar", "releases"]
+    },
+    {
+      "id": "draft_changelog",
+      "title": "GitHub: Draft changelog Note from recent PRs",
+      "description": "Creates a Markdown Note summarising recently merged pull requests.",
+      "keywords": ["github", "changelog", "release", "notes"]
+    }
+  ],
+  "itemActions": [
+    {
+      "id": "sync_list",
+      "label": "Sync GitHub issues into this list",
+      "kinds": ["tasklist"]
+    },
+    {
+      "id": "sync_calendar",
+      "label": "Sync GitHub milestones here",
+      "kinds": ["calendar"]
+    },
+    {
+      "id": "create_issue_from_note",
+      "label": "Create GitHub issue from this Note",
+      "kinds": ["note"]
+    },
+    {
+      "id": "issues_to_board",
+      "label": "Add open GitHub issues to Board",
+      "kinds": ["board"]
+    }
+  ],
+  "events": ["task.completed"],
+  "schedules": [
+    {
+      "id": "refresh_inbox",
+      "label": "Refresh GitHub inbox & workspace sync",
+      "intervalMinutes": 15,
+      "runOnOpen": true
+    }
+  ],
+  "sproutTools": [
+    {
+      "name": "repo_overview",
+      "description": "Fetch repository metadata, languages, branches, latest commits, and recent CI status for a GitHub repo (owner/repo).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string", "description": "Repository in owner/repo format. Defaults to the workspace's configured repository." }
+        }
+      },
+      "readOnly": true
+    },
+    {
+      "name": "search_issues",
+      "description": "Search GitHub issues or pull requests using a query or repository filter.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "GitHub search query (e.g. 'is:open label:bug')." },
+          "repo": { "type": "string", "description": "Optional owner/repo scope." },
+          "limit": { "type": "number", "description": "Maximum results (1-30, default 15)." }
+        }
+      },
+      "readOnly": true
+    },
+    {
+      "name": "get_issue",
+      "description": "Read the full body, labels, milestone, and recent comments of a GitHub issue or pull request.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string", "description": "Repository in owner/repo format." },
+          "number": { "type": "number", "description": "Issue or PR number." }
+        },
+        "required": ["number"]
+      },
+      "readOnly": true
+    },
+    {
+      "name": "get_pr_diff",
+      "description": "Read a pull request's metadata, changed files, and unified patches.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string", "description": "Repository in owner/repo format." },
+          "number": { "type": "number", "description": "Pull request number." }
+        },
+        "required": ["number"]
+      },
+      "readOnly": true
+    },
+    {
+      "name": "compare_refs",
+      "description": "Compare two branches, tags, or commit SHAs in a GitHub repository (base...head).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string", "description": "Repository in owner/repo format." },
+          "base": { "type": "string", "description": "Base branch, tag, or SHA." },
+          "head": { "type": "string", "description": "Head branch, tag, or SHA." }
+        },
+        "required": ["base", "head"]
+      },
+      "readOnly": true
+    },
+    {
+      "name": "read_file",
+      "description": "Read a text file from a GitHub repository at a given ref/branch.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string", "description": "Repository in owner/repo format." },
+          "path": { "type": "string", "description": "Path inside the repository." },
+          "ref": { "type": "string", "description": "Optional branch, tag, or commit SHA." }
+        },
+        "required": ["path"]
+      },
+      "readOnly": true
+    },
+    {
+      "name": "list_actions",
+      "description": "List recent GitHub Actions workflow runs and their conclusions for a repository.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string", "description": "Repository in owner/repo format." },
+          "limit": { "type": "number", "description": "Maximum runs (1-20, default 10)." }
+        }
+      },
+      "readOnly": true
+    },
+    {
+      "name": "create_issue",
+      "description": "Create a new GitHub issue in a repository.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string", "description": "Repository in owner/repo format." },
+          "title": { "type": "string", "description": "Issue title." },
+          "body": { "type": "string", "description": "Optional Markdown body." },
+          "labels": { "type": "array", "items": { "type": "string" }, "description": "Optional label names." }
+        },
+        "required": ["title"]
+      },
+      "readOnly": false
+    },
+    {
+      "name": "comment_issue",
+      "description": "Post a Markdown comment on a GitHub issue or pull request.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string", "description": "Repository in owner/repo format." },
+          "number": { "type": "number", "description": "Issue or PR number." },
+          "body": { "type": "string", "description": "Comment body in Markdown." }
+        },
+        "required": ["number", "body"]
+      },
+      "readOnly": false
+    },
+    {
+      "name": "sync_now",
+      "description": "Run a GitHub Task List and Calendar sync for configured workspace repositories.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string", "description": "Optional single owner/repo to sync." }
+        }
+      },
+      "readOnly": false
+    }
+  ],
+  "hasCustomSettings": true
+}

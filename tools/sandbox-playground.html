@@ -228,6 +228,11 @@
       onChange:(fn)=>{ storageListeners.add(fn); return ()=>storageListeners.delete(fn); },
     },
     net: { fetch:(url,o)=>rpc('net.fetch',Object.assign({url:url},o||{})) },
+    auth: {
+      startDeviceFlow:(o)=>rpc('auth.startDeviceFlow',o||{}),
+      pollDeviceFlow:(o)=>rpc('auth.pollDeviceFlow',o||{}),
+      clearSecret:(k)=>rpc('auth.clearSecret',{secretKey:k}),
+    },
     workspace: {
       listItems:(f)=>rpc('workspace.listItems',f||{}), getItem:(id)=>rpc('workspace.getItem',{itemId:id}), createItem:(i)=>rpc('workspace.createItem',i),
       tasks: { list:(l)=>rpc('workspace.tasks.list',{listId:l}), listSections:(l)=>rpc('workspace.tasks.listSections',{listId:l}), addSection:(l,n)=>rpc('workspace.tasks.addSection',{listId:l,name:n}), add:(l,i)=>rpc('workspace.tasks.add',{listId:l,input:i}), update:(l,t,p)=>rpc('workspace.tasks.update',{listId:l,taskId:t,patch:p}), complete:(l,t,d)=>rpc('workspace.tasks.complete',{listId:l,taskId:t,done:d}), remove:(l,t)=>rpc('workspace.tasks.remove',{listId:l,taskId:t}) },
@@ -391,18 +396,94 @@
       mockState.events[params.calendarId].push({ id, calendarId: 'default', ...params.input });
       return { id };
     }
+    if (method === 'workspace.calendar.updateEvent') {
+      const ev = (mockState.events[params.calendarId] || []).find((e) => e.id === params.eventId || e.eventId === params.eventId);
+      if (ev && params.patch) Object.assign(ev, params.patch);
+      return { ok: true };
+    }
+    if (method === 'workspace.calendar.removeEvent') {
+      mockState.events[params.calendarId] = (mockState.events[params.calendarId] || []).filter((e) => e.id !== params.eventId && e.eventId !== params.eventId);
+      return { ok: true };
+    }
     if (method === 'workspace.notes.readText') return mockState.notes[params.noteId] || '';
     if (method === 'workspace.notes.appendText') { mockState.notes[params.noteId] = (mockState.notes[params.noteId] || '') + '\n' + params.text; return { ok: true }; }
     if (method === 'workspace.notes.replaceText') { mockState.notes[params.noteId] = params.markdown; return { ok: true }; }
     if (method === 'workspace.sheets.listSheets') return (mockState.sheets[params.sheetId] || []).map((s) => ({ id: s.id, name: s.name, rowCount: s.rows.length, colCount: (s.rows[0] || []).length }));
     if (method === 'workspace.boards.listElements') return mockState.boards[params.boardId] || [];
-    if (method === 'net.fetch') {
+    if (method === 'workspace.boards.addNote') {
+      const id = 'el-' + Math.random().toString(36).slice(2, 7);
+      mockState.boards[params.boardId] = mockState.boards[params.boardId] || [];
+      mockState.boards[params.boardId].push({ id, type: 'note', x: params.input?.x ?? 0, y: params.input?.y ?? 0, w: params.input?.w ?? 240, h: params.input?.h ?? 160, text: params.input?.text ?? '' });
+      return { id };
+    }
+    async function simFetch(url, reqMethod, rawHeaders, body, mode) {
       const headers = {};
-      for (const [k, v] of Object.entries(params.headers || {})) {
+      for (const [k, v] of Object.entries(rawHeaders || {})) {
         headers[k] = String(v).replace(/\{\{secret:([a-zA-Z0-9_-]+)\}\}/g, (_, key) => mockState.secrets[key] || '');
       }
-      const res = await fetch(params.url, { method: params.method || 'GET', headers, body: params.body });
-      return { status: res.status, statusText: res.statusText, ok: res.ok, url: res.url, contentType: res.headers.get('content-type') || '', headers: {}, body: await res.text() };
+      if (mode !== 'relay') {
+        try {
+          const res = await fetch(url, { method: reqMethod || 'GET', headers, body: reqMethod === 'GET' || reqMethod === 'HEAD' ? undefined : body, mode: 'cors' });
+          const respHeaders = {};
+          res.headers.forEach((v, k) => { respHeaders[k.toLowerCase()] = v; });
+          return { status: res.status, statusText: res.statusText, ok: res.ok, url: res.url, contentType: res.headers.get('content-type') || '', headers: respHeaders, body: reqMethod === 'HEAD' ? '' : await res.text() };
+        } catch (err) {
+          if (mode === 'direct') throw err;
+        }
+      }
+      const relayRes = await fetch('/__relay', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url, method: reqMethod || 'GET', headers, body }),
+      });
+      if (!relayRes.ok) throw new Error('Dev relay responded ' + relayRes.status);
+      return relayRes.json();
+    }
+    if (method === 'net.fetch') {
+      return simFetch(params.url, params.method || 'GET', params.headers, params.body, params.mode || 'auto');
+    }
+    if (method === 'auth.startDeviceFlow') {
+      const form = new URLSearchParams();
+      form.set('client_id', String(params.clientId || ''));
+      if (params.scope) form.set('scope', String(params.scope));
+      const res = await simFetch(params.deviceCodeUrl, 'POST', { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, form.toString(), params.mode || 'auto');
+      const data = JSON.parse(res.body || '{}');
+      if (!res.ok || data.error) throw new Error(data.error_description || data.error || ('HTTP ' + res.status));
+      const flowId = 'flow-' + Math.random().toString(36).slice(2, 10);
+      mockState.deviceFlows = mockState.deviceFlows || {};
+      mockState.deviceFlows[flowId] = { clientId: String(params.clientId || ''), deviceCode: data.device_code, interval: Number(data.interval) || 5 };
+      return { flowId, userCode: data.user_code, verificationUri: data.verification_uri, verificationUriComplete: data.verification_uri_complete, expiresIn: Number(data.expires_in) || 900, interval: Number(data.interval) || 5 };
+    }
+    if (method === 'auth.pollDeviceFlow') {
+      const s = (mockState.deviceFlows || {})[params.flowId];
+      if (!s) return { status: 'expired' };
+      const form = new URLSearchParams();
+      form.set('client_id', s.clientId);
+      form.set('device_code', s.deviceCode);
+      form.set('grant_type', 'urn:ietf:params:oauth:grant-type:device_code');
+      const res = await simFetch(params.tokenUrl, 'POST', { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, form.toString(), params.mode || 'auto');
+      const data = JSON.parse(res.body || '{}');
+      if (data.access_token) {
+        mockState.secrets[params.secretKey] = data.access_token;
+        delete mockState.deviceFlows[params.flowId];
+        const el = document.getElementById('secretSummary');
+        if (el) el.textContent = 'Configured secrets: ' + Object.keys(mockState.secrets).join(', ');
+        currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_config_change', scope: 'user' }, '*');
+        return { status: 'authorized', scope: data.scope, tokenType: data.token_type };
+      }
+      if (data.error === 'authorization_pending') return { status: 'pending', interval: s.interval };
+      if (data.error === 'slow_down') { s.interval = Math.max(s.interval + 5, Number(data.interval) || s.interval + 5); return { status: 'slow_down', interval: s.interval }; }
+      if (data.error === 'expired_token') { delete mockState.deviceFlows[params.flowId]; return { status: 'expired' }; }
+      if (data.error === 'access_denied') { delete mockState.deviceFlows[params.flowId]; return { status: 'denied' }; }
+      delete mockState.deviceFlows[params.flowId];
+      return { status: 'error', error: data.error_description || data.error || ('HTTP ' + res.status) };
+    }
+    if (method === 'auth.clearSecret') {
+      delete mockState.secrets[params.secretKey];
+      const el = document.getElementById('secretSummary');
+      if (el) el.textContent = Object.keys(mockState.secrets).length ? ('Configured secrets: ' + Object.keys(mockState.secrets).join(', ')) : '';
+      currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_config_change', scope: 'user' }, '*');
+      return { ok: true };
     }
     throw new Error('Mock host does not implement ' + method);
   }

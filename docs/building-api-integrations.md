@@ -170,3 +170,13 @@ async function syncIssues() {
 ## 4. Handling users who do not want traffic touching Taro's relay
 
 Users who prefer their API tokens never transit Taro's stateless relay can enter their own proxy URL (such as a personal Cloudflare Worker) in **Plugin settings > Personal CORS proxy URL**. Taro routes `taro.net.fetch` calls there automatically with no changes required in your plugin code.
+
+## 5. Free OAuth sign-in without manual API keys (`taro.auth`)
+
+For providers that support RFC 8628 OAuth Device Flow (such as GitHub), users can sign in with a short one-time code instead of generating manual API keys, with zero backend server and zero client secrets:
+
+1. Declare your `secret` setting in `manifest.json` (`type: "secret", scope: "user"`) and add the provider's device-code and token URLs to `netDomains`.
+2. Call `taro.auth.startDeviceFlow({ deviceCodeUrl, clientId, scope })`. Taro keeps `device_code` off-iframe on the host and returns `{ flowId, userCode, verificationUri }`.
+3. Show `userCode` to the user and open `verificationUri` with `taro.ui.openExternal(...)`.
+4. Poll `taro.auth.pollDeviceFlow({ flowId, tokenUrl, secretKey })` on the provider's interval. When authorised, Taro writes `access_token` directly into the user's encrypted personal secret `secretKey` and returns `{ status: 'authorized' }` without exposing the raw token to your plugin JavaScript.
+5. Make subsequent API requests using `Authorization: Bearer {{secret:your_key}}`. Call `taro.auth.clearSecret(secretKey)` to sign out.

@@ -2,6 +2,7 @@
   "$schema": "./sdk/schema/registry.schema.json",
   "version": 1,
   "name": "Taro Official Third-Party Plugins",
+  "mirrors": ["https://taro-plugins.pages.dev"],
   "plugins": [
     {
       "id": "org.taro.hello",
@@ -14,6 +15,20 @@
       "manifestUrl": "https://plugins.taro.gay/plugins/hello-taro/manifest.json",
       "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/hello-taro",
       "tags": ["example", "reference", "starter"],
+      "official": true
+    },
+    {
+      "id": "org.taro.github",
+      "name": "GitHub",
+      "version": "1.0.0",
+      "description": "Explore multiple GitHub repositories in your workspace with an interactive branch graph, commits, diffs, code browser, issues, PRs, Actions CI, stats, and native Taro sync.",
+      "author": "Taro Contributors",
+      "icon": "🐙",
+      "iconUrl": "https://plugins.taro.gay/plugins/github/icon.svg",
+      "localDir": "plugins/github",
+      "manifestUrl": "https://plugins.taro.gay/plugins/github/manifest.json",
+      "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/github",
+      "tags": ["github", "git", "developer", "issues", "pull-requests", "ci", "sync"],
       "official": true
     }
   ]

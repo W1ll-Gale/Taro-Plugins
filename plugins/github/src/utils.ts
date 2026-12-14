@@ -1,0 +1,239 @@
+export function escapeHtml(text: unknown): string {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function renderGitHubMarkSvg(size = 16, className = 'gh-mark'): string {
+  return `<svg class="${className}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.475 2 2 6.48 2 12.01c0 4.425 2.87 8.175 6.85 9.5.5.09.685-.215.685-.48 0-.235-.01-.865-.015-1.7-2.785.605-3.375-1.345-3.375-1.345-.455-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1.005.07 1.535 1.035 1.535 1.035.895 1.53 2.345 1.09 2.915.835.09-.65.35-1.09.635-1.34-2.225-.255-4.565-1.115-4.565-4.955 0-1.095.39-1.99 1.03-2.69-.105-.255-.445-1.275.1-2.655 0 0 .84-.27 2.75 1.025A9.55 9.55 0 0 1 12 6.84c.85.005 1.705.115 2.505.335 1.91-1.295 2.75-1.025 2.75-1.025.545 1.38.205 2.4.1 2.655.64.7 1.03 1.595 1.03 2.69 0 3.85-2.345 4.695-4.575 4.945.36.31.68.92.68 1.855 0 1.34-.01 2.42-.01 2.75 0 .27.18.58.69.48A10.01 10.01 0 0 0 22 12.01C22 6.48 17.525 2 12 2Z"/></svg>`;
+}
+
+export function parseRepoSpec(input: string): { owner: string; repo: string } | null {
+  let s = String(input ?? '').trim();
+  if (!s) return null;
+  // Accept full GitHub URLs like https://github.com/owner/repo(.git)/...
+  const urlMatch = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/i.exec(s);
+  if (urlMatch) {
+    s = `${urlMatch[1]}/${urlMatch[2]}`;
+  }
+  s = s.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
+  const parts = s.split('/');
+  if (parts.length !== 2) return null;
+  const [owner, repo] = parts;
+  if (!/^[A-Za-z0-9_.-]{1,100}$/.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/.test(repo)) return null;
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..') return null;
+  return { owner, repo };
+}
+
+export function repoFullName(owner: string, repo: string): string {
+  return `${owner}/${repo}`;
+}
+
+export function repoFromApiUrl(repositoryUrl?: string): string {
+  if (!repositoryUrl) return '';
+  const m = /\/repos\/([^/]+\/[^/]+)$/.exec(repositoryUrl);
+  return m ? m[1] : '';
+}
+
+export function shortSha(sha: string): string {
+  return String(sha ?? '').slice(0, 7);
+}
+
+export function firstLine(text: string): string {
+  return String(text ?? '').split(/\r?\n/, 1)[0] || '';
+}
+
+export function relativeTime(iso?: string | null, nowMs = Date.now()): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.round((nowMs - ts) / 1000);
+  if (diffSec < 45) return 'just now';
+  const abs = Math.abs(diffSec);
+  const future = diffSec < 0;
+  const fmt = (n: number, unit: string) => (future ? `in ${n}${unit}` : `${n}${unit} ago`);
+  if (abs < 3600) return fmt(Math.round(abs / 60), 'm');
+  if (abs < 86400) return fmt(Math.round(abs / 3600), 'h');
+  if (abs < 86400 * 30) return fmt(Math.round(abs / 86400), 'd');
+  if (abs < 86400 * 365) return fmt(Math.round(abs / (86400 * 30)), 'mo');
+  return fmt(Math.round(abs / (86400 * 365)), 'y');
+}
+
+export function formatShortDate(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+export function formatDurationMs(startIso?: string | null, endIso?: string | null): string {
+  if (!startIso || !endIso) return '';
+  const ms = Date.parse(endIso) - Date.parse(startIso);
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const sec = Math.floor(ms / 1000);
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  const remSec = sec % 60;
+  if (min < 60) return `${min}m ${remSec}s`;
+  const hr = Math.floor(min / 60);
+  return `${hr}h ${min % 60}m`;
+}
+
+export function formatKb(kb: number): string {
+  if (!Number.isFinite(kb) || kb <= 0) return '0 KB';
+  if (kb < 1024) return `${Math.round(kb)} KB`;
+  if (kb < 1024 * 1024) return `${(kb / 1024).toFixed(1)} MB`;
+  return `${(kb / (1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  return formatKb(bytes / 1024);
+}
+
+export function formatCompactNumber(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+const AVATAR_PALETTE = [
+  '#2563eb', '#0d9488', '#16a34a', '#ca8a04',
+  '#ea580c', '#dc2626', '#7c3aed', '#0284c7',
+  '#4f46e5', '#059669', '#d97706', '#be123c',
+];
+
+export function hashString(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function avatarColor(name: string): string {
+  return AVATAR_PALETTE[hashString(name.toLowerCase()) % AVATAR_PALETTE.length];
+}
+
+export function initialsFor(name: string): string {
+  const clean = String(name ?? '').trim().replace(/^@/, '');
+  if (!clean) return '?';
+  const parts = clean.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return clean.slice(0, 2).toUpperCase();
+}
+
+export function renderAvatarBadge(login: string, size = 20): string {
+  const name = login || 'unknown';
+  const bg = avatarColor(name);
+  return `<span class="gh-avatar" style="width:${size}px;height:${size}px;font-size:${Math.max(9, Math.round(size * 0.44))}px;background:${bg}" title="${escapeHtml(name)}">${escapeHtml(initialsFor(name))}</span>`;
+}
+
+export function normalizeHexColor(hex?: string | null, fallback = '#64748b'): string {
+  if (!hex) return fallback;
+  const clean = hex.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) return `#${clean.toLowerCase()}`;
+  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    return `#${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`.toLowerCase();
+  }
+  return fallback;
+}
+
+export function isLightHex(hex: string): boolean {
+  const clean = normalizeHexColor(hex).slice(1);
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return (0.299 * r + 0.587 * g + 0.114 * b) > 155;
+}
+
+export function renderLabelPill(name: string, hexColor?: string | null): string {
+  const hex = normalizeHexColor(hexColor, '#64748b');
+  return `<span class="gh-label" style="--lbl:${hex}">${escapeHtml(name)}</span>`;
+}
+
+export function decodeBase64Utf8(b64: string): string {
+  const clean = b64.replace(/\s+/g, '');
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+}
+
+export function parsePriorityRules(raw: unknown): Array<{ label: string; priority: 'low' | 'medium' | 'high' | 'urgent' }> {
+  const text = typeof raw === 'string' && raw.trim()
+    ? raw
+    : 'urgent:urgent,p0:urgent,critical:urgent,high:high,p1:high,bug:medium,p2:medium,low:low,p3:low';
+  const out: Array<{ label: string; priority: 'low' | 'medium' | 'high' | 'urgent' }> = [];
+  for (const part of text.split(',')) {
+    const [rawLabel, rawPrio] = part.split(':').map((x) => (x || '').trim().toLowerCase());
+    if (!rawLabel) continue;
+    if (rawPrio === 'low' || rawPrio === 'medium' || rawPrio === 'high' || rawPrio === 'urgent') {
+      out.push({ label: rawLabel, priority: rawPrio });
+    }
+  }
+  return out;
+}
+
+export function resolveIssuePriority(
+  labels: Array<{ name: string }>,
+  rules: Array<{ label: string; priority: 'low' | 'medium' | 'high' | 'urgent' }>
+): 'none' | 'low' | 'medium' | 'high' | 'urgent' {
+  const rank: Record<string, number> = { none: 0, low: 1, medium: 2, high: 3, urgent: 4 };
+  let best: 'none' | 'low' | 'medium' | 'high' | 'urgent' = 'none';
+  const names = new Set(labels.map((l) => l.name.trim().toLowerCase()));
+  for (const r of rules) {
+    if (names.has(r.label) && rank[r.priority] > rank[best]) {
+      best = r.priority;
+    }
+  }
+  return best;
+}
+
+export function isSafeHttpsUrl(raw?: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export const LANGUAGE_COLOURS: Record<string, string> = {
+  TypeScript: '#3178c6',
+  JavaScript: '#f1e05a',
+  Python: '#3572a5',
+  Rust: '#dea584',
+  Go: '#00add8',
+  HTML: '#e34c26',
+  CSS: '#563d7c',
+  SCSS: '#c6538c',
+  Shell: '#89e051',
+  SQL: '#e38c00',
+  Java: '#b07219',
+  Kotlin: '#a97bff',
+  Swift: '#f05138',
+  Ruby: '#701516',
+  PHP: '#4f5d95',
+  'C++': '#f34b7d',
+  C: '#555555',
+  'C#': '#178600',
+  Vue: '#41b883',
+  Svelte: '#ff3e00',
+  Dart: '#00b4ab',
+  Markdown: '#083fa1',
+  Dockerfile: '#384d54',
+  YAML: '#cb171e',
+  JSON: '#292929',
+};
+
+export function languageColour(lang: string): string {
+  return LANGUAGE_COLOURS[lang] || avatarColor(lang);
+}

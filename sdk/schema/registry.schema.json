@@ -8,6 +8,11 @@
     "$schema": { "type": "string" },
     "version": { "const": 1 },
     "name": { "type": "string", "maxLength": 80 },
+    "mirrors": {
+      "type": "array",
+      "maxItems": 8,
+      "items": { "type": "string", "pattern": "^https://" }
+    },
     "plugins": {
       "type": "array",
       "maxItems": 200,
@@ -21,6 +26,7 @@
           "description": { "type": "string", "minLength": 1, "maxLength": 240 },
           "author": { "type": "string", "maxLength": 80 },
           "icon": { "type": "string", "maxLength": 16 },
+          "iconUrl": { "type": "string", "pattern": "^https://" },
           "localDir": { "type": "string", "description": "Optional repository-relative directory used when building GitHub Pages." },
           "manifestUrl": { "type": "string", "pattern": "^https://" },
           "homepage": { "type": "string", "pattern": "^https://" },

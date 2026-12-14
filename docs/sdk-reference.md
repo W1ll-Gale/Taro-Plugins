@@ -13,6 +13,7 @@ Read-only metadata describing the current sandbox mount:
   pluginId: string;
   pluginVersion: string;
   workspaceId: string;
+  isPersonalWorkspace?: boolean;
   mode: 'background' | 'item' | 'widget' | 'settings';
   canEdit: boolean;
   itemId?: string;    // present in mode === 'item'
@@ -77,7 +78,15 @@ Encrypted key-value storage (JSON-serialisable values):
   });
   // res = { status, statusText, ok, url, contentType, headers, body }
   ```
-  - `headers` exposes safe response headers including `content-type`, `link` (for RFC 5988 pagination), `etag`, `last-modified`, `retry-after`, and `x-rate-limit-*`.
+  - `headers` exposes safe response headers including `content-type`, `link` (for RFC 5988 pagination), `etag`, `last-modified`, `retry-after`, and `x-rate-limit-*` / `x-ratelimit-*`.
+
+## `taro.auth` (OAuth Device Flow)
+
+Host-mediated RFC 8628 Device Flow so users can sign in with providers such as GitHub without generating manual API keys, and without exposing raw tokens to plugin JavaScript:
+
+- `taro.auth.startDeviceFlow({ deviceCodeUrl, clientId, scope?, extraParams?, mode? })`: starts a device authorisation session on the host (keeping `device_code` off-iframe) and returns `{ flowId, userCode, verificationUri, verificationUriComplete?, expiresIn, interval }`.
+- `taro.auth.pollDeviceFlow({ flowId, tokenUrl, secretKey, refreshSecretKey?, mode? })`: polls the provider's token endpoint on the host. When authorised, Taro writes `access_token` directly into the declared personal secret `secretKey` and returns `{ status: 'authorized', scope, tokenType, expiresIn }` without passing the raw token to the iframe.
+- `taro.auth.clearSecret(secretKey)`: clears a declared personal secret (for example on Sign out).
 
 ## `taro.workspace`
 

@@ -152,6 +152,8 @@ export interface PluginDirectoryEntry {
   description: string;
   author?: string;
   icon?: string;
+  /** Optional HTTPS URL to an SVG or PNG logo shown in plugin directories. */
+  iconUrl?: string;
   homepage?: string;
   manifestUrl: string;
   tags?: string[];
@@ -161,6 +163,8 @@ export interface PluginDirectoryEntry {
 export interface PluginDirectory {
   version: 1;
   name?: string;
+  /** Optional HTTPS fallback mirror origins used automatically if the primary host is unreachable. */
+  mirrors?: string[];
   plugins: PluginDirectoryEntry[];
 }
 
@@ -185,6 +189,8 @@ export interface PluginContext {
   pluginId: string;
   pluginVersion: string;
   workspaceId: string;
+  /** True when mounted in the user's personal workspace; false in a shared workspace. */
+  isPersonalWorkspace?: boolean;
   mode: PluginMountMode;
   canEdit: boolean;
   /** Present when mode === 'item'. */
@@ -197,6 +203,56 @@ export interface PluginContext {
   embedded?: boolean;
   theme: PluginThemeTokens;
 }
+
+export interface PluginOAuthDeviceStartOptions {
+  /** Device authorisation endpoint (must match manifest netDomains), e.g. "https://github.com/login/device/code". */
+  deviceCodeUrl: string;
+  /** Public OAuth application client_id (no client secret). */
+  clientId: string;
+  /** Space-delimited OAuth scopes, e.g. "repo read:user". */
+  scope?: string;
+  /** Optional extra form parameters. */
+  extraParams?: Record<string, string>;
+  /** Fetch mode ('auto' | 'direct' | 'relay', default 'auto'). */
+  mode?: 'auto' | 'direct' | 'relay';
+}
+
+export interface PluginOAuthDeviceStartResult {
+  /** Opaque host-side session ID (the raw device_code never enters the iframe). */
+  flowId: string;
+  /** Short human-readable code to enter on the provider's page (e.g. "WDJB-MJHT"). */
+  userCode: string;
+  /** Verification URL the user opens (e.g. "https://github.com/login/device"). */
+  verificationUri: string;
+  /** Optional verification URL with user_code pre-filled, if returned by the provider. */
+  verificationUriComplete?: string;
+  /** Seconds until the user code expires. */
+  expiresIn: number;
+  /** Minimum polling interval in seconds. */
+  interval: number;
+}
+
+export interface PluginOAuthDevicePollOptions {
+  /** Flow ID returned by startDeviceFlow(). */
+  flowId: string;
+  /** Token endpoint (must match manifest netDomains), e.g. "https://github.com/login/oauth/access_token". */
+  tokenUrl: string;
+  /**
+   * Secret setting key declared in manifest.settings (type: 'secret') where the
+   * host stores the access token encrypted in the user's personal workspace.
+   */
+  secretKey: string;
+  /** Optional second secret key for a returned refresh_token. */
+  refreshSecretKey?: string;
+  /** Fetch mode ('auto' | 'direct' | 'relay', default 'auto'). */
+  mode?: 'auto' | 'direct' | 'relay';
+}
+
+export type PluginOAuthDevicePollResult =
+  | { status: 'pending'; interval?: number }
+  | { status: 'slow_down'; interval: number }
+  | { status: 'authorized'; scope?: string; tokenType?: string; expiresIn?: number }
+  | { status: 'expired' | 'denied' | 'error'; error?: string };
 
 export interface PluginNetFetchOptions {
   method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -345,6 +401,12 @@ export interface TaroPluginSdk {
   net: {
     /** Requires `net` (and `net:relay` if using Taro's stateless CORS relay). */
     fetch(url: string, options?: PluginNetFetchOptions): Promise<PluginNetFetchResponse>;
+  };
+  /** Host-mediated OAuth Device Flow (RFC 8628); raw tokens never enter the plugin iframe. */
+  auth: {
+    startDeviceFlow(options: PluginOAuthDeviceStartOptions): Promise<PluginOAuthDeviceStartResult>;
+    pollDeviceFlow(options: PluginOAuthDevicePollOptions): Promise<PluginOAuthDevicePollResult>;
+    clearSecret(secretKey: string): Promise<{ ok: true }>;
   };
   workspace: {
     listItems(filter?: { kind?: string; parentId?: string | null }): Promise<WorkspaceItemSummary[]>;

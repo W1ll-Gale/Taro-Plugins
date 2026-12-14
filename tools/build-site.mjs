@@ -583,15 +583,18 @@ function renderHomePage({ registryName, baseUrl, plugins }) {
   ).sort();
 
   const cardsHtml = plugins
-    .map(({ entry, manifest, sha256, byteSize, detailHref, bundleHref }) => {
+    .map(({ entry, manifest, sha256, byteSize, detailHref, bundleHref, iconHref }) => {
       const caps = summarizeCapabilities(manifest);
       const tags = Array.isArray(entry.tags) ? entry.tags : [];
       const searchBlob = [entry.name, entry.id, entry.description, entry.author || '', ...tags, ...caps].join(' ');
       const sizeKb = byteSize ? `${(byteSize / 1024).toFixed(1)} KB` : null;
+      const iconHtml = iconHref
+        ? `<img src="${esc(iconHref)}" alt="" style="width:100%;height:100%;object-fit:contain;border-radius:inherit;display:block" />`
+        : esc(entry.icon || '🧩');
 
       return `<article class="plugin-card" data-plugin-card data-search="${esc(searchBlob)}" data-tags="${esc(tags.join(','))}" data-official="${entry.official ? 'true' : 'false'}">
         <div class="plugin-head">
-          <div class="plugin-icon" aria-hidden="true">${esc(entry.icon || '🧩')}</div>
+          <div class="plugin-icon" aria-hidden="true">${iconHtml}</div>
           <div class="plugin-title-col">
             <div class="plugin-title-row">
               <h3 class="plugin-name">${
@@ -752,7 +755,7 @@ npm run dev -- plugins/my-plugin`;
   });
 }
 
-function renderPluginDetailPage({ entry, manifest, sha256, byteSize, bundleFileName }) {
+function renderPluginDetailPage({ entry, manifest, sha256, byteSize, bundleFileName, iconHref }) {
   const perms = manifest.permissions || [];
   const domains = manifest.netDomains || [];
 
@@ -899,7 +902,11 @@ function renderPluginDetailPage({ entry, manifest, sha256, byteSize, bundleFileN
     </nav>
 
     <div class="plugin-head" style="margin-bottom:22px">
-      <div class="plugin-icon" style="width:54px;height:54px;font-size:26px" aria-hidden="true">${esc(manifest.icon || '🧩')}</div>
+      <div class="plugin-icon" style="width:54px;height:54px;font-size:26px;overflow:hidden" aria-hidden="true">${
+        iconHref
+          ? `<img src="${esc(iconHref)}" alt="" style="width:100%;height:100%;object-fit:contain;border-radius:inherit;display:block" />`
+          : esc(manifest.icon || '🧩')
+      }</div>
       <div class="plugin-title-col">
         <div class="plugin-title-row">
           <h1 class="hero-title" style="font-size:clamp(24px,3.2vw,32px)">${esc(manifest.name)}</h1>
