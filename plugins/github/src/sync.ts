@@ -1,6 +1,10 @@
 import type { TaroPluginSdk } from '../../../sdk/index';
 import { GitHubApiError, GitHubClient } from './githubApi';
-import { confirmPrivateWorkspaceExport } from './privacy';
+import {
+  confirmPrivateWorkspaceExport,
+  getUserPrivateWorkspaceSyncOptIn,
+  STORAGE_PRIVATE_SYNC_PREFIX,
+} from './privacy';
 import type {
   GitHubIssue,
   InboxCache,
@@ -28,8 +32,8 @@ export const STORAGE_ALERT_SEEN_KEY = 'github_alert_seen_v1';
 const WARM_CACHE_PREFIX = 'github_warm_v1:';
 const WARM_CACHE_MAX_AGE_MS = 1000 * 60 * 60 * 12; // 12h
 
-let taskSyncInFlight: Promise<{ created: number; updated: number; skippedPrivate: number; reposSynced: number }> | null = null;
-let calSyncInFlight: Promise<{ created: number; updated: number; skippedPrivate: number }> | null = null;
+let taskSyncQueue: Promise<unknown> = Promise.resolve();
+let calSyncQueue: Promise<unknown> = Promise.resolve();
 
 function taskSyncKey(listId: string, fullName: string, num: number): string {
   return `${listId}:${fullName.toLowerCase()}#${num}`;
@@ -61,12 +65,12 @@ function calSyncKey(calendarId: string, fullName: string, kind: 'milestone' | 'r
 /** Escape user-authored strings before writing into Spreadsheet cells to prevent formula evaluation/injection. */
 export function escapeSheetTextCell(value: string): string {
   const s = String(value ?? '');
-  if (/^[=+\-@\t\r]/.test(s)) return `'${s}`;
+  if (/^[\s]*[=+\-@]|^[\t\r\n]/.test(s)) return `'${s}`;
   return s;
 }
 
 /**
- * Clears all per-user GitHub caches (inbox, alerts, warm repo snapshots, and API memory cache).
+ * Clears all per-user GitHub caches (inbox, alerts, warm repo snapshots, private sync opt-ins, and API memory cache).
  * Called on Sign out so private repo data never lingers in user storage.
  */
 export async function clearAllGitHubUserCaches(taro: TaroPluginSdk, gh: GitHubClient): Promise<void> {
@@ -78,8 +82,10 @@ export async function clearAllGitHubUserCaches(taro: TaroPluginSdk, gh: GitHubCl
   ]);
   try {
     const keys = await taro.storage.user.list();
-    const warmKeys = keys.filter((k) => k.startsWith(WARM_CACHE_PREFIX));
-    await Promise.all(warmKeys.map((k) => taro.storage.user.delete(k).catch(() => {})));
+    const userKeys = keys.filter(
+      (k) => k.startsWith(WARM_CACHE_PREFIX) || k.startsWith(STORAGE_PRIVATE_SYNC_PREFIX)
+    );
+    await Promise.all(userKeys.map((k) => taro.storage.user.delete(k).catch(() => {})));
   } catch {
     // Non-fatal.
   }
@@ -337,7 +343,6 @@ export async function syncReposToTaskList(
     interactive?: boolean;
   } = {}
 ): Promise<{ created: number; updated: number; skippedPrivate: number; reposSynced: number }> {
-  if (taskSyncInFlight) return taskSyncInFlight;
   const run = async () => {
     if (!taro.context.canEdit) {
       throw new Error('You need edit permissions in this workspace to sync GitHub issues.');
@@ -353,18 +358,12 @@ export async function syncReposToTaskList(
     const priorityRules = parsePriorityRules(wsCfg.priority_labels);
     const wsRepos = await listWorkspaceRepoItems(taro);
 
-    const targets: Array<{ owner: string; repo: string; allowPrivate?: boolean }> = [];
+    const targets: Array<{ owner: string; repo: string }> = [];
     if (opts.onlyRepo) {
-      const slugLower = repoFullName(opts.onlyRepo.owner, opts.onlyRepo.repo).toLowerCase();
-      const matched = wsRepos.find((r) => r.fullName.toLowerCase() === slugLower);
-      targets.push({
-        owner: opts.onlyRepo.owner,
-        repo: opts.onlyRepo.repo,
-        allowPrivate: Boolean(matched?.config.allowPrivateWorkspaceSync),
-      });
+      targets.push({ owner: opts.onlyRepo.owner, repo: opts.onlyRepo.repo });
     } else {
       for (const r of wsRepos) {
-        targets.push({ owner: r.owner, repo: r.repo, allowPrivate: Boolean(r.config.allowPrivateWorkspaceSync) });
+        targets.push({ owner: r.owner, repo: r.repo });
       }
       if (targets.length === 0 && typeof wsCfg.default_repo === 'string') {
         const parsed = parseRepoSpec(wsCfg.default_repo);
@@ -392,11 +391,14 @@ export async function syncReposToTaskList(
         throw err;
       }
 
+      const allowPrivate = repoMeta.private
+        ? await getUserPrivateWorkspaceSyncOptIn(taro, repoMeta.owner.login, repoMeta.name)
+        : false;
       const allowed = await confirmPrivateWorkspaceExport(taro, {
         isPrivate: repoMeta.private,
         fullName: repoMeta.full_name,
         targetLabel: 'Task List',
-        allowOptIn: target.allowPrivate,
+        allowOptIn: allowPrivate,
         interactive: Boolean(opts.interactive),
       });
       if (!allowed) {
@@ -429,6 +431,7 @@ export async function syncReposToTaskList(
       }
 
       // Reconcile any previously tracked open issues for this repo/list that are no longer in the open list.
+      // Fetch issues concurrently, then apply task mutations sequentially so ensureSectionId never races.
       const trackedOpen = Object.values(syncMap).filter(
         (rec) =>
           rec.listId === listId &&
@@ -438,21 +441,24 @@ export async function syncReposToTaskList(
           (includePrs || !rec.isPr)
       );
       if (trackedOpen.length > 0) {
-        await runWithConcurrency(trackedOpen.slice(0, 40), 4, async (rec) => {
+        const fetched = await runWithConcurrency(trackedOpen.slice(0, 40), 4, async (rec) => {
           try {
-            const latest = await gh.getIssue(canonOwner, canonRepo, rec.number);
-            const outcome = await syncIssueToTaskList(taro, listId, canonOwner, canonRepo, latest, {
-              sectionMode,
-              priorityRules,
-              sectionCache,
-              syncMap,
-            });
-            if (outcome === 'created') created++;
-            else updated++;
+            return await gh.getIssue(canonOwner, canonRepo, rec.number);
           } catch {
-            // Ignore deleted/inaccessible issues.
+            return null;
           }
         });
+        for (const latest of fetched) {
+          if (!latest) continue;
+          const outcome = await syncIssueToTaskList(taro, listId, canonOwner, canonRepo, latest, {
+            sectionMode,
+            priorityRules,
+            sectionCache,
+            syncMap,
+          });
+          if (outcome === 'created') created++;
+          else updated++;
+        }
       }
 
       // Persist after each repository so a later repo failure never loses created task mappings.
@@ -464,10 +470,9 @@ export async function syncReposToTaskList(
     return { created, updated, skippedPrivate, reposSynced };
   };
 
-  taskSyncInFlight = run().finally(() => {
-    taskSyncInFlight = null;
-  });
-  return taskSyncInFlight;
+  const next = taskSyncQueue.then(run, run);
+  taskSyncQueue = next.catch(() => {});
+  return next;
 }
 
 export async function syncMilestonesToCalendar(
@@ -475,7 +480,6 @@ export async function syncMilestonesToCalendar(
   gh: GitHubClient,
   opts: { calendarId?: string; onlyRepo?: { owner: string; repo: string }; interactive?: boolean; includeReleases?: boolean } = {}
 ): Promise<{ created: number; updated: number; skippedPrivate: number }> {
-  if (calSyncInFlight) return calSyncInFlight;
   const run = async () => {
     if (!taro.context.canEdit) {
       throw new Error('You need edit permissions in this workspace to sync GitHub milestones.');
@@ -488,18 +492,12 @@ export async function syncMilestonesToCalendar(
 
     const includeReleases = opts.includeReleases ?? (wsCfg.sync_include_releases !== false);
     const wsRepos = await listWorkspaceRepoItems(taro);
-    const targets: Array<{ owner: string; repo: string; allowPrivate?: boolean }> = [];
+    const targets: Array<{ owner: string; repo: string }> = [];
     if (opts.onlyRepo) {
-      const slugLower = repoFullName(opts.onlyRepo.owner, opts.onlyRepo.repo).toLowerCase();
-      const matched = wsRepos.find((r) => r.fullName.toLowerCase() === slugLower);
-      targets.push({
-        owner: opts.onlyRepo.owner,
-        repo: opts.onlyRepo.repo,
-        allowPrivate: Boolean(matched?.config.allowPrivateWorkspaceSync),
-      });
+      targets.push({ owner: opts.onlyRepo.owner, repo: opts.onlyRepo.repo });
     } else {
       for (const r of wsRepos) {
-        targets.push({ owner: r.owner, repo: r.repo, allowPrivate: Boolean(r.config.allowPrivateWorkspaceSync) });
+        targets.push({ owner: r.owner, repo: r.repo });
       }
       if (targets.length === 0 && typeof wsCfg.default_repo === 'string') {
         const parsed = parseRepoSpec(wsCfg.default_repo);
@@ -540,11 +538,14 @@ export async function syncMilestonesToCalendar(
         throw err;
       }
 
+      const allowPrivate = repoMeta.private
+        ? await getUserPrivateWorkspaceSyncOptIn(taro, repoMeta.owner.login, repoMeta.name)
+        : false;
       const allowed = await confirmPrivateWorkspaceExport(taro, {
         isPrivate: repoMeta.private,
         fullName: repoMeta.full_name,
         targetLabel: 'Calendar',
-        allowOptIn: target.allowPrivate,
+        allowOptIn: allowPrivate,
         interactive: Boolean(opts.interactive),
       });
       if (!allowed) {
@@ -580,8 +581,9 @@ export async function syncMilestonesToCalendar(
             }
             updated++;
             continue;
-          } catch {
-            // Recreate if deleted.
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : '';
+            if (msg && !/not found|missing|deleted/i.test(msg)) throw err;
           }
         }
 
@@ -634,8 +636,9 @@ export async function syncMilestonesToCalendar(
               }
               updated++;
               continue;
-            } catch {
-              // Recreate if removed.
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : '';
+              if (msg && !/not found|missing|deleted/i.test(msg)) throw err;
             }
           }
           const added = await taro.workspace.calendar.addEvent(calendarId, {
@@ -667,10 +670,9 @@ export async function syncMilestonesToCalendar(
     return { created, updated, skippedPrivate };
   };
 
-  calSyncInFlight = run().finally(() => {
-    calSyncInFlight = null;
-  });
-  return calSyncInFlight;
+  const next = calSyncQueue.then(run, run);
+  calSyncQueue = next.catch(() => {});
+  return next;
 }
 
 /** Pin a single GitHub issue, PR, or commit summary card onto a Taro Board. */
@@ -686,6 +688,9 @@ export async function pinCardToBoard(
     boardId?: string;
   }
 ): Promise<{ boardId: string; boardTitle: string; noteId: string } | null> {
+  if (!taro.context.canEdit) {
+    throw new Error('You need edit permissions in this workspace to pin cards to a Board.');
+  }
   const ok = await confirmPrivateWorkspaceExport(taro, {
     isPrivate: opts.isPrivate,
     fullName: opts.repoFullName,
@@ -729,11 +734,17 @@ export async function exportRepoToSheet(
   gh: GitHubClient,
   spec?: { owner: string; repo: string }
 ): Promise<{ sheetItemId: string; rowCount: number } | null> {
+  if (!taro.context.canEdit) {
+    throw new Error('You need edit permissions in this workspace to export to a Spreadsheet.');
+  }
   const target = spec || (await resolveDefaultRepoSpec(taro));
   if (!target) {
     throw new Error('Add a GitHub Repository item or set a Default repository in settings first.');
   }
   const repo = await gh.getRepo(target.owner, target.repo);
+  if (!taro.context.canEdit) {
+    throw new Error('You need edit permissions in this workspace to pin cards to a Board.');
+  }
   const ok = await confirmPrivateWorkspaceExport(taro, {
     isPrivate: repo.private,
     fullName: repo.full_name,
@@ -936,12 +947,19 @@ export async function createIssueFromNoteAction(taro: TaroPluginSdk, gh: GitHubC
 }
 
 export async function dropIssuesOntoBoardAction(taro: TaroPluginSdk, gh: GitHubClient, boardId: string): Promise<void> {
+  if (!taro.context.canEdit) {
+    await taro.ui.toast('You need edit permissions in this workspace to add cards to a Board.', 'error');
+    return;
+  }
   const target = await resolveDefaultRepoSpec(taro);
   if (!target) {
     await taro.ui.toast('Add a GitHub Repository item or set a Default repository first.', 'error');
     return;
   }
   const repoMeta = await gh.getRepo(target.owner, target.repo);
+  if (!taro.context.canEdit) {
+    throw new Error('You need edit permissions in this workspace to pin cards to a Board.');
+  }
   const ok = await confirmPrivateWorkspaceExport(taro, {
     isPrivate: repoMeta.private,
     fullName: repoMeta.full_name,
@@ -982,9 +1000,15 @@ export async function draftChangelogNote(
   explicitRepo?: { owner: string; repo: string },
   compare?: { base: string; head: string }
 ): Promise<{ itemId: string } | null> {
+  if (!taro.context.canEdit) {
+    throw new Error('You need edit permissions in this workspace to create a changelog Note.');
+  }
   const target = explicitRepo || (await resolveDefaultRepoSpec(taro));
   if (!target) throw new Error('No repository configured for changelog generation.');
   const repoMeta = await gh.getRepo(target.owner, target.repo);
+  if (!taro.context.canEdit) {
+    throw new Error('You need edit permissions in this workspace to pin cards to a Board.');
+  }
   const ok = await confirmPrivateWorkspaceExport(taro, {
     isPrivate: repoMeta.private,
     fullName: repoMeta.full_name,

@@ -17,8 +17,6 @@ export interface RepoItemConfig {
   branch?: string;
   /** Hint cached from the last fetch; true prevents writing any content to shared Yjs. */
   isPrivateHint?: boolean;
-  /** Explicit per-item opt-in to copy private repo issues into a shared Task List/Calendar. */
-  allowPrivateWorkspaceSync?: boolean;
   /** Lightweight summary ONLY populated for public repos (`private === false`). */
   publicSnapshot?: {
     description: string;

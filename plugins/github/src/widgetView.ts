@@ -13,6 +13,7 @@ import type { GitHubIssue, GitHubRepo, InboxCache } from './types';
 import {
   escapeHtml,
   formatCompactNumber,
+  isSafeHttpsUrl,
   parseRepoSpec,
   relativeTime,
   renderCiDot,
@@ -46,6 +47,7 @@ export async function mountWidgetView(root: HTMLElement, taro: TaroPluginSdk, gh
   let autoRefreshSec = 60;
   let autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
   let lastRefreshMs = Date.now();
+  let refreshGen = 0;
   let unmounted = false;
 
   const updateHeight = () => {
@@ -79,24 +81,33 @@ export async function mountWidgetView(root: HTMLElement, taro: TaroPluginSdk, gh
 
   const refreshAll = async (forceInbox = false) => {
     if (unmounted) return;
+    const gen = ++refreshGen;
     loading = true;
     errorMsg = null;
     signedIn = await gh.hasToken();
+    if (unmounted || gen !== refreshGen) return;
     if (!signedIn) inbox = null;
     render();
     try {
       await loadWorkspaceRepos();
+      if (unmounted || gen !== refreshGen) return;
       if (signedIn && (forceInbox || !inbox)) {
-        inbox = await refreshPersonalInbox(taro, gh);
+        const nextInbox = await refreshPersonalInbox(taro, gh);
+        if (unmounted || gen !== refreshGen) return;
+        inbox = nextInbox;
       }
       if (wsRepos.length === 0 && signedIn && activeTab === 'repos') {
         activeTab = 'reviews';
       }
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Could not refresh GitHub.';
+      if (gen === refreshGen) {
+        errorMsg = err instanceof Error ? err.message : 'Could not refresh GitHub.';
+      }
     } finally {
-      loading = false;
-      render();
+      if (gen === refreshGen && !unmounted) {
+        loading = false;
+        render();
+      }
     }
   };
 
@@ -236,7 +247,7 @@ export async function mountWidgetView(root: HTMLElement, taro: TaroPluginSdk, gh
     root.querySelectorAll<HTMLElement>('[data-open-url]').forEach((el) => {
       el.addEventListener('click', () => {
         const u = el.dataset.openUrl;
-        if (u) void taro.ui.openExternal(u);
+        if (u && isSafeHttpsUrl(u)) void taro.ui.openExternal(u);
       });
     });
 
@@ -310,9 +321,13 @@ export async function mountWidgetView(root: HTMLElement, taro: TaroPluginSdk, gh
   const unsubStorage = taro.storage.onChange(async ({ scope }) => {
     if (unmounted) return;
     if (scope === 'user') {
+      const before = widgetSnapshotKey();
+      const prevSignedIn = signedIn;
       signedIn = await gh.hasToken();
       inbox = signedIn ? await taro.storage.user.get<InboxCache>(STORAGE_INBOX_CACHE_KEY) : null;
-      render();
+      if (!unmounted && (signedIn !== prevSignedIn || widgetSnapshotKey() !== before)) {
+        render();
+      }
     }
   });
 

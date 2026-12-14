@@ -91,9 +91,13 @@ function isSafeInlineSvg(raw: string): boolean {
   const cleaned = raw.replace(/<!--[\s\S]*?-->/g, '').trim();
   if (!cleaned || cleaned.length > 256_000) return false;
   if (!/<svg\b/i.test(cleaned) || !/<\/svg\s*>/i.test(cleaned)) return false;
-  if (/<(?:script|foreignObject|iframe|object|embed|audio|video)\b/i.test(cleaned)) return false;
+  if (/<!(?:doctype|entity)\b/i.test(cleaned)) return false;
+  if (/<(?:[a-z0-9_-]+:)?(?:script|style|foreignObject|iframe|object|embed|audio|video|animate[a-z]*|set)\b/i.test(cleaned)) return false;
   if (/\bon[a-z]+\s*=/i.test(cleaned)) return false;
-  if (/(?:javascript|vbscript|data\s*:\s*text\/html)\s*:/i.test(cleaned)) return false;
+  if (/&#(?:x[0-9a-f]+|\d+);?/i.test(cleaned)) return false;
+  if (/(?:javascript|vbscript)\s*:|data\s*:\s*text\/html\b/i.test(cleaned)) return false;
+  if (/\b(?:[a-z0-9_-]+:)?href\s*=\s*(?:["']\s*(?!#)[^"']*["']|(?!#)[^\s>]+)/i.test(cleaned)) return false;
+  if (/url\(\s*["']?\s*(?!#)/i.test(cleaned)) return false;
   return true;
 }
 
@@ -121,7 +125,7 @@ export function parseNextLink(linkHeader?: string): string | null {
   if (!linkHeader) return null;
   for (const part of linkHeader.split(',')) {
     const match = /<([^>]+)>;\s*rel="next"/i.exec(part.trim());
-    if (match) return match[1];
+    if (match && match[1].startsWith(`${GITHUB_API_BASE}/`)) return match[1];
   }
   return null;
 }
@@ -239,7 +243,8 @@ export class GitHubClient {
   ): Promise<{ data: T; status: number; headers: Record<string, string>; fromCache: boolean }> {
     const method = opts.method || 'GET';
     const url = /^https:\/\//i.test(pathOrUrl) ? pathOrUrl : `${GITHUB_API_BASE}${pathOrUrl.startsWith('/') ? '' : '/'}${pathOrUrl}`;
-    const cacheKey = `${opts.accept || 'json'}:${url}`;
+    const isGitHubApiOrigin = url.startsWith(`${GITHUB_API_BASE}/`);
+    const cacheKey = `${opts.rawText ? 'raw:' : ''}${opts.accept || 'json'}:${url}`;
     const existing = method === 'GET' ? (this.cache.get(cacheKey) as CacheEntry<T> | undefined) : undefined;
 
     if (
@@ -268,7 +273,7 @@ export class GitHubClient {
         Accept: opts.accept || 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
       };
-      if (signedIn) {
+      if (signedIn && isGitHubApiOrigin) {
         headers.Authorization = `Bearer {{secret:${GITHUB_SECRET_KEY}}}`;
       }
       if (method === 'GET' && existing?.etag && !opts.bypassCache) {
@@ -516,7 +521,7 @@ export class GitHubClient {
 
   async getRepoTree(owner: string, repo: string, ref: string): Promise<{ truncated: boolean; tree: GitHubTreeEntry[] }> {
     const { data } = await this.request<{ truncated: boolean; tree: GitHubTreeEntry[] }>(
-      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeRefPath(ref)}?recursive=1`,
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
       { cacheTtlMs: 120_000 }
     );
     return { truncated: Boolean(data?.truncated), tree: Array.isArray(data?.tree) ? data.tree : [] };
@@ -525,14 +530,17 @@ export class GitHubClient {
   async getFileWithSha(owner: string, repo: string, filePath: string, ref?: string): Promise<{ content: string; sha: string }> {
     const encodedPath = filePath.split('/').map((s) => encodeURIComponent(s)).join('/');
     const q = ref ? `?ref=${encodeURIComponent(ref)}` : '';
-    const { data } = await this.request<{ content?: string; encoding?: string; size?: number; sha: string }>(
+    const { data } = await this.request<{ content?: string; encoding?: string; size?: number; sha: string } | unknown[]>(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}${q}`,
       { bypassCache: true }
     );
-    if (data?.encoding === 'none' || (!data?.content && Number(data?.size || 0) > 1_000_000)) {
+    if (!data || Array.isArray(data) || typeof data.sha !== 'string') {
+      throw new Error('This path is a directory or unsupported file and cannot be edited inline.');
+    }
+    if (data.encoding === 'none' || (!data.content && Number(data.size || 0) > 1_000_000)) {
       throw new Error('This file is larger than 1 MB and cannot be edited inline via the GitHub Contents API.');
     }
-    const content = data?.content && data.encoding === 'base64' ? decodeBase64Utf8(data.content) : '';
+    const content = data.content && data.encoding === 'base64' ? decodeBase64Utf8(data.content) : '';
     return { content, sha: data.sha };
   }
 

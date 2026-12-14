@@ -33,6 +33,7 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
   let taskMapCount = 0;
   let calMapCount = 0;
   let syncing = false;
+  let advOpen = false;
   let cleanupAuth: (() => void) | null = null;
   let unmounted = false;
 
@@ -198,7 +199,7 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
           </div>
         ` : ''}
 
-        <details class="taro-card gh-adv-details">
+        <details class="taro-card gh-adv-details" ${advOpen ? 'open' : ''}>
           <summary class="gh-adv-summary">
             <span>Sync options &amp; advanced</span>
             <span class="taro-muted gh-small">${taskMapCount} synced · ${lastSyncAt ? relativeTime(lastSyncAt) : 'never synced'}</span>
@@ -282,7 +283,11 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
       });
     }
 
-    root.querySelector('.gh-adv-details')?.addEventListener('toggle', updateHeight);
+    const advDetails = root.querySelector<HTMLDetailsElement>('.gh-adv-details');
+    advDetails?.addEventListener('toggle', () => {
+      advOpen = Boolean(advDetails.open);
+      updateHeight();
+    });
 
     root.querySelector('#gh-test-btn')?.addEventListener('click', () => {
       gh.clearCache();
@@ -394,7 +399,12 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
     if (unmounted) return;
     if (scope === 'user') {
       userCfg = await taro.config.getUser();
-      await testConnection();
+      const nextSignedIn = await gh.hasToken();
+      if (nextSignedIn !== signedIn) {
+        await testConnection();
+      } else {
+        render();
+      }
     } else {
       wsCfg = await taro.config.getWorkspace();
       render();

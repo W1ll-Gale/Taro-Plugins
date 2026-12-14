@@ -220,6 +220,15 @@
     return { mode, bg: '#0c0a09', surface: '#1c1917', surface2: '#292524', text: '#f5f5f4', muted: '#a8a29e', border: '#44403c', accent, danger: '#fa5130', radiusPx: 12, fontSans, fontMono };
   }
 
+  const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+  const hasOwn = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
+
+  function randomHexToken() {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
   function hasPerm(perm) {
     const perms = currentBundle?.manifest?.permissions || [];
     return perms.includes(perm);
@@ -228,6 +237,12 @@
   function requirePerm(perm) {
     if (!hasPerm(perm)) {
       throw new Error('Permission "' + perm + '" is not declared in manifest.permissions.');
+    }
+  }
+
+  function requireReadPerm(readPerm, writePerm) {
+    if (!hasPerm(readPerm) && (!writePerm || !hasPerm(writePerm))) {
+      throw new Error('Permission "' + readPerm + '" is not declared in manifest.permissions.');
     }
   }
 
@@ -251,6 +266,20 @@
     return settings.some((s) => s.type === 'secret' && s.key === key);
   }
 
+  function normaliseOrigin(raw) {
+    try {
+      const u = new URL(raw);
+      const proto = u.protocol.toLowerCase();
+      const host = u.hostname.toLowerCase().replace(/\.+$/, '');
+      if (!host) return '';
+      const port = u.port || (proto === 'https:' ? '443' : proto === 'http:' ? '80' : '');
+      const isDefault = (proto === 'https:' && port === '443') || (proto === 'http:' && port === '80');
+      return proto + '//' + host + (port && !isDefault ? ':' + port : '');
+    } catch {
+      return '';
+    }
+  }
+
   function resolveDomainPatterns(manifest) {
     const out = [];
     const settings = manifest?.settings || [];
@@ -262,8 +291,9 @@
         const val = (field?.scope === 'user' ? mockState.userConfig[key] : mockState.workspaceConfig[key]) ?? field?.default;
         if (typeof val === 'string' && val.trim()) {
           try {
-            const u = new URL(val.trim());
-            if (u.protocol === 'https:' || u.hostname === 'localhost' || u.hostname === '127.0.0.1') {
+            const u = new URL(/^https?:\/\//i.test(val.trim()) ? val.trim() : 'https://' + val.trim());
+            const isLocal = u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+            if ((u.protocol === 'https:' || isLocal) && !u.username && !u.password) {
               out.push(u.origin);
             }
           } catch {}
@@ -275,6 +305,14 @@
     return out;
   }
 
+  function matchesPathPrefix(targetPathname, prefix) {
+    if (!prefix || prefix === '/') return true;
+    if (/%2e|%2f|%5c/i.test(targetPathname)) return false;
+    const clean = prefix.endsWith('/') ? prefix : prefix + '/';
+    const bare = prefix.endsWith('/') ? prefix.slice(0, -1) : prefix;
+    return targetPathname === bare || targetPathname.startsWith(clean);
+  }
+
   function matchesNetDomain(urlStr, patterns) {
     let parsed;
     try {
@@ -282,22 +320,36 @@
     } catch {
       return false;
     }
-    const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    if (parsed.username || parsed.password) return false;
+    const isLocal = parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
     if (parsed.protocol !== 'https:' && !isLocal) return false;
-    for (const pattern of patterns) {
-      if (pattern.startsWith('https://*.')) {
-        const suffix = pattern.slice('https://*.'.length).toLowerCase();
-        const host = parsed.hostname.toLowerCase();
-        if (parsed.protocol === 'https:' && parsed.port === '' && host.endsWith('.' + suffix) && host.length > suffix.length + 1) {
-          return true;
-        }
-        continue;
+    const selfOrigin = normaliseOrigin(window.location.origin);
+    if (selfOrigin && normaliseOrigin(parsed.href) === selfOrigin) return false;
+
+    const targetHost = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    const targetPort = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+
+    for (const rawPat of patterns) {
+      const pattern = String(rawPat || '').trim();
+      if (!pattern) continue;
+      const wild = /^(https?):\/\/\*\.([a-z0-9.-]+)(?::(\d+))?(\/.*)?$/i.exec(pattern);
+      if (wild) {
+        const proto = wild[1].toLowerCase() + ':';
+        const base = wild[2].toLowerCase().replace(/\.+$/, '');
+        const port = wild[3] || (proto === 'https:' ? '443' : '80');
+        const prefix = wild[4] || '';
+        const labels = base.split('.');
+        if (labels.length < 2 || labels.some((l) => !l)) continue;
+        if (parsed.protocol !== proto || port !== targetPort) continue;
+        if (!targetHost.endsWith('.' + base) || targetHost.length <= base.length + 1) continue;
+        if (prefix && !matchesPathPrefix(parsed.pathname, prefix)) continue;
+        return true;
       }
       try {
         const pat = new URL(pattern);
-        if (pat.protocol === parsed.protocol && pat.hostname.toLowerCase() === parsed.hostname.toLowerCase() && pat.port === parsed.port) {
-          const basePath = pat.pathname.replace(/\/+$/, '');
-          if (!basePath || parsed.pathname === basePath || parsed.pathname.startsWith(basePath + '/')) {
+        const patPort = pat.port || (pat.protocol === 'https:' ? '443' : '80');
+        if (pat.protocol === parsed.protocol && pat.hostname.toLowerCase().replace(/\.+$/, '') === targetHost && patPort === targetPort) {
+          if (!pat.pathname || pat.pathname === '/' || matchesPathPrefix(parsed.pathname, pat.pathname)) {
             return true;
           }
         }
@@ -350,27 +402,63 @@
     }
   }
 
-  function escapeClose(src, tag) {
-    return src.replace(new RegExp('</' + tag, 'gi'), '<\\/' + tag);
-  }
-
-  function buildSrcdoc(bundle, token, context) {
-    const t = context.theme;
-    const initJson = escapeClose(JSON.stringify({ token, context }), 'script');
-    const safeCode = escapeClose(bundle.code, 'script');
-    const safeStyles = bundle.styles ? escapeClose(bundle.styles, 'style') : '';
-    const sdk = `
+  function buildSandboxShellSrcdoc() {
+    const bootScript = `
 (function(){
-  var INIT=${initJson}, TOKEN=INIT.token, ctx=INIT.context, theme=ctx.theme, reqId=1, pending=new Map();
+  var TOKEN='', ctx=null, theme=null, reqId=1, pending=new Map(), booted=false;
   var themeListeners=new Set(), itemListeners=new Set(), storageListeners=new Set(), configListeners=new Set(), cmds=new Map(), actions=new Map(), events=new Map(), scheds=new Map(), tools=new Map(), renderFn=null, rendered=false;
   function post(m){ window.parent.postMessage(Object.assign({__taroPlugin:1,token:TOKEN},m),'*'); }
   function rpc(method, params){ return new Promise(function(res,rej){ var id='r'+(reqId++); pending.set(id,{res:res,rej:rej}); post({kind:'rpc_req',id:id,method:method,params:params||{}}); }); }
-  function applyTheme(nt){ theme=nt; ctx.theme=nt; var r=document.documentElement; r.style.colorScheme=nt.mode; r.style.setProperty('--taro-bg',nt.bg); r.style.setProperty('--taro-surface',nt.surface); r.style.setProperty('--taro-surface-2',nt.surface2); r.style.setProperty('--taro-text',nt.text); r.style.setProperty('--taro-muted',nt.muted); r.style.setProperty('--taro-border',nt.border); r.style.setProperty('--taro-accent',nt.accent); r.style.setProperty('--taro-danger',nt.danger); r.style.setProperty('--taro-radius',nt.radiusPx+'px'); r.style.setProperty('--taro-font',nt.fontSans); r.style.setProperty('--taro-font-mono',nt.fontMono); themeListeners.forEach(function(fn){ try{fn(nt);}catch(e){} }); }
-  function runRender(){ if(rendered||!renderFn||ctx.mode==='background') return; var el=document.getElementById('taro-plugin-root'); if(!el) return; rendered=true; Promise.resolve(renderFn({root:el,context:ctx})).catch(function(e){ post({kind:'runtime_error',message:e&&e.message?e.message:String(e)}); }); }
+  function applyTheme(nt){ theme=nt; if(ctx) ctx.theme=nt; var r=document.documentElement; r.style.colorScheme=nt.mode; r.style.setProperty('--taro-bg',nt.bg); r.style.setProperty('--taro-surface',nt.surface); r.style.setProperty('--taro-surface-2',nt.surface2); r.style.setProperty('--taro-text',nt.text); r.style.setProperty('--taro-muted',nt.muted); r.style.setProperty('--taro-border',nt.border); r.style.setProperty('--taro-accent',nt.accent); r.style.setProperty('--taro-danger',nt.danger); r.style.setProperty('--taro-radius',nt.radiusPx+'px'); r.style.setProperty('--taro-font',nt.fontSans); r.style.setProperty('--taro-font-mono',nt.fontMono); themeListeners.forEach(function(fn){ try{fn(nt);}catch(e){} }); }
+  function runRender(){ if(rendered||!renderFn||!ctx||ctx.mode==='background') return; var el=document.getElementById('taro-plugin-root'); if(!el) return; rendered=true; Promise.resolve(renderFn({root:el,context:ctx})).catch(function(e){ post({kind:'runtime_error',message:e&&e.message?e.message:String(e)}); }); }
   window.addEventListener('error', function(ev){ post({kind:'runtime_error',message:ev&&ev.message?ev.message:String(ev)}); });
   window.addEventListener('unhandledrejection', function(ev){ var r=ev&&ev.reason; post({kind:'runtime_error',message:r&&r.message?r.message:String(r||'Unhandled promise rejection')}); });
   window.addEventListener('message', function(ev){
-    var d=ev.data; if(!d||d.__taroPlugin!==1||d.token!==TOKEN) return;
+    if(ev.source!==window.parent) return;
+    var d=ev.data; if(!d||d.__taroPlugin!==1) return;
+    if(d.kind==='host_init'){
+      if(booted) return;
+      booted=true;
+      TOKEN=String(d.token||'');
+      ctx=d.context;
+      applyTheme(ctx.theme);
+      if(d.styles){ var st=document.createElement('style'); st.textContent=String(d.styles); document.head.appendChild(st); }
+      window.taro = Object.freeze({
+        apiVersion: 1, context: ctx,
+        ui: { toast: (m,tone)=>rpc('ui.toast',{message:m,tone:tone||'info'}), confirm:(m)=>rpc('ui.confirm',{message:m}), openItem:(id)=>rpc('ui.openItem',{itemId:id}), openExternal:(url)=>rpc('ui.openExternal',{url:url}), copyText:(t)=>rpc('ui.copyText',{text:t}), setHeight:(h)=>post({kind:'ui_height',height:Number(h)||0}) },
+        theme: { get:()=>Object.assign({},theme), onChange:(fn)=>{ themeListeners.add(fn); return ()=>themeListeners.delete(fn); } },
+        config: { getWorkspace:()=>rpc('config.getWorkspace'), getUser:()=>rpc('config.getUser'), setWorkspace:(p)=>rpc('config.setWorkspace',{patch:p}), setUser:(p)=>rpc('config.setUser',{patch:p}), hasSecret:(k)=>rpc('config.hasSecret',{key:k}), readSecret:(k)=>rpc('config.readSecret',{key:k}), onChange:(fn)=>{ configListeners.add(fn); return ()=>configListeners.delete(fn); } },
+        storage: {
+          workspace: { get:(k)=>rpc('storage.workspace.get',{key:k}), set:(k,v)=>rpc('storage.workspace.set',{key:k,value:v}), delete:(k)=>rpc('storage.workspace.delete',{key:k}), list:()=>rpc('storage.workspace.list') },
+          user: { get:(k)=>rpc('storage.user.get',{key:k}), set:(k,v)=>rpc('storage.user.set',{key:k,value:v}), delete:(k)=>rpc('storage.user.delete',{key:k}), list:()=>rpc('storage.user.list') },
+          onChange:(fn)=>{ storageListeners.add(fn); return ()=>storageListeners.delete(fn); },
+        },
+        net: { fetch:(url,o)=>rpc('net.fetch',Object.assign({url:url},o||{})) },
+        auth: {
+          startDeviceFlow:(o)=>rpc('auth.startDeviceFlow',o||{}),
+          pollDeviceFlow:(o)=>rpc('auth.pollDeviceFlow',o||{}),
+          clearSecret:(k)=>rpc('auth.clearSecret',{secretKey:k}),
+        },
+        workspace: {
+          listItems:(f)=>rpc('workspace.listItems',f||{}), getItem:(id)=>rpc('workspace.getItem',{itemId:id}), createItem:(i)=>rpc('workspace.createItem',i),
+          tasks: { list:(l)=>rpc('workspace.tasks.list',{listId:l}), listSections:(l)=>rpc('workspace.tasks.listSections',{listId:l}), addSection:(l,n)=>rpc('workspace.tasks.addSection',{listId:l,name:n}), add:(l,i)=>rpc('workspace.tasks.add',{listId:l,input:i}), update:(l,t,p)=>rpc('workspace.tasks.update',{listId:l,taskId:t,patch:p}), complete:(l,t,d)=>rpc('workspace.tasks.complete',{listId:l,taskId:t,done:d}), remove:(l,t)=>rpc('workspace.tasks.remove',{listId:l,taskId:t}) },
+          calendar: { listCalendars:(c)=>rpc('workspace.calendar.listCalendars',{calendarId:c}), addCalendar:(c,i)=>rpc('workspace.calendar.addCalendar',{calendarId:c,input:i}), listEvents:(c,r)=>rpc('workspace.calendar.listEvents',Object.assign({calendarId:c},r||{})), addEvent:(c,i)=>rpc('workspace.calendar.addEvent',{calendarId:c,input:i}), updateEvent:(c,e,p)=>rpc('workspace.calendar.updateEvent',{calendarId:c,eventId:e,patch:p}), removeEvent:(c,e)=>rpc('workspace.calendar.removeEvent',{calendarId:c,eventId:e}) },
+          notes: { readText:(n)=>rpc('workspace.notes.readText',{noteId:n}), appendText:(n,t)=>rpc('workspace.notes.appendText',{noteId:n,text:t}), replaceText:(n,m)=>rpc('workspace.notes.replaceText',{noteId:n,markdown:m}) },
+          sheets: { listSheets:(s)=>rpc('workspace.sheets.listSheets',{sheetId:s}), readRange:(s,n,r)=>rpc('workspace.sheets.readRange',{sheetId:s,sheetNameOrId:n,range:r}), setCell:(s,n,r,c,v)=>rpc('workspace.sheets.setCell',{sheetId:s,sheetNameOrId:n,row:r,col:c,value:v}) },
+          boards: { listElements:(b)=>rpc('workspace.boards.listElements',{boardId:b}), addNote:(b,i)=>rpc('workspace.boards.addNote',{boardId:b,input:i}) },
+          pluginItems: { getData:(id)=>rpc('workspace.pluginItems.getData',{itemId:id}), setData:(id,p)=>rpc('workspace.pluginItems.setData',{itemId:id,patch:p}), setMeta:(id,m)=>rpc('workspace.pluginItems.setMeta',Object.assign({itemId:id},m||{})) },
+        },
+        item: { getData:()=>rpc('item.getData'), setData:(p)=>rpc('item.setData',{patch:p}), setSearchText:(t)=>rpc('item.setSearchText',{text:t}), setSummary:(s)=>rpc('item.setSummary',{summary:s}), onDataChange:(fn)=>{ itemListeners.add(fn); return ()=>itemListeners.delete(fn); } },
+        register: { onCommand:(id,fn)=>cmds.set(id,fn), onItemAction:(id,fn)=>actions.set(id,fn), onEvent:(n,fn)=>events.set(n,fn), onSchedule:(id,fn)=>scheds.set(id,fn), onSproutTool:(n,fn)=>tools.set(n,fn), onRender:(fn)=>{ renderFn=fn; runRender(); } },
+      });
+      var sc=document.createElement('script');
+      sc.textContent=String(d.code||'');
+      document.body.appendChild(sc);
+      runRender();
+      post({kind:'ready'});
+      return;
+    }
+    if(!booted||d.token!==TOKEN) return;
     if(d.kind==='rpc_res'){ var p=pending.get(d.id); if(!p)return; pending.delete(d.id); d.ok?p.res(d.result):p.rej(new Error(d.error||'RPC failed')); }
     else if(d.kind==='host_theme'){ applyTheme(d.theme); }
     else if(d.kind==='host_item_data'){ itemListeners.forEach(function(fn){ try{fn(d.data);}catch(e){} }); }
@@ -382,41 +470,14 @@
       Promise.resolve().then(function(){ return h(d.payload); }).then(function(r){ post({kind:'invoke_res',id:d.id,ok:true,result:r}); }, function(e){ post({kind:'invoke_res',id:d.id,ok:false,error:e&&e.message?e.message:String(e)}); });
     }
   });
-  window.taro = Object.freeze({
-    apiVersion: 1, context: ctx,
-    ui: { toast: (m,tone)=>rpc('ui.toast',{message:m,tone:tone||'info'}), confirm:(m)=>rpc('ui.confirm',{message:m}), openItem:(id)=>rpc('ui.openItem',{itemId:id}), openExternal:(url)=>rpc('ui.openExternal',{url:url}), copyText:(t)=>rpc('ui.copyText',{text:t}), setHeight:(h)=>post({kind:'ui_height',height:Number(h)||0}) },
-    theme: { get:()=>Object.assign({},theme), onChange:(fn)=>{ themeListeners.add(fn); return ()=>themeListeners.delete(fn); } },
-    config: { getWorkspace:()=>rpc('config.getWorkspace'), getUser:()=>rpc('config.getUser'), setWorkspace:(p)=>rpc('config.setWorkspace',{patch:p}), setUser:(p)=>rpc('config.setUser',{patch:p}), hasSecret:(k)=>rpc('config.hasSecret',{key:k}), readSecret:(k)=>rpc('config.readSecret',{key:k}), onChange:(fn)=>{ configListeners.add(fn); return ()=>configListeners.delete(fn); } },
-    storage: {
-      workspace: { get:(k)=>rpc('storage.workspace.get',{key:k}), set:(k,v)=>rpc('storage.workspace.set',{key:k,value:v}), delete:(k)=>rpc('storage.workspace.delete',{key:k}), list:()=>rpc('storage.workspace.list') },
-      user: { get:(k)=>rpc('storage.user.get',{key:k}), set:(k,v)=>rpc('storage.user.set',{key:k,value:v}), delete:(k)=>rpc('storage.user.delete',{key:k}), list:()=>rpc('storage.user.list') },
-      onChange:(fn)=>{ storageListeners.add(fn); return ()=>storageListeners.delete(fn); },
-    },
-    net: { fetch:(url,o)=>rpc('net.fetch',Object.assign({url:url},o||{})) },
-    auth: {
-      startDeviceFlow:(o)=>rpc('auth.startDeviceFlow',o||{}),
-      pollDeviceFlow:(o)=>rpc('auth.pollDeviceFlow',o||{}),
-      clearSecret:(k)=>rpc('auth.clearSecret',{secretKey:k}),
-    },
-    workspace: {
-      listItems:(f)=>rpc('workspace.listItems',f||{}), getItem:(id)=>rpc('workspace.getItem',{itemId:id}), createItem:(i)=>rpc('workspace.createItem',i),
-      tasks: { list:(l)=>rpc('workspace.tasks.list',{listId:l}), listSections:(l)=>rpc('workspace.tasks.listSections',{listId:l}), addSection:(l,n)=>rpc('workspace.tasks.addSection',{listId:l,name:n}), add:(l,i)=>rpc('workspace.tasks.add',{listId:l,input:i}), update:(l,t,p)=>rpc('workspace.tasks.update',{listId:l,taskId:t,patch:p}), complete:(l,t,d)=>rpc('workspace.tasks.complete',{listId:l,taskId:t,done:d}), remove:(l,t)=>rpc('workspace.tasks.remove',{listId:l,taskId:t}) },
-      calendar: { listCalendars:(c)=>rpc('workspace.calendar.listCalendars',{calendarId:c}), addCalendar:(c,i)=>rpc('workspace.calendar.addCalendar',{calendarId:c,input:i}), listEvents:(c,r)=>rpc('workspace.calendar.listEvents',Object.assign({calendarId:c},r||{})), addEvent:(c,i)=>rpc('workspace.calendar.addEvent',{calendarId:c,input:i}), updateEvent:(c,e,p)=>rpc('workspace.calendar.updateEvent',{calendarId:c,eventId:e,patch:p}), removeEvent:(c,e)=>rpc('workspace.calendar.removeEvent',{calendarId:c,eventId:e}) },
-      notes: { readText:(n)=>rpc('workspace.notes.readText',{noteId:n}), appendText:(n,t)=>rpc('workspace.notes.appendText',{noteId:n,text:t}), replaceText:(n,m)=>rpc('workspace.notes.replaceText',{noteId:n,markdown:m}) },
-      sheets: { listSheets:(s)=>rpc('workspace.sheets.listSheets',{sheetId:s}), readRange:(s,n,r)=>rpc('workspace.sheets.readRange',{sheetId:s,sheetNameOrId:n,range:r}), setCell:(s,n,r,c,v)=>rpc('workspace.sheets.setCell',{sheetId:s,sheetNameOrId:n,row:r,col:c,value:v}) },
-      boards: { listElements:(b)=>rpc('workspace.boards.listElements',{boardId:b}), addNote:(b,i)=>rpc('workspace.boards.addNote',{boardId:b,input:i}) },
-      pluginItems: { getData:(id)=>rpc('workspace.pluginItems.getData',{itemId:id}), setData:(id,p)=>rpc('workspace.pluginItems.setData',{itemId:id,patch:p}), setMeta:(id,m)=>rpc('workspace.pluginItems.setMeta',Object.assign({itemId:id},m||{})) },
-    },
-    item: { getData:()=>rpc('item.getData'), setData:(p)=>rpc('item.setData',{patch:p}), setSearchText:(t)=>rpc('item.setSearchText',{text:t}), setSummary:(s)=>rpc('item.setSummary',{summary:s}), onDataChange:(fn)=>{ itemListeners.add(fn); return ()=>itemListeners.delete(fn); } },
-    register: { onCommand:(id,fn)=>cmds.set(id,fn), onItemAction:(id,fn)=>actions.set(id,fn), onEvent:(n,fn)=>events.set(n,fn), onSchedule:(id,fn)=>scheds.set(id,fn), onSproutTool:(n,fn)=>tools.set(n,fn), onRender:(fn)=>{ renderFn=fn; runRender(); } },
-  });
-  window.__taroSignalReady=function(){ runRender(); post({kind:'ready'}); };
+  window.parent.postMessage({__taroPlugin:1,kind:'sandbox_boot'},'*');
 })();`;
-    return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'"><style>:root{color-scheme:${t.mode};--taro-bg:${t.bg};--taro-surface:${t.surface};--taro-surface-2:${t.surface2};--taro-text:${t.text};--taro-muted:${t.muted};--taro-border:${t.border};--taro-accent:${t.accent};--taro-danger:${t.danger};--taro-radius:${t.radiusPx}px;--taro-font:${t.fontSans};--taro-font-mono:${t.fontMono};}*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent;color:var(--taro-text);font-family:var(--taro-font);font-size:14px;line-height:1.5}#taro-plugin-root{min-height:100%}button,input,select,textarea{font:inherit;color:inherit}.taro-btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:calc(var(--taro-radius)*0.75);border:1px solid var(--taro-border);background:var(--taro-surface-2);color:var(--taro-text);cursor:pointer;font-weight:600;font-size:13px}.taro-btn-primary{background:var(--taro-accent);border-color:transparent;color:#fff}.taro-card{background:var(--taro-surface);border:1px solid var(--taro-border);border-radius:var(--taro-radius);padding:12px}.taro-input{width:100%;padding:8px 10px;border-radius:calc(var(--taro-radius)*0.75);border:1px solid var(--taro-border);background:var(--taro-bg);color:var(--taro-text);font-size:16px}@media(min-width:640px){.taro-input{font-size:13px}}.taro-muted{color:var(--taro-muted)}${safeStyles}</style></head><body><div id="taro-plugin-root"></div><script>${sdk}<\/script><script>try{${safeCode}}catch(e){window.parent.postMessage({__taroPlugin:1,token:${JSON.stringify(token)},kind:'runtime_error',message:e&&e.message?e.message:String(e)},'*');}finally{window.__taroSignalReady();}<\/script></body></html>`;
+    return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'"><style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent;color:var(--taro-text);font-family:var(--taro-font);font-size:14px;line-height:1.5}#taro-plugin-root{min-height:100%}button,input,select,textarea{font:inherit;color:inherit}.taro-btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:calc(var(--taro-radius)*0.75);border:1px solid var(--taro-border);background:var(--taro-surface-2);color:var(--taro-text);cursor:pointer;font-weight:600;font-size:13px}.taro-btn-primary{background:var(--taro-accent);border-color:transparent;color:#fff}.taro-card{background:var(--taro-surface);border:1px solid var(--taro-border);border-radius:var(--taro-radius);padding:12px}.taro-input{width:100%;padding:8px 10px;border-radius:calc(var(--taro-radius)*0.75);border:1px solid var(--taro-border);background:var(--taro-bg);color:var(--taro-text);font-size:16px}@media(min-width:640px){.taro-input{font-size:13px}}.taro-muted{color:var(--taro-muted)}</style></head><body><div id="taro-plugin-root"></div><script>${bootScript}<\/script></body></html>`;
   }
 
   function applyPatchWithDeletes(target, patch) {
     for (const [k, v] of Object.entries(patch || {})) {
+      if (FORBIDDEN_KEYS.has(k)) continue;
       if (v === undefined) delete target[k];
       else target[k] = v;
     }
@@ -440,8 +501,9 @@
     if (method === 'ui.openItem') { showToast('Open item: ' + params.itemId, 'info'); return { ok: true }; }
     if (method === 'ui.openExternal') {
       const parsed = new URL(String(params.url || ''));
-      if (parsed.protocol !== 'https:' && parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1') {
-        throw new Error('Only HTTPS URLs can be opened externally.');
+      const isLocal = parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+      if ((parsed.protocol !== 'https:' && !isLocal) || parsed.username || parsed.password) {
+        throw new Error('Only HTTPS URLs without embedded credentials can be opened externally.');
       }
       showToast('Open external: ' + parsed.href, 'info');
       window.open(parsed.href, '_blank', 'noopener,noreferrer');
@@ -472,27 +534,35 @@
       currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_config_change', scope: 'user' }, '*');
       return { ok: true };
     }
-    if (method === 'config.hasSecret') return Boolean(mockState.secrets[params.key]);
+    if (method === 'config.hasSecret') {
+      const k = String(params.key || '');
+      return Boolean(k && !FORBIDDEN_KEYS.has(k) && hasOwn(mockState.secrets, k) && mockState.secrets[k]);
+    }
     if (method === 'config.readSecret') {
       requirePerm('secrets:read');
-      return mockState.secrets[params.key] ?? null;
+      const k = String(params.key || '');
+      return !FORBIDDEN_KEYS.has(k) && hasOwn(mockState.secrets, k) ? mockState.secrets[k] : null;
     }
 
     if (method === 'storage.workspace.get') {
       requirePerm('storage:workspace');
-      return mockState.workspaceStorage[params.key] ?? null;
+      const k = String(params.key || '');
+      return !FORBIDDEN_KEYS.has(k) && hasOwn(mockState.workspaceStorage, k) ? mockState.workspaceStorage[k] : null;
     }
     if (method === 'storage.workspace.set') {
       requirePerm('storage:workspace');
       requireEdit();
-      mockState.workspaceStorage[params.key] = params.value;
+      const k = String(params.key || '');
+      if (FORBIDDEN_KEYS.has(k)) throw new Error('Invalid storage key.');
+      mockState.workspaceStorage[k] = params.value;
       currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_storage_change', scope: 'workspace' }, '*');
       return { ok: true };
     }
     if (method === 'storage.workspace.delete') {
       requirePerm('storage:workspace');
       requireEdit();
-      delete mockState.workspaceStorage[params.key];
+      const k = String(params.key || '');
+      if (!FORBIDDEN_KEYS.has(k)) delete mockState.workspaceStorage[k];
       currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_storage_change', scope: 'workspace' }, '*');
       return { ok: true };
     }
@@ -503,20 +573,23 @@
 
     if (method === 'storage.user.get') {
       requirePerm('storage:user');
-      if (String(params.key || '').startsWith('__')) throw new Error('Keys starting with "__" are reserved.');
-      return mockState.userStorage[params.key] ?? null;
+      const k = String(params.key || '');
+      if (k.startsWith('__') || FORBIDDEN_KEYS.has(k)) throw new Error('Keys starting with "__" are reserved.');
+      return hasOwn(mockState.userStorage, k) ? mockState.userStorage[k] : null;
     }
     if (method === 'storage.user.set') {
       requirePerm('storage:user');
-      if (String(params.key || '').startsWith('__')) throw new Error('Keys starting with "__" are reserved.');
-      mockState.userStorage[params.key] = params.value;
+      const k = String(params.key || '');
+      if (k.startsWith('__') || FORBIDDEN_KEYS.has(k)) throw new Error('Keys starting with "__" are reserved.');
+      mockState.userStorage[k] = params.value;
       currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_storage_change', scope: 'user' }, '*');
       return { ok: true };
     }
     if (method === 'storage.user.delete') {
       requirePerm('storage:user');
-      if (String(params.key || '').startsWith('__')) throw new Error('Keys starting with "__" are reserved.');
-      delete mockState.userStorage[params.key];
+      const k = String(params.key || '');
+      if (k.startsWith('__') || FORBIDDEN_KEYS.has(k)) throw new Error('Keys starting with "__" are reserved.');
+      delete mockState.userStorage[k];
       currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_storage_change', scope: 'user' }, '*');
       return { ok: true };
     }
@@ -525,24 +598,36 @@
       return Object.keys(mockState.userStorage).filter((k) => !k.startsWith('__'));
     }
 
-    if (method === 'item.getData') return { ...mockState.itemData };
-    if (method === 'item.setData') {
+    if (method === 'item.getData' || method === 'item.setData' || method === 'item.setSearchText' || method === 'item.setSummary') {
+      const rawMode = document.getElementById('modeSelect').value;
+      if (rawMode !== 'item' && rawMode !== 'item-embedded') {
+        throw new Error('taro.item.* is only available when mounted inside a custom item view (mode === "item").');
+      }
+      if (method === 'item.getData') return { ...mockState.itemData };
       requireEdit();
-      applyPatchWithDeletes(mockState.itemData, params.patch);
-      mockState.pluginItems['custom-item-1'] = { ...mockState.itemData };
-      currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_item_data', data: { ...mockState.itemData } }, '*');
-      return { ok: true };
+      if (method === 'item.setData') {
+        applyPatchWithDeletes(mockState.itemData, params.patch);
+        mockState.pluginItems['custom-item-1'] = { ...mockState.itemData };
+        currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_item_data', data: { ...mockState.itemData } }, '*');
+        return { ok: true };
+      }
+      if (method === 'item.setSearchText') { mockState.itemMeta.searchText = String(params.text ?? ''); return { ok: true }; }
+      if (method === 'item.setSummary') { mockState.itemMeta.summary = String(params.summary ?? ''); return { ok: true }; }
     }
-    if (method === 'item.setSearchText') { requireEdit(); mockState.itemMeta.searchText = params.text; return { ok: true }; }
-    if (method === 'item.setSummary') { requireEdit(); mockState.itemMeta.summary = params.summary; return { ok: true }; }
 
-    if (method === 'workspace.pluginItems.getData') return { ...(mockState.pluginItems[params.itemId] || {}) };
+    if (method === 'workspace.pluginItems.getData') {
+      const itemId = String(params.itemId || '');
+      if (!hasOwn(mockState.pluginItems, itemId)) throw new Error('Plugin item not found: ' + itemId);
+      return { ...mockState.pluginItems[itemId] };
+    }
     if (method === 'workspace.pluginItems.setData') {
       requireEdit();
-      const target = { ...(mockState.pluginItems[params.itemId] || {}) };
+      const itemId = String(params.itemId || '');
+      if (!hasOwn(mockState.pluginItems, itemId)) throw new Error('Plugin item not found: ' + itemId);
+      const target = { ...mockState.pluginItems[itemId] };
       applyPatchWithDeletes(target, params.patch);
-      mockState.pluginItems[params.itemId] = target;
-      if (params.itemId === 'custom-item-1') {
+      mockState.pluginItems[itemId] = target;
+      if (itemId === 'custom-item-1') {
         mockState.itemData = { ...target };
         currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_item_data', data: { ...mockState.itemData } }, '*');
       }
@@ -550,7 +635,15 @@
     }
     if (method === 'workspace.pluginItems.setMeta') {
       requireEdit();
-      mockState.pluginItemMeta[params.itemId] = { ...(mockState.pluginItemMeta[params.itemId] || {}), searchText: params.searchText, summary: params.summary };
+      const itemId = String(params.itemId || '');
+      if (!hasOwn(mockState.pluginItems, itemId)) throw new Error('Plugin item not found: ' + itemId);
+      const prev = mockState.pluginItemMeta[itemId] || { searchText: '', summary: '' };
+      const next = {
+        searchText: typeof params.searchText === 'string' ? params.searchText : prev.searchText,
+        summary: typeof params.summary === 'string' ? params.summary : prev.summary,
+      };
+      mockState.pluginItemMeta[itemId] = next;
+      if (itemId === 'custom-item-1') mockState.itemMeta = { ...next };
       return { ok: true };
     }
 
@@ -569,15 +662,21 @@
     if (method === 'workspace.createItem') {
       requirePerm('workspace:tree');
       requireEdit();
-      const kindPerm = { tasklist: 'tasks:write', calendar: 'calendar:write', note: 'notes:write', board: 'boards:write', sheet: 'sheets:write' }[params.kind];
-      if (kindPerm) requirePerm(kindPerm);
+      const ownKind = (manifest?.itemKinds || []).find((k) => k.id === params.kind || ('plugin:' + manifest.id + ':' + k.id) === params.kind);
+      const resolvedKind = ownKind ? ('plugin:' + manifest.id + ':' + ownKind.id) : params.kind;
+      const kindPerm = { tasklist: 'tasks:write', calendar: 'calendar:write', note: 'notes:write', board: 'boards:write', sheet: 'sheets:write' }[resolvedKind];
+      if (!ownKind && kindPerm) requirePerm(kindPerm);
       const id = 'item-' + Math.random().toString(36).slice(2, 8);
-      mockState.items.push({ id, kind: params.kind, title: params.title, icon: null, parentId: params.parentId || null, pinned: false, createdAt: new Date().toISOString() });
-      return { id, kind: params.kind, title: params.title };
+      mockState.items.push({ id, kind: resolvedKind, title: params.title, icon: null, parentId: params.parentId || null, pinned: false, createdAt: new Date().toISOString() });
+      if (ownKind) {
+        mockState.pluginItems[id] = {};
+        mockState.pluginItemMeta[id] = { searchText: '', summary: '' };
+      }
+      return { id, kind: resolvedKind, title: params.title };
     }
 
-    if (method === 'workspace.tasks.list') { requirePerm('tasks:read'); return mockState.tasks[params.listId] || []; }
-    if (method === 'workspace.tasks.listSections') { requirePerm('tasks:read'); return mockState.sections[params.listId] || []; }
+    if (method === 'workspace.tasks.list') { requireReadPerm('tasks:read', 'tasks:write'); return mockState.tasks[params.listId] || []; }
+    if (method === 'workspace.tasks.listSections') { requireReadPerm('tasks:read', 'tasks:write'); return mockState.sections[params.listId] || []; }
     if (method === 'workspace.tasks.addSection') {
       requirePerm('tasks:write');
       requireEdit();
@@ -639,7 +738,7 @@
       return { ok: true };
     }
 
-    if (method === 'workspace.calendar.listCalendars') { requirePerm('calendar:read'); return mockState.calendars[params.calendarId] || []; }
+    if (method === 'workspace.calendar.listCalendars') { requireReadPerm('calendar:read', 'calendar:write'); return mockState.calendars[params.calendarId] || []; }
     if (method === 'workspace.calendar.addCalendar') {
       requirePerm('calendar:write');
       requireEdit();
@@ -650,7 +749,24 @@
       mockState.calendars[params.calendarId].push({ id, name: inp.name, colour, kind: 'local', readOnly: false });
       return { id, name: inp.name, colour };
     }
-    if (method === 'workspace.calendar.listEvents') { requirePerm('calendar:read'); return mockState.events[params.calendarId] || []; }
+    if (method === 'workspace.calendar.listEvents') {
+      requireReadPerm('calendar:read', 'calendar:write');
+      const list = mockState.events[params.calendarId] || [];
+      if (typeof params.from === 'string' && typeof params.to === 'string') {
+        const fromMs = new Date(params.from).getTime();
+        const toMs = new Date(params.to).getTime();
+        if (Number.isFinite(fromMs) && Number.isFinite(toMs)) {
+          return list
+            .filter((e) => {
+              const s = new Date(e.start).getTime();
+              const en = new Date(e.end || e.start).getTime();
+              return en >= fromMs && s <= toMs;
+            })
+            .map((e) => ({ ...e, eventId: e.id }));
+        }
+      }
+      return list;
+    }
     if (method === 'workspace.calendar.addEvent') {
       requirePerm('calendar:write');
       requireEdit();
@@ -673,7 +789,7 @@
       return { ok: true };
     }
 
-    if (method === 'workspace.notes.readText') { requirePerm('notes:read'); return mockState.notes[params.noteId] || ''; }
+    if (method === 'workspace.notes.readText') { requireReadPerm('notes:read', 'notes:write'); return mockState.notes[params.noteId] || ''; }
     if (method === 'workspace.notes.appendText') {
       requirePerm('notes:write');
       requireEdit();
@@ -688,11 +804,11 @@
     }
 
     if (method === 'workspace.sheets.listSheets') {
-      requirePerm('sheets:read');
+      requireReadPerm('sheets:read', 'sheets:write');
       return (mockState.sheets[params.sheetId] || []).map((s) => ({ id: s.id, name: s.name, rowCount: s.rows.length, colCount: (s.rows[0] || []).length }));
     }
     if (method === 'workspace.sheets.readRange') {
-      requirePerm('sheets:read');
+      requireReadPerm('sheets:read', 'sheets:write');
       const workbook = mockState.sheets[params.sheetId] || [];
       const tab = params.sheetNameOrId
         ? workbook.find((s) => s.id === params.sheetNameOrId || s.name === params.sheetNameOrId)
@@ -726,7 +842,7 @@
       return { ok: true };
     }
 
-    if (method === 'workspace.boards.listElements') { requirePerm('boards:read'); return mockState.boards[params.boardId] || []; }
+    if (method === 'workspace.boards.listElements') { requireReadPerm('boards:read', 'boards:write'); return mockState.boards[params.boardId] || []; }
     if (method === 'workspace.boards.addNote') {
       requirePerm('boards:write');
       requireEdit();
@@ -737,7 +853,9 @@
     }
 
     async function simFetch(url, reqMethod, rawHeaders, body, mode) {
-      requirePerm('net');
+      if (!hasPerm('net') && !hasPerm('net:relay')) {
+        throw new Error('Permission "net" or "net:relay" is not declared in manifest.permissions.');
+      }
       const patterns = resolveDomainPatterns(manifest);
       if (!matchesNetDomain(url, patterns)) {
         throw new Error('URL not allowed by manifest.netDomains: ' + url);
@@ -745,7 +863,7 @@
       const headers = {};
       for (const [k, v] of Object.entries(rawHeaders || {})) {
         headers[k] = String(v).replace(/\{\{secret:([a-zA-Z0-9_-]+)\}\}/g, (_, key) => {
-          if (!mockState.secrets[key]) {
+          if (FORBIDDEN_KEYS.has(key) || !hasOwn(mockState.secrets, key) || !mockState.secrets[key]) {
             throw new Error('Missing personal secret: ' + key);
           }
           return mockState.secrets[key];
@@ -785,39 +903,53 @@
     }
 
     if (method === 'auth.startDeviceFlow') {
-      requirePerm('net');
       const form = new URLSearchParams();
       form.set('client_id', String(params.clientId || ''));
       if (params.scope) form.set('scope', String(params.scope));
-      if (params.extraParams && typeof params.extraParams === 'object') {
+      if (params.extraParams && typeof params.extraParams === 'object' && !Array.isArray(params.extraParams)) {
         for (const [k, v] of Object.entries(params.extraParams)) {
-          form.set(k, String(v));
+          if (typeof v === 'string' && k && k !== 'client_id' && k !== 'scope') {
+            form.set(k.slice(0, 64), v.slice(0, 512));
+          }
         }
       }
       const mode = params.mode || (hasPerm('net:relay') ? 'relay' : 'auto');
       const res = await simFetch(params.deviceCodeUrl, 'POST', { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, form.toString(), mode);
       const data = parseOAuthBody(res.body, res.contentType);
       if (!res.ok || data.error) throw new Error(data.error_description || data.error || ('HTTP ' + res.status));
-      const flowId = 'flow-' + Math.random().toString(36).slice(2, 10);
-      const deviceOrigin = new URL(params.deviceCodeUrl).origin;
+      const validateVerify = (u) => {
+        const parsed = new URL(String(u || ''));
+        const isLocal = parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+        if ((parsed.protocol !== 'https:' && !isLocal) || parsed.username || parsed.password) {
+          throw new Error('OAuth verification URL must use HTTPS without embedded credentials.');
+        }
+        return parsed.href;
+      };
+      const safeUri = validateVerify(data.verification_uri);
+      const safeComplete = data.verification_uri_complete ? validateVerify(data.verification_uri_complete) : undefined;
+      const flowId = 'flow-' + randomHexToken();
+      const deviceOrigin = normaliseOrigin(params.deviceCodeUrl);
+      const expiresIn = Math.max(60, Math.min(3600, Number(data.expires_in) || 900));
+      const interval = Math.max(1, Math.min(60, Number(data.interval) || 5));
       mockState.deviceFlows[flowId] = {
         clientId: String(params.clientId || ''),
         deviceCode: data.device_code,
         deviceOrigin,
-        interval: Number(data.interval) || 5,
+        interval,
+        expiresAt: Date.now() + expiresIn * 1000,
+        nextPollAt: 0,
       };
       return {
         flowId,
         userCode: data.user_code,
-        verificationUri: data.verification_uri,
-        verificationUriComplete: data.verification_uri_complete,
-        expiresIn: Number(data.expires_in) || 900,
-        interval: Number(data.interval) || 5,
+        verificationUri: safeUri,
+        ...(safeComplete ? { verificationUriComplete: safeComplete } : {}),
+        expiresIn,
+        interval,
       };
     }
 
     if (method === 'auth.pollDeviceFlow') {
-      requirePerm('net');
       if (!isDeclaredSecretKey(params.secretKey)) {
         throw new Error('Secret key "' + params.secretKey + '" must be declared as type "secret" in manifest.settings.');
       }
@@ -825,11 +957,18 @@
         throw new Error('Refresh secret key "' + params.refreshSecretKey + '" must be declared as type "secret" in manifest.settings.');
       }
       const s = mockState.deviceFlows[params.flowId];
-      if (!s) return { status: 'expired' };
-      const tokenOrigin = new URL(params.tokenUrl).origin;
+      if (!s || Date.now() >= s.expiresAt) {
+        delete mockState.deviceFlows[params.flowId];
+        return { status: 'expired' };
+      }
+      const tokenOrigin = normaliseOrigin(params.tokenUrl);
       if (tokenOrigin !== s.deviceOrigin) {
         throw new Error('tokenUrl origin must match deviceCodeUrl origin.');
       }
+      if (s.nextPollAt > 0 && Date.now() < s.nextPollAt) {
+        return { status: 'pending', interval: s.interval };
+      }
+      s.nextPollAt = Date.now() + s.interval * 1000;
       const form = new URLSearchParams();
       form.set('client_id', s.clientId);
       form.set('device_code', s.deviceCode);
@@ -850,7 +989,11 @@
         return out;
       }
       if (data.error === 'authorization_pending') return { status: 'pending', interval: s.interval };
-      if (data.error === 'slow_down') { s.interval = Math.max(s.interval + 5, Number(data.interval) || s.interval + 5); return { status: 'slow_down', interval: s.interval }; }
+      if (data.error === 'slow_down') {
+        s.interval = Math.min(60, Math.max(s.interval + 5, Number(data.interval) || s.interval + 5));
+        s.nextPollAt = Date.now() + s.interval * 1000;
+        return { status: 'slow_down', interval: s.interval };
+      }
       if (data.error === 'expired_token') { delete mockState.deviceFlows[params.flowId]; return { status: 'expired' }; }
       if (data.error === 'access_denied') { delete mockState.deviceFlows[params.flowId]; return { status: 'denied' }; }
       delete mockState.deviceFlows[params.flowId];
@@ -870,10 +1013,21 @@
     throw new Error('Mock host does not implement ' + method);
   }
 
+  let pendingInitPayload = null;
+
   window.addEventListener('message', (ev) => {
     if (!currentIframe || ev.source !== currentIframe.contentWindow) return;
     const msg = ev.data;
-    if (!msg || msg.__taroPlugin !== 1 || msg.token !== currentToken) return;
+    if (!msg || msg.__taroPlugin !== 1) return;
+    if (msg.kind === 'sandbox_boot') {
+      if (pendingInitPayload) {
+        const initMsg = pendingInitPayload;
+        pendingInitPayload = null;
+        currentIframe.contentWindow.postMessage(initMsg, '*');
+      }
+      return;
+    }
+    if (msg.token !== currentToken) return;
     if (msg.kind === 'ready') log('LIFECYCLE: plugin ready');
     else if (msg.kind === 'runtime_error') { log('ERROR: ' + msg.message); showToast(msg.message, 'error'); }
     else if (msg.kind === 'ui_height' && msg.height) {
@@ -918,7 +1072,7 @@
     const embedded = rawMode === 'item-embedded';
     const mode = embedded ? 'item' : rawMode;
     const manifest = currentBundle.manifest;
-    currentToken = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    currentToken = randomHexToken();
     const context = {
       pluginId: manifest.id,
       pluginVersion: manifest.version,
@@ -937,7 +1091,15 @@
     stage.innerHTML = '';
     const iframe = document.createElement('iframe');
     iframe.setAttribute('sandbox', 'allow-scripts');
-    iframe.srcdoc = buildSrcdoc(currentBundle, currentToken, context);
+    pendingInitPayload = {
+      __taroPlugin: 1,
+      kind: 'host_init',
+      token: currentToken,
+      context,
+      code: currentBundle.code,
+      styles: currentBundle.styles || '',
+    };
+    iframe.srcdoc = buildSandboxShellSrcdoc();
     stage.appendChild(iframe);
     currentIframe = iframe;
     log('MOUNTED ' + manifest.id + ' in mode=' + rawMode + ' canEdit=' + context.canEdit + ' personal=' + context.isPersonalWorkspace);

@@ -69,8 +69,8 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
     if (flow.cancelled || unmounted || flow.polling) return;
     const minWaitMs = manual ? 3000 : flow.intervalSec * 1000;
     const elapsed = Date.now() - flow.lastPollAt;
-    if (flow.lastPollAt > 0 && elapsed < minWaitMs) {
-      schedulePoll(flow, Math.max(1000, flow.intervalSec * 1000 - elapsed));
+    if (flow.lastPollAt > 0 && elapsed + 150 < minWaitMs) {
+      schedulePoll(flow, Math.max(1000, minWaitMs - elapsed));
       return;
     }
     if (flow.timer) {
@@ -181,7 +181,7 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
       const safeCompleteUri = isGitHubVerificationUri(started.verificationUriComplete)
         ? started.verificationUriComplete
         : undefined;
-      active = {
+      const flow: ActiveDeviceFlow = {
         flowId: started.flowId,
         userCode: started.userCode,
         verificationUri: safeUri,
@@ -194,10 +194,12 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
         polling: false,
         cancelled: false,
       };
+      active = flow;
       busy = false;
       copiedBanner = await copyTextViaHost(taro.ui, started.userCode);
+      if (unmounted || flow.cancelled || active !== flow) return;
       render();
-      schedulePoll(active);
+      schedulePoll(flow);
     } catch (err) {
       if (unmounted) return;
       busy = false;

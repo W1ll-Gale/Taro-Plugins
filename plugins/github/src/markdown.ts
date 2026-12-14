@@ -42,7 +42,7 @@ function parseHtmlAttrs(rawAttrs: string): Record<string, string> {
 
 function isRelativeRepoImage(src: string): boolean {
   const s = src.trim();
-  if (!s || /^(?:https?:|data:|javascript:|mailto:|#)/i.test(s)) return false;
+  if (!s || s.startsWith('//') || /^(?:https?:|data:|javascript:|mailto:|#)/i.test(s)) return false;
   return /\.(?:png|jpe?g|gif|webp|svg|ico)(?:[?#].*)?$/i.test(s);
 }
 
@@ -61,7 +61,8 @@ function renderImageToken(
   const hAttr = Number.isFinite(hNum) && hNum > 0 && hNum <= 1200 ? ` data-img-height="${Math.round(hNum)}"` : '';
 
   if (isRelativeRepoImage(src)) {
-    const cleanPath = src.replace(/^\.?\//, '');
+    // Strip leading `./` but preserve leading `/` so `/docs/logo.png` resolves from repo root.
+    const cleanPath = src.startsWith('./') ? src.slice(2) : src;
     return `<span class="gh-repo-img-slot" data-repo-img="${escapeHtml(cleanPath)}" data-img-alt="${escapeHtml(alt)}"${wAttr}${hAttr}>${escapeHtml(alt)}</span>`;
   }
   if (!insideLink && isSafeHttpsUrl(src)) {
@@ -166,14 +167,87 @@ function renderSanitisedHtmlTag(rawTag: string, stack: HtmlStackEntry[]): string
 }
 
 function stripDangerousHtmlBlocks(raw: string): string {
-  let s = raw.replace(/<!--[\s\S]*?-->/g, '');
-  for (const bad of STRIP_CONTENT_TAGS) {
-    const re = new RegExp(`<\\s*${bad}\\b[^>]*>[\\s\\S]*?<\\s*\\/\\s*${bad}\\s*>`, 'gi');
-    s = s.replace(re, '');
-    const selfRe = new RegExp(`<\\s*${bad}\\b[^>]*\\/?>`, 'gi');
-    s = s.replace(selfRe, '');
+  // Linear-time scanner to strip comments and dangerous blocks without backtracking regexes.
+  let s = raw;
+  let commentStart = s.indexOf('<!--');
+  while (commentStart !== -1) {
+    const commentEnd = s.indexOf('-->', commentStart + 4);
+    if (commentEnd === -1) {
+      s = s.slice(0, commentStart);
+      break;
+    }
+    s = s.slice(0, commentStart) + s.slice(commentEnd + 3);
+    commentStart = s.indexOf('<!--', commentStart);
   }
-  return s;
+  const lower = s.toLowerCase();
+  let out = '';
+  let pos = 0;
+  while (pos < s.length) {
+    const lt = lower.indexOf('<', pos);
+    if (lt === -1) {
+      out += s.slice(pos);
+      break;
+    }
+    out += s.slice(pos, lt);
+    let cursor = lt + 1;
+    while (cursor < lower.length && /\s/.test(lower[cursor])) cursor++;
+    const tagStart = cursor;
+    while (cursor < lower.length && /[a-z0-9]/.test(lower[cursor])) cursor++;
+    const tagName = lower.slice(tagStart, cursor);
+    const nextCh = lower[cursor] || '';
+    if (STRIP_CONTENT_TAGS.has(tagName) && (!nextCh || /[\s/>]/.test(nextCh))) {
+      const openEnd = lower.indexOf('>', cursor);
+      if (openEnd === -1) break;
+      const isSelfClose = lower[openEnd - 1] === '/';
+      if (isSelfClose) {
+        pos = openEnd + 1;
+        continue;
+      }
+      // Find matching closing tag </tagName>
+      let closeSearch = openEnd + 1;
+      let closedAt = -1;
+      while (closeSearch < lower.length) {
+        const closeLt = lower.indexOf('</', closeSearch);
+        if (closeLt === -1) break;
+        let c = closeLt + 2;
+        while (c < lower.length && /\s/.test(lower[c])) c++;
+        if (lower.startsWith(tagName, c)) {
+          c += tagName.length;
+          while (c < lower.length && /\s/.test(lower[c])) c++;
+          if (lower[c] === '>') {
+            closedAt = c + 1;
+            break;
+          }
+        }
+        closeSearch = closeLt + 2;
+      }
+      pos = closedAt !== -1 ? closedAt : openEnd + 1;
+      continue;
+    }
+    out += '<';
+    pos = lt + 1;
+  }
+  return out;
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  if (!line.includes('|')) return false;
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch !== '|' && ch !== '-' && ch !== ':' && ch !== ' ' && ch !== '\t') return false;
+  }
+  return trimmed.includes('-');
+}
+
+function renderScopedInline(raw: string): string {
+  const localStack: HtmlStackEntry[] = [];
+  let html = renderInline(raw, localStack);
+  while (localStack.length > 0) {
+    html += `</${localStack.pop()!.emitTag}>`;
+  }
+  return html;
 }
 
 function renderMarkdownInlineText(seg: string, insideLink = false): string {
@@ -297,7 +371,7 @@ const BLOCK_HTML_START_RE = /^\s*<(?:p|div|center|h[1-6]|details|summary|table|t
  * CSP sandbox (with relative repository image placeholders hydrated via API).
  */
 export function renderMarkdown(markdown: string | null | undefined): string {
-  const src = String(markdown ?? '').replace(/\r\n/g, '\n').trim();
+  const src = String(markdown ?? '').replace(/\u0000/g, '').replace(/\r\n/g, '\n').trim();
   if (!src) return '<p class="taro-muted">No description provided.</p>';
 
   const lines = src.split('\n');
@@ -362,7 +436,7 @@ export function renderMarkdown(markdown: string | null | undefined): string {
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       const level = Math.min(6, Math.max(1, heading[1].length));
-      out.push(`<h${level} class="gh-md-h gh-md-h${level}">${renderInline(heading[2].trim(), htmlStack)}</h${level}>`);
+      out.push(`<h${level} class="gh-md-h gh-md-h${level}">${renderScopedInline(heading[2].trim())}</h${level}>`);
       i++;
       continue;
     }
@@ -413,16 +487,16 @@ export function renderMarkdown(markdown: string | null | undefined): string {
         const kind = alertMatch[1].toLowerCase();
         const bodyText = quoteLines.slice(1).join(' ');
         out.push(
-          `<div class="gh-md-alert gh-md-alert-${kind}"><div class="gh-md-alert-title">${alertMatch[1].toUpperCase()}</div><div>${renderInline(bodyText, htmlStack)}</div></div>`
+          `<div class="gh-md-alert gh-md-alert-${kind}"><div class="gh-md-alert-title">${alertMatch[1].toUpperCase()}</div><div>${renderScopedInline(bodyText)}</div></div>`
         );
       } else {
-        out.push(`<blockquote class="gh-md-quote">${renderInline(quoteLines.join(' '), htmlStack)}</blockquote>`);
+        out.push(`<blockquote class="gh-md-quote">${renderScopedInline(quoteLines.join(' '))}</blockquote>`);
       }
       continue;
     }
 
     // Markdown table
-    if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+    if (line.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
       const headers = splitTableRow(line);
       i += 2;
       const bodyRows: string[][] = [];
@@ -430,9 +504,9 @@ export function renderMarkdown(markdown: string | null | undefined): string {
         bodyRows.push(splitTableRow(lines[i]));
         i++;
       }
-      const ths = headers.map((h) => `<th>${renderInline(h, htmlStack)}</th>`).join('');
+      const ths = headers.map((h) => `<th>${renderScopedInline(h)}</th>`).join('');
       const trs = bodyRows
-        .map((row) => `<tr>${headers.map((_h, idx) => `<td>${renderInline(row[idx] || '', htmlStack)}</td>`).join('')}</tr>`)
+        .map((row) => `<tr>${headers.map((_h, idx) => `<td>${renderScopedInline(row[idx] || '')}</td>`).join('')}</tr>`)
         .join('');
       out.push(`<div class="gh-table-scroll"><table class="gh-md-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`);
       continue;
@@ -446,9 +520,9 @@ export function renderMarkdown(markdown: string | null | undefined): string {
         const task = /^\[([ xX])\]\s+(.*)$/.exec(body);
         if (task) {
           const checked = task[1].toLowerCase() === 'x';
-          items.push(`<li class="gh-md-task"><span class="gh-md-check ${checked ? 'is-done' : ''}">${checked ? '✓' : ''}</span><span>${renderInline(task[2], htmlStack)}</span></li>`);
+          items.push(`<li class="gh-md-task"><span class="gh-md-check ${checked ? 'is-done' : ''}">${checked ? '✓' : ''}</span><span>${renderScopedInline(task[2])}</span></li>`);
         } else {
-          items.push(`<li>${renderInline(body, htmlStack)}</li>`);
+          items.push(`<li>${renderScopedInline(body)}</li>`);
         }
         i++;
       }
@@ -461,7 +535,7 @@ export function renderMarkdown(markdown: string | null | undefined): string {
       const items: string[] = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
         const body = lines[i].replace(/^\s*\d+\.\s+/, '');
-        items.push(`<li>${renderInline(body, htmlStack)}</li>`);
+        items.push(`<li>${renderScopedInline(body)}</li>`);
         i++;
       }
       out.push(`<ol class="gh-md-list">${items.join('')}</ol>`);
@@ -483,7 +557,7 @@ export function renderMarkdown(markdown: string | null | undefined): string {
       para.push(lines[i].trim());
       i++;
     }
-    const renderedPara = renderInline(para.join(' '), htmlStack);
+    const renderedPara = renderScopedInline(para.join(' '));
     if (renderedPara) {
       out.push(`<p class="gh-md-p">${renderedPara}</p>`);
     }

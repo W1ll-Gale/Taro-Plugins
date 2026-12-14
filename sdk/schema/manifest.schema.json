@@ -25,13 +25,13 @@
     "iconUrl": {
       "description": "Optional relative SVG/PNG/WebP path (e.g. icon.svg), HTTPS URL, or base64 data URL for the plugin logo.",
       "oneOf": [
-        { "type": "string", "maxLength": 256, "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+\\.(svg|png|webp)$" },
-        { "type": "string", "maxLength": 300, "pattern": "^https://" },
+        { "type": "string", "maxLength": 128, "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+\\.(svg|png|webp)$" },
+        { "type": "string", "maxLength": 512, "pattern": "^https://" },
         { "type": "string", "maxLength": 16384, "pattern": "^data:image/(svg\\+xml|png|webp);base64,[A-Za-z0-9+/=]+$" }
       ]
     },
-    "entry": { "type": "string", "default": "plugin.js", "maxLength": 256 },
-    "styles": { "type": "string", "maxLength": 256 },
+    "entry": { "type": "string", "default": "plugin.js", "minLength": 1, "maxLength": 256, "pattern": "^(?!/)(?!.*\\.\\.).+$" },
+    "styles": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^(?!/)(?!.*\\.\\.).+$" },
     "permissions": {
       "type": "array",
       "uniqueItems": true,
@@ -91,6 +91,7 @@
           "placeholder": { "type": "string", "maxLength": 120 },
           "options": {
             "type": "array",
+            "maxItems": 50,
             "items": {
               "type": "object",
               "additionalProperties": false,

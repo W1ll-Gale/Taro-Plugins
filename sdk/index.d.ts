@@ -114,11 +114,11 @@ export interface PluginManifest {
   author?: string;
   homepage?: string;
   icon?: string;
-  /** Optional relative SVG/PNG path (e.g. "icon.svg"), HTTPS URL, or offline image data URL for the plugin logo. */
+  /** Optional relative SVG/PNG/WebP path (e.g. "icon.svg"), HTTPS URL, or offline image data URL for the plugin logo. */
   iconUrl?: string;
-  /** Relative or absolute JS bundle URL when installed from a manifest URL (defaults to "plugin.js"). */
+  /** Relative JS bundle path (without ".." or leading "/") when installed from a manifest URL (defaults to "plugin.js"). */
   entry?: string;
-  /** Optional relative or absolute CSS file URL when installed from a manifest URL. */
+  /** Optional relative CSS file path (without ".." or leading "/") when installed from a manifest URL. */
   styles?: string;
   permissions: PluginPermission[];
   /**
@@ -369,8 +369,8 @@ export interface TaroPluginSdk {
     toast(message: string, tone?: 'info' | 'success' | 'error'): Promise<{ ok: true }>;
     confirm(message: string): Promise<boolean>;
     openItem(itemId: string): Promise<{ ok: true }>;
-    /** Open an HTTPS URL in a new browser tab (host-mediated; sandbox blocks raw popups). */
-    openExternal(url: string): Promise<{ ok: true; url: string }>;
+    /** Open an HTTPS URL in a new browser tab (host-mediated; unapproved domains prompt the user and may return cancelled). */
+    openExternal(url: string): Promise<{ ok: true; url: string } | { ok: false; cancelled: true; url: string }>;
     /** Copy plain text to the user's clipboard via the host window (sandbox blocks raw clipboard API). */
     copyText(text: string): Promise<{ ok: boolean }>;
     /** Resize the iframe height in pixels (for widget and settings views). */

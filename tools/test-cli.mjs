@@ -11,8 +11,10 @@ import {
   parseFlags,
   readPluginDir,
   resolveInsideDir,
+  sanitizeSvgText,
   validateManifest,
 } from './cli.mjs';
+import { renderInline, rewriteDocLink } from './build-site.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -128,7 +130,34 @@ const safeBase = path.join(root, 'plugins/hello-taro');
 assert.throws(() => resolveInsideDir(safeBase, '../github/manifest.json'));
 assert.throws(() => resolveInsideDir(safeBase, '../../package.json'));
 assert.throws(() => resolveInsideDir(safeBase, '../hello-taro-evil/plugin.js'));
+assert.throws(() => resolveInsideDir(safeBase, '.'), 'resolveInsideDir must reject directory root itself');
+assert.throws(() => resolveInsideDir(safeBase, '/etc/passwd'), 'resolveInsideDir must reject leading slash');
 assert.equal(resolveInsideDir(safeBase, 'plugin.js'), path.join(safeBase, 'plugin.js'));
+
+// Symlink escape check
+const symTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'taro-sym-test-'));
+try {
+  const innerDir = path.join(symTmp, 'plugin');
+  fs.mkdirSync(innerDir);
+  const outsideFile = path.join(symTmp, 'secret.txt');
+  fs.writeFileSync(outsideFile, 'secret');
+  fs.symlinkSync(outsideFile, path.join(innerDir, 'evil.js'));
+  assert.throws(() => resolveInsideDir(innerDir, 'evil.js'), /symlink/i);
+} finally {
+  fs.rmSync(symTmp, { recursive: true, force: true });
+}
+
+// SVG sanitisation & build-site link safety
+assert.equal(sanitizeSvgText('<svg><style>a{background:url(https://evil.example)}</style></svg>'), null);
+assert.equal(sanitizeSvgText('<!DOCTYPE svg><svg/>'), null);
+assert.equal(sanitizeSvgText('<svg><animateTransform/></svg>'), null);
+assert.equal(sanitizeSvgText('<svg><a href="&#106;avascript:alert(1)"/></svg>'), null);
+assert.equal(sanitizeSvgText('<svg><image x:href="https://evil.example/a.png"/></svg>'), null);
+assert.equal(rewriteDocLink('javascript:alert(1)'), '#');
+assert.equal(rewriteDocLink('//evil.example/x'), '#');
+assert.equal(rewriteDocLink('data:text/html,hi'), '#');
+assert.ok(!renderInline('[click](javascript:alert(1))').includes('javascript:'));
+assert.ok(!renderInline('hello \u00000\u0000 `code`').includes('\u0000'));
 
 const parsedTs = parseFlags(['--ts', 'com.example.foo', '--dir', '/tmp/foo']);
 assert.equal(parsedTs.flags.ts, true);
@@ -262,9 +291,20 @@ try {
   assert.equal(noTokenRes.status, 403, 'relay without X-Taro-Dev-Token must be rejected with 403');
 
   const htmlRes = await fetch(`http://127.0.0.1:${devPort}/`);
+  assert.equal(htmlRes.headers.get('access-control-allow-origin'), null, 'playground / must not expose ACAO: *');
   const html = await htmlRes.text();
   const tokMatch = /DEV_RELAY_TOKEN\s*=\s*'([0-9a-f]{32})'/.exec(html);
   assert.ok(tokMatch, 'playground HTML must receive injected 32-hex dev relay token');
+
+  const missingOriginRes = await fetch(`http://127.0.0.1:${devPort}/__relay`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-taro-dev-token': tokMatch[1],
+    },
+    body: JSON.stringify({ url: 'https://example.com' }),
+  });
+  assert.equal(missingOriginRes.status, 403, 'relay without Origin header must be rejected with 403');
 
   const crossOriginRes = await fetch(`http://127.0.0.1:${devPort}/__relay`, {
     method: 'POST',
@@ -287,7 +327,18 @@ try {
     body: JSON.stringify({ url: 'http://127.0.0.1:8080/admin' }),
   });
   assert.equal(ssrfRes.status, 400, 'private/loopback relay target must be rejected with 400');
-  console.log('  ok  dev server /__relay enforces CSRF token, same-origin check, and SSRF blocklist');
+
+  const disallowedDomainRes = await fetch(`http://127.0.0.1:${devPort}/__relay`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      origin: `http://127.0.0.1:${devPort}`,
+      'x-taro-dev-token': tokMatch[1],
+    },
+    body: JSON.stringify({ url: 'https://example.com/api' }),
+  });
+  assert.equal(disallowedDomainRes.status, 403, 'relay target outside manifest.netDomains must be rejected with 403');
+  console.log('  ok  dev server /__relay enforces CSRF token, Origin check, netDomains allowlist, and SSRF blocklist');
 } finally {
   devProc.kill('SIGTERM');
 }

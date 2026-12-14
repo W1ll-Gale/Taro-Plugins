@@ -262,7 +262,7 @@ function highlightCode(raw, lang) {
 
   if (l === 'json') {
     return safe.replace(
-      /(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?)/g,
+      /(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)(\s*:)?|&(?:#\d+|#x[0-9a-f]+|[a-z]+);|\b(true|false|null)\b|(-?\d+(?:\.\d+)?)/gi,
       (m, str, colon, lit, num) => {
         if (str) {
           return colon
@@ -288,7 +288,7 @@ function highlightCode(raw, lang) {
 
   if (l === 'js' || l === 'javascript' || l === 'ts' || l === 'typescript') {
     return safe.replace(
-      /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(&#39;(?:\\.|[^&]|&(?!#39;))*?&#39;|&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;|`[^`]*`)|\b(const|let|var|function|async|await|return|if|else|for|of|in|try|catch|throw|new|import|export|from|type|interface|true|false|null|undefined)\b|\b(\d+(?:\.\d+)?)\b/g,
+      /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(&#39;(?:\\.|[^&]|&(?!#39;))*?&#39;|&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;|`[^`]*`)|&(?:#\d+|#x[0-9a-f]+|[a-z]+);|\b(const|let|var|function|async|await|return|if|else|for|of|in|try|catch|throw|new|import|export|from|type|interface|true|false|null|undefined)\b|\b(\d+(?:\.\d+)?)\b/g,
       (m, com, str, kw, num) => {
         if (com) return `<span class="tok-com">${com}</span>`;
         if (str) return `<span class="tok-str">${str}</span>`;
@@ -326,10 +326,14 @@ function renderCodeBlock(code, lang) {
   </div>`;
 }
 
-function rewriteDocLink(href) {
-  if (!href) return '#';
-  if (/^https?:\/\//i.test(href) || href.startsWith('#') || href.startsWith('/')) return href;
-  const [rawPath, hash] = href.split('#');
+export function rewriteDocLink(href) {
+  const raw = String(href || '').trim();
+  if (!raw || raw.includes('\u0000')) return '#';
+  if (/^(?:https?:\/\/|mailto:)/i.test(raw) || raw.startsWith('#')) return raw;
+  if (raw.startsWith('/')) {
+    return raw.startsWith('//') ? '#' : raw;
+  }
+  const [rawPath, hash] = raw.split('#');
   const suffix = hash ? `#${hash}` : '';
   const docMatch = /^(?:\.\/)?([a-z0-9-]+)\.md$/i.exec(rawPath);
   if (docMatch) {
@@ -348,10 +352,12 @@ function rewriteDocLink(href) {
   if (rawPath === '../CONTRIBUTING.md' || rawPath === '../README.md') {
     return `${REPO_URL}/blob/main/${rawPath.slice(3)}${suffix}`;
   }
-  return href;
+  // Reject unknown schemes (e.g. javascript:, data:, vbscript:) on relative fallback links.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(rawPath)) return '#';
+  return raw;
 }
 
-function renderInline(text) {
+export function renderInline(text) {
   const placeholders = [];
   const stash = (html) => {
     const idx = placeholders.length;
@@ -359,7 +365,8 @@ function renderInline(text) {
     return `\u0000${idx}\u0000`;
   };
 
-  let out = String(text);
+  // Strip NUL bytes up front so user input cannot spoof placeholder tokens.
+  let out = String(text ?? '').replace(/\u0000/g, '');
 
   // Protect inline code spans first
   out = out.replace(/`([^`]+)`/g, (_, inner) => stash(`<code>${esc(inner)}</code>`));
@@ -369,7 +376,14 @@ function renderInline(text) {
 
   // Links: [label](href)
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, rawHref) => {
-    const href = rewriteDocLink(rawHref.replace(/&amp;/g, '&'));
+    if (rawHref.includes('\u0000')) return label;
+    const unescapedHref = rawHref
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>');
+    const href = rewriteDocLink(unescapedHref);
     const external = /^https?:\/\//i.test(href);
     const attrs = external ? ' target="_blank" rel="noopener noreferrer"' : '';
     return stash(`<a href="${esc(href)}"${attrs}>${renderInlineNoLinks(label)}</a>`);
@@ -519,7 +533,7 @@ function renderMarkdown(md) {
           lines[i].trim() &&
           !/^(\s*)([-*]|\d+\.)\s+/.test(lines[i]) &&
           !/^```/.test(lines[i]) &&
-          !/^#{1,4}\s+/.test(lines[i])
+          !/^#{1,6}\s+/.test(lines[i])
         ) {
           itemLines.push(lines[i].trim());
           i++;
@@ -547,7 +561,7 @@ function renderMarkdown(md) {
       i < lines.length &&
       lines[i].trim() &&
       !/^```/.test(lines[i]) &&
-      !/^#{1,4}\s+/.test(lines[i]) &&
+      !/^#{1,6}\s+/.test(lines[i]) &&
       !/^\s*>\s?/.test(lines[i]) &&
       !/^\s*(?:---|\*\*\*|___)\s*$/.test(lines[i]) &&
       !/^\s*([-*]|\d+\.)\s+/.test(lines[i])
@@ -915,6 +929,9 @@ function renderPluginDetailPage({ entry, manifest, sha256, byteSize, bundleFileN
     </div>`);
   }
 
+  const detailIconSrc =
+    iconHref || (typeof entry.iconUrl === 'string' && /^https:\/\//i.test(entry.iconUrl) ? entry.iconUrl : null);
+
   const body = `
     <nav class="breadcrumb" aria-label="Breadcrumb">
       <a href="/">Directory</a>
@@ -924,8 +941,8 @@ function renderPluginDetailPage({ entry, manifest, sha256, byteSize, bundleFileN
 
     <div class="plugin-head" style="margin-bottom:22px">
       <div class="plugin-icon" style="width:54px;height:54px;font-size:26px;overflow:hidden" aria-hidden="true">${
-        iconHref
-          ? `<img src="${esc(iconHref)}" alt="" style="width:100%;height:100%;object-fit:contain;border-radius:inherit;display:block" />`
+        detailIconSrc
+          ? `<img src="${esc(detailIconSrc)}" alt="" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:contain;border-radius:inherit;display:block" />`
           : esc(manifest.icon || '🧩')
       }</div>
       <div class="plugin-title-col">

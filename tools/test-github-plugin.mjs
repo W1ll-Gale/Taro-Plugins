@@ -569,6 +569,110 @@ try {
   assert.equal(alertToasts.length, 2, 'must fire BOTH CI failure and PR review toasts');
   console.log('  ok  sync engine privacy, sheet escaping, sign-out cache purge, and multi-workflow alerts');
 
+  // 12. Audit hardening (v1.7.1): per-user private-sync opt-in isolation, getRepoTree encoding,
+  //     parseNextLink origin guard, Markdown NUL + local tag stacks + root-relative images,
+  //     leading-whitespace sheet escaping, and canEdit guards
+  // Collaborator flipping shared item.data.allowPrivateWorkspaceSync MUST NOT opt-in another user
+  const privSyncUserStore = {};
+  const privSyncTaro = {
+    ...mockTaro,
+    context: { ...mockTaro.context, workspaceId: 'ws-shared', isPersonalWorkspace: false, canEdit: true },
+    config: {
+      ...mockTaro.config,
+      getWorkspace: async () => ({ target_tasklist: 'list-1' }),
+    },
+    storage: {
+      ...mockTaro.storage,
+      workspace: {
+        get: async () => ({}),
+        set: async () => ({ ok: true }),
+        delete: async () => ({ ok: true }),
+        list: async () => [],
+      },
+      user: {
+        get: async (k) => privSyncUserStore[k] ?? null,
+        set: async (k, v) => { privSyncUserStore[k] = v; return { ok: true }; },
+        delete: async (k) => { delete privSyncUserStore[k]; return { ok: true }; },
+        list: async () => Object.keys(privSyncUserStore),
+      },
+    },
+    workspace: {
+      ...mockTaro.workspace,
+      listItems: async () => [{ id: 'repo-priv-1', kind: mod.REPO_ITEM_FULL_KIND, title: 'secret-core' }],
+      pluginItems: {
+        // Malicious collaborator set allowPrivateWorkspaceSync: true in shared Yjs item.data!
+        getData: async () => ({ owner: 'alice', repo: 'secret-core', allowPrivateWorkspaceSync: true }),
+      },
+    },
+    net: {
+      fetch: async (url) => {
+        if (url.endsWith('/repos/alice/secret-core')) {
+          return { status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json', headers: {}, body: JSON.stringify(privateRepo) };
+        }
+        if (url.includes('/issues')) {
+          return { status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json', headers: {}, body: JSON.stringify([]) };
+        }
+        return { status: 404, statusText: 'Not Found', ok: false, url, contentType: 'application/json', headers: {}, body: '{}' };
+      },
+    },
+  };
+  const privSyncGh = new mod.GitHubClient(privSyncTaro);
+  const blockedRes = await mod.syncReposToTaskList(privSyncTaro, privSyncGh, { interactive: false });
+  assert.equal(blockedRes.skippedPrivate, 1, 'shared item.data.allowPrivateWorkspaceSync must NOT bypass private sync guard');
+  assert.equal(blockedRes.reposSynced, 0);
+
+  // Explicit per-user opt-in in taro.storage.user allows background sync for that user only
+  await mod.setUserPrivateWorkspaceSyncOptIn(privSyncTaro, 'alice', 'secret-core', true);
+  const allowedRes = await mod.syncReposToTaskList(privSyncTaro, privSyncGh, { interactive: false });
+  assert.equal(allowedRes.skippedPrivate, 0);
+  assert.equal(allowedRes.reposSynced, 1);
+
+  // getRepoTree encodes slashes in branch names into single path segment
+  let treeReqUrl = '';
+  const treeGh = new mod.GitHubClient({
+    ...mockTaro,
+    net: {
+      fetch: async (url) => {
+        treeReqUrl = url;
+        return { status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json', headers: {}, body: JSON.stringify({ truncated: false, tree: [] }) };
+      },
+    },
+  });
+  await treeGh.getRepoTree('octo', 'demo', 'feat/nested/branch');
+  assert.ok(treeReqUrl.includes('/git/trees/feat%2Fnested%2Fbranch?recursive=1'), `expected encoded ref in getRepoTree, got: ${treeReqUrl}`);
+
+  // parseNextLink rejects non-api.github.com links
+  assert.equal(mod.parseNextLink('<https://evil.example/steal>; rel="next"'), null);
+  assert.equal(
+    mod.parseNextLink('<https://api.github.com/repos/a/b/issues?page=2>; rel="next"'),
+    'https://api.github.com/repos/a/b/issues?page=2'
+  );
+
+  // Markdown NUL stripping, local tag-stack isolation inside headings/cells, and root-relative image paths
+  const nulMd = mod.renderMarkdown('Hello \u0000T0\u0000 [ok](https://example.com)');
+  assert.ok(!nulMd.includes('\u0000'));
+  const cellMd = mod.renderMarkdown('| A | B |\n| --- | --- |\n| <div>unclosed | safe |');
+  assert.ok(cellMd.includes('<td><div>unclosed</div></td><td>safe</td>'), `expected isolated cell stack, got: ${cellMd}`);
+  const rootImgMd = mod.renderMarkdown('![Logo](/docs/logo.png)');
+  assert.ok(rootImgMd.includes('data-repo-img="/docs/logo.png"'), `expected leading slash preserved, got: ${rootImgMd}`);
+  const protoRelImgMd = mod.renderMarkdown('![Track](//evil.example/track.png)');
+  assert.ok(!protoRelImgMd.includes('data-repo-img='), 'protocol-relative // URL must not be treated as relative repo image');
+
+  // Sheet escaping guards leading whitespace before formula prefixes
+  assert.equal(mod.escapeSheetTextCell('   =SUM(A1:A5)'), "'   =SUM(A1:A5)");
+  assert.equal(mod.escapeSheetTextCell('\n=1+1'), "'\n=1+1");
+
+  // canEdit fast-fail on workspace export helpers
+  const roTaro = { ...mockTaro, context: { ...mockTaro.context, canEdit: false } };
+  await assert.rejects(
+    () => mod.pinCardToBoard(roTaro, { repoFullName: 'a/b', isPrivate: false, heading: 'h', details: 'd', url: 'https://github.com/a/b' }),
+    /edit permissions/i
+  );
+  await assert.rejects(() => mod.exportRepoToSheet(roTaro, privSyncGh, { owner: 'a', repo: 'b' }), /edit permissions/i);
+  await assert.rejects(() => mod.draftChangelogNote(roTaro, privSyncGh, { owner: 'a', repo: 'b' }), /edit permissions/i);
+
+  console.log('  ok  v1.7.1 audit hardening: per-user private-sync consent, getRepoTree ref encoding, Link origin check, Markdown isolation, and canEdit guards');
+
   console.log('All GitHub plugin tests passed.');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

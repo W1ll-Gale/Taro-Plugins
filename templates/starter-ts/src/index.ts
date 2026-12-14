@@ -36,9 +36,16 @@ taro.register.onRender(async ({ root, context }) => {
   `;
 
   const input = root.querySelector<HTMLInputElement>('#note-input');
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
   if (input && context.canEdit) {
     input.addEventListener('input', () => {
-      void taro.item.setData({ note: input.value });
+      if (saveTimer) clearTimeout(saveTimer);
+      const val = input.value;
+      saveTimer = setTimeout(() => {
+        void taro.item.setData({ note: val }).catch((err) => {
+          void taro.ui.toast(err instanceof Error ? err.message : 'Failed to save note.', 'error');
+        });
+      }, 250);
     });
   }
 

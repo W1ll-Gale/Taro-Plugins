@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -19,7 +22,7 @@ jobs:
       - name: Validate plugins and registry
         run: npm run validate
       - name: Ensure committed plugin bundles are up to date
-        run: git diff --exit-code plugins/
+        run: test -z "$(git status --porcelain plugins/)"
       - name: Run CLI and schema tests
         run: npm test
       - name: Verify Cloudflare Pages build output

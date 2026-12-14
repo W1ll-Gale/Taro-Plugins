@@ -17,6 +17,46 @@ import { firstLine, repoFullName } from './utils';
  *    user can ever see the workspace, so indexing and summary snapshots are safe.
  */
 
+export const STORAGE_PRIVATE_SYNC_PREFIX = 'github_priv_sync_v1:';
+
+export function privateSyncOptInKey(workspaceId: string, owner: string, repo: string): string {
+  return `${STORAGE_PRIVATE_SYNC_PREFIX}${workspaceId}:${owner}/${repo}`.toLowerCase();
+}
+
+/**
+ * Per-user private workspace sync opt-in stored strictly in `taro.storage.user`
+ * so workspace collaborators without GitHub access can never flip it to exfiltrate
+ * another member's private repository data into shared Task Lists or Calendars.
+ */
+export async function getUserPrivateWorkspaceSyncOptIn(
+  taro: Pick<TaroPluginSdk, 'context' | 'storage'>,
+  owner: string,
+  repo: string
+): Promise<boolean> {
+  try {
+    const val = await taro.storage.user.get<boolean>(
+      privateSyncOptInKey(taro.context.workspaceId, owner, repo)
+    );
+    return val === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function setUserPrivateWorkspaceSyncOptIn(
+  taro: Pick<TaroPluginSdk, 'context' | 'storage'>,
+  owner: string,
+  repo: string,
+  enabled: boolean
+): Promise<void> {
+  const key = privateSyncOptInKey(taro.context.workspaceId, owner, repo);
+  if (enabled) {
+    await taro.storage.user.set(key, true);
+  } else {
+    await taro.storage.user.delete(key);
+  }
+}
+
 export function canPersistRepoContentInItemDoc(repo: Pick<GitHubRepo, 'private'>, isPersonalWorkspace: boolean): boolean {
   if (isPersonalWorkspace) return true;
   return !repo.private;

@@ -14,6 +14,7 @@
  *   build-registry [--out dist]      Build static Cloudflare Pages output with all plugins & registry.json
  */
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -109,26 +110,57 @@ export function sanitizeSvgText(raw) {
   const cleaned = raw.replace(/<!--[\s\S]*?-->/g, '').trim();
   if (!cleaned || cleaned.length > 12_000) return null;
   if (!/<svg\b/i.test(cleaned) || !/<\/svg\s*>/i.test(cleaned)) return null;
-  if (/<(?:script|foreignObject|iframe|object|embed|audio|video|animate|set)\b/i.test(cleaned)) return null;
+  if (/<!(?:doctype|entity)\b/i.test(cleaned)) return null;
+  if (/<(?:[a-z0-9_-]+:)?(?:script|style|foreignObject|iframe|object|embed|audio|video|animate[a-z]*|set)\b/i.test(cleaned)) return null;
   if (/\bon[a-z]+\s*=/i.test(cleaned)) return null;
-  if (/(?:javascript|vbscript|data\s*:\s*text\/html)\s*:/i.test(cleaned)) return null;
-  if (/\b(?:xlink:)?href\s*=\s*["']\s*(?:https?:|\/\/|data:)/i.test(cleaned)) return null;
-  if (/url\(\s*["']?\s*(?:https?:|\/\/|data:)/i.test(cleaned)) return null;
+  if (/&#(?:x[0-9a-f]+|\d+);?/i.test(cleaned)) return null;
+  if (/(?:javascript|vbscript)\s*:|data\s*:\s*text\/html\b/i.test(cleaned)) return null;
+  // Block any href / namespaced :href that is not a pure in-document #fragment.
+  if (/\b(?:[a-z0-9_-]+:)?href\s*=\s*(?:["']\s*(?!#)[^"']*["']|(?!#)[^\s>]+)/i.test(cleaned)) return null;
+  // Block external or data: url(...) references inside style/fill/filter attributes.
+  if (/url\(\s*["']?\s*(?!#)/i.test(cleaned)) return null;
   return cleaned;
 }
 
+function isStrictBase64(s) {
+  return s.length > 0 && s.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(s);
+}
+
 /**
- * Resolves `relPath` strictly inside `absDir`, rejecting any `..` or sibling-prefix escape.
+ * Resolves `relPath` strictly inside `absDir`, rejecting absolute paths,
+ * `..`, directory root itself, sibling-prefix escapes, and symlink escapes.
  */
 export function resolveInsideDir(absDir, relPath) {
   const root = path.resolve(absDir);
   if (typeof relPath !== 'string' || !relPath.trim() || relPath.includes('\0')) {
     throw new Error(`Invalid relative path: "${relPath}"`);
   }
-  const cleanRel = relPath.replace(/^\/+/, '');
-  const resolved = path.resolve(root, cleanRel);
-  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+  const trimmed = relPath.trim();
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || path.isAbsolute(trimmed)) {
+    throw new Error(`Path "${relPath}" must be relative.`);
+  }
+  const resolved = path.resolve(root, trimmed);
+  if (resolved === root || !resolved.startsWith(root + path.sep)) {
     throw new Error(`Path "${relPath}" escapes plugin directory.`);
+  }
+  let realRoot = root;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch {
+    return resolved;
+  }
+  // Check nearest existing ancestor (or target itself) via realpath to block symlink escapes.
+  let probe = resolved;
+  while (!fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  if (fs.existsSync(probe)) {
+    const realProbe = fs.realpathSync(probe);
+    if (realProbe !== realRoot && !realProbe.startsWith(realRoot + path.sep)) {
+      throw new Error(`Path "${relPath}" escapes plugin directory via symlink.`);
+    }
   }
   return resolved;
 }
@@ -232,24 +264,25 @@ export function validateManifest(raw) {
       errors.push('iconUrl must be a string.');
     } else {
       const t = raw.iconUrl.trim();
-      const isData = /^data:image\/(?:svg\+xml|png|webp);base64,[A-Za-z0-9+/=]+$/.test(t) && t.length <= 16_384;
+      const dataMatch = /^data:image\/(svg\+xml|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(t);
+      const isData = Boolean(dataMatch && isStrictBase64(dataMatch[2]) && t.length <= 16_384);
       const isHttps = /^https:\/\//i.test(t) && t.length <= 512;
-      const isRel = /^[a-zA-Z0-9._/-]{1,128}\.(?:svg|png|webp)$/i.test(t) && !t.includes('..');
+      const isRel = /^(?!\/)(?!.*\.\.)[a-zA-Z0-9._/-]{1,128}\.(?:svg|png|webp)$/i.test(t);
       if (!isData && !isHttps && !isRel) {
-        errors.push('iconUrl must be a relative .svg/.png/.webp path (without ".."), an https:// URL, or a base64 image data URL <= 16 KB.');
-      } else if (isData && t.startsWith('data:image/svg+xml;base64,')) {
-        const decoded = Buffer.from(t.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8');
+        errors.push('iconUrl must be a relative .svg/.png/.webp path (without ".." or leading "/"), an https:// URL, or a base64 image data URL <= 16 KB.');
+      } else if (isData && dataMatch[1] === 'svg+xml') {
+        const decoded = Buffer.from(dataMatch[2], 'base64').toString('utf8');
         if (!sanitizeSvgText(decoded)) {
           errors.push('iconUrl contains an unsafe SVG data URL.');
         }
       }
     }
   }
-  if (raw.entry !== undefined && (typeof raw.entry !== 'string' || !raw.entry.trim() || raw.entry.includes('..') || raw.entry.length > 256)) {
-    errors.push('entry must be a safe relative path without ".." up to 256 characters.');
+  if (raw.entry !== undefined && (typeof raw.entry !== 'string' || !raw.entry.trim() || raw.entry.trim().startsWith('/') || raw.entry.includes('..') || raw.entry.length > 256)) {
+    errors.push('entry must be a safe relative path without ".." or leading "/" up to 256 characters.');
   }
-  if (raw.styles !== undefined && (typeof raw.styles !== 'string' || !raw.styles.trim() || raw.styles.includes('..') || raw.styles.length > 256)) {
-    errors.push('styles must be a safe relative path without ".." up to 256 characters.');
+  if (raw.styles !== undefined && (typeof raw.styles !== 'string' || !raw.styles.trim() || raw.styles.trim().startsWith('/') || raw.styles.includes('..') || raw.styles.length > 256)) {
+    errors.push('styles must be a safe relative path without ".." or leading "/" up to 256 characters.');
   }
   if (raw.hasCustomSettings !== undefined && typeof raw.hasCustomSettings !== 'boolean') {
     errors.push('hasCustomSettings must be a boolean.');
@@ -464,17 +497,19 @@ export function normalizeManifest(raw) {
       }
       const placeholder = cleanStr(s.placeholder, 120);
       if (placeholder) field.placeholder = placeholder;
-      if (Array.isArray(s.options)) {
+      if (s.type === 'select' && Array.isArray(s.options)) {
         field.options = s.options
           .filter((o) => o && typeof o === 'object')
           .slice(0, 50)
           .map((o) => ({ label: cleanStr(o.label, 64), value: cleanStr(o.value, 64) }))
           .filter((o) => o.label && o.value);
       }
-      if (Array.isArray(s.itemKinds)) {
+      if (s.type === 'item' && Array.isArray(s.itemKinds)) {
         field.itemKinds = s.itemKinds
-          .filter((k) => typeof k === 'string' && k.length > 0)
-          .slice(0, 12);
+          .filter((k) => typeof k === 'string')
+          .slice(0, 12)
+          .map((k) => cleanStr(k, 64))
+          .filter(Boolean);
       }
       settings.push(field);
     }
@@ -491,7 +526,7 @@ export function normalizeManifest(raw) {
       itemKinds.push({
         id: kid,
         label: cleanStr(k.label, 48) || kid,
-        description: cleanStr(k.description, 160),
+        description: cleanStr(k.description, 160) || 'Custom plugin item.',
         ...(k.icon ? { icon: cleanStr(k.icon, 16) } : {}),
         embeddable: k.embeddable !== false,
       });
@@ -511,7 +546,7 @@ export function normalizeManifest(raw) {
         title: cleanStr(c.title, 80) || cid,
         ...(c.description ? { description: cleanStr(c.description, 160) } : {}),
         ...(Array.isArray(c.keywords)
-          ? { keywords: c.keywords.filter((x) => typeof x === 'string').slice(0, 12).map((x) => cleanStr(x, 32)) }
+          ? { keywords: c.keywords.filter((x) => typeof x === 'string').slice(0, 12).map((x) => cleanStr(x, 32)).filter(Boolean) }
           : {}),
       });
     }
@@ -529,7 +564,7 @@ export function normalizeManifest(raw) {
         id: aid,
         label: cleanStr(a.label, 64) || aid,
         ...(Array.isArray(a.kinds)
-          ? { kinds: a.kinds.filter((x) => typeof x === 'string').slice(0, 16) }
+          ? { kinds: a.kinds.filter((x) => typeof x === 'string').slice(0, 16).map((x) => cleanStr(x, 64)).filter(Boolean) }
           : {}),
       });
     }
@@ -607,16 +642,17 @@ export function normalizeManifest(raw) {
   let iconUrl;
   if (typeof r.iconUrl === 'string') {
     const trimmedIcon = r.iconUrl.trim();
-    if (/^data:image\/(?:svg\+xml|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmedIcon) && trimmedIcon.length <= 16_384) {
-      if (trimmedIcon.startsWith('data:image/svg+xml;base64,')) {
-        const decoded = Buffer.from(trimmedIcon.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8');
+    const dataMatch = /^data:image\/(svg\+xml|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(trimmedIcon);
+    if (dataMatch && isStrictBase64(dataMatch[2]) && trimmedIcon.length <= 16_384) {
+      if (dataMatch[1] === 'svg+xml') {
+        const decoded = Buffer.from(dataMatch[2], 'base64').toString('utf8');
         if (sanitizeSvgText(decoded)) iconUrl = trimmedIcon;
       } else {
         iconUrl = trimmedIcon;
       }
     } else if (/^https:\/\//i.test(trimmedIcon) && trimmedIcon.length <= 512) {
       iconUrl = trimmedIcon;
-    } else if (/^[a-zA-Z0-9._/-]{1,128}\.(?:svg|png|webp)$/i.test(trimmedIcon) && !trimmedIcon.includes('..')) {
+    } else if (/^(?!\/)(?!.*\.\.)[a-zA-Z0-9._/-]{1,128}\.(?:svg|png|webp)$/i.test(trimmedIcon)) {
       iconUrl = trimmedIcon;
     }
   }
@@ -849,6 +885,9 @@ async function cmdValidateAll() {
         }
       }
     }
+    if (reg.plugins.length > 200) {
+      throw new Error('registry.json may list at most 200 plugins.');
+    }
     const regIds = new Set();
     for (const entry of reg.plugins) {
       if (!PLUGIN_ID_RE.test(String(entry.id || ''))) throw new Error(`Invalid plugin id in registry.json: ${entry.id}`);
@@ -863,7 +902,27 @@ async function cmdValidateAll() {
       if (typeof entry.description !== 'string' || !entry.description.trim() || entry.description.length > 240) {
         throw new Error(`Invalid description in registry.json for ${entry.id}`);
       }
+      if (entry.author !== undefined && (typeof entry.author !== 'string' || entry.author.length > 80)) {
+        throw new Error(`Invalid author in registry.json for ${entry.id}`);
+      }
+      if (entry.icon !== undefined && (typeof entry.icon !== 'string' || entry.icon.length > 16)) {
+        throw new Error(`Invalid icon in registry.json for ${entry.id}`);
+      }
+      if (entry.official !== undefined && typeof entry.official !== 'boolean') {
+        throw new Error(`Invalid official flag in registry.json for ${entry.id}`);
+      }
+      if (entry.tags !== undefined) {
+        if (!Array.isArray(entry.tags) || entry.tags.length > 8 || entry.tags.some((t) => typeof t !== 'string' || !t.trim() || t.length > 32)) {
+          throw new Error(`Invalid tags in registry.json for ${entry.id}`);
+        }
+      }
       if (!/^https:\/\//i.test(String(entry.manifestUrl || ''))) throw new Error(`manifestUrl must use HTTPS: ${entry.manifestUrl}`);
+      if (entry.bundleUrl !== undefined && (!/^https:\/\//i.test(String(entry.bundleUrl)) || String(entry.bundleUrl).length > 512)) {
+        throw new Error(`bundleUrl must use HTTPS (<= 512 chars): ${entry.bundleUrl}`);
+      }
+      if (entry.sha256 !== undefined && (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256))) {
+        throw new Error(`sha256 must be a 64-char lowercase hex digest in registry.json for ${entry.id}`);
+      }
       if (entry.homepage !== undefined && !/^https:\/\//i.test(String(entry.homepage))) throw new Error(`homepage must use HTTPS: ${entry.homepage}`);
       if (entry.iconUrl !== undefined && !/^https:\/\//i.test(String(entry.iconUrl))) throw new Error(`iconUrl must use HTTPS: ${entry.iconUrl}`);
       if (entry.localDir) {
@@ -973,22 +1032,47 @@ async function cmdBuildRegistry(outDirArg, baseUrlArg) {
       const bundleFileName = `${manifest.id}-${manifest.version}.taro-plugin.json`;
       fs.mkdirSync(pluginOutDir, { recursive: true });
       fs.writeFileSync(path.join(pluginOutDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-      fs.writeFileSync(resolveInsideDir(pluginOutDir, manifest.entry || 'plugin.js'), bundle.code);
+      const entryOut = resolveInsideDir(pluginOutDir, manifest.entry || 'plugin.js');
+      fs.mkdirSync(path.dirname(entryOut), { recursive: true });
+      fs.writeFileSync(entryOut, bundle.code);
       if (manifest.styles && bundle.styles !== undefined) {
-        fs.writeFileSync(resolveInsideDir(pluginOutDir, manifest.styles), bundle.styles);
+        const stylesOut = resolveInsideDir(pluginOutDir, manifest.styles);
+        fs.mkdirSync(path.dirname(stylesOut), { recursive: true });
+        fs.writeFileSync(stylesOut, bundle.styles);
       }
       let iconHref = null;
-      for (const iconFile of ['icon.svg', 'icon.png']) {
-        const iconSrc = path.join(localPath, iconFile);
+      const iconCandidates = [];
+      if (
+        typeof manifest.iconUrl === 'string' &&
+        manifest.iconUrl.trim() &&
+        !manifest.iconUrl.trim().startsWith('data:') &&
+        !/^https:\/\//i.test(manifest.iconUrl.trim())
+      ) {
+        iconCandidates.push(manifest.iconUrl.trim());
+      }
+      for (const fallbackIcon of ['icon.svg', 'icon.png', 'icon.webp']) {
+        if (!iconCandidates.includes(fallbackIcon)) iconCandidates.push(fallbackIcon);
+      }
+      for (const iconFile of iconCandidates) {
+        let iconSrc;
+        let iconDest;
+        try {
+          iconSrc = resolveInsideDir(localPath, iconFile);
+          iconDest = resolveInsideDir(pluginOutDir, iconFile);
+        } catch {
+          continue;
+        }
         if (fs.existsSync(iconSrc)) {
-          if (iconFile.endsWith('.svg')) {
+          fs.mkdirSync(path.dirname(iconDest), { recursive: true });
+          if (/\.svg$/i.test(iconFile)) {
             const safeSvg = sanitizeSvgText(fs.readFileSync(iconSrc, 'utf8'));
             if (!safeSvg) throw new Error(`Refusing to publish unsafe SVG icon: ${iconSrc}`);
-            fs.writeFileSync(path.join(pluginOutDir, iconFile), safeSvg, 'utf8');
+            fs.writeFileSync(iconDest, safeSvg, 'utf8');
           } else {
-            fs.copyFileSync(iconSrc, path.join(pluginOutDir, iconFile));
+            fs.copyFileSync(iconSrc, iconDest);
           }
-          iconHref = `${relUrlBase}/${iconFile}`;
+          const cleanIconRel = iconFile.replace(/^\/+/, '').split(path.sep).join('/');
+          iconHref = `${relUrlBase}/${cleanIconRel}`;
           outEntry.iconUrl = `${baseUrl}${iconHref}`;
           break;
         }
@@ -1064,6 +1148,128 @@ async function cmdBuildRegistry(outDirArg, baseUrlArg) {
   console.log(`Wrote ${path.join(outDir, 'registry.json')} and static site (${publishedPlugins.length} plugin(s))`);
 }
 
+const DEV_RELAY_SAFE_REDIRECT_HEADERS = new Set(['accept', 'accept-language', 'user-agent']);
+const DEV_RELAY_MAX_REQ_BYTES = 1024 * 1024;
+const DEV_RELAY_MAX_RESP_BYTES = 5 * 1024 * 1024;
+const DEV_RELAY_TIMEOUT_MS = 20_000;
+const DEV_RELAY_MAX_REDIRECTS = 3;
+const DEV_RELAY_MAX_HEADERS = 24;
+
+function constantTimeEquals(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function normaliseDevOrigin(raw) {
+  try {
+    const u = new URL(raw);
+    const proto = u.protocol.toLowerCase();
+    const host = u.hostname.toLowerCase().replace(/\.+$/, '');
+    if (!host) return '';
+    const port = u.port || (proto === 'https:' ? '443' : proto === 'http:' ? '80' : '');
+    const isDefault = (proto === 'https:' && port === '443') || (proto === 'http:' && port === '80');
+    return `${proto}//${host}${port && !isDefault ? `:${port}` : ''}`;
+  } catch {
+    return '';
+  }
+}
+
+function matchesDevNetDomains(urlStr, netDomains) {
+  if (!Array.isArray(netDomains) || netDomains.length === 0) return false;
+  let target;
+  try {
+    target = new URL(urlStr);
+  } catch {
+    return false;
+  }
+  if (target.protocol !== 'https:' || target.username || target.password) return false;
+  const targetHost = target.hostname.toLowerCase().replace(/\.+$/, '');
+  const targetPort = target.port || '443';
+  for (const raw of netDomains) {
+    const pat = String(raw || '').trim();
+    if (!pat) continue;
+    // Dynamic {{setting:...}} templates are configured in the browser playground; allow any public HTTPS host.
+    if (DOMAIN_TEMPLATE_RE.test(pat)) return true;
+    const wild = /^https:\/\/\*\.([a-z0-9.-]+)(?::(\d+))?(\/.*)?$/i.exec(pat);
+    if (wild) {
+      const base = wild[1].toLowerCase().replace(/\.+$/, '');
+      const port = wild[2] || '443';
+      const prefix = wild[3] || '';
+      if (port !== targetPort) continue;
+      if (!targetHost.endsWith(`.${base}`) || targetHost.length <= base.length + 1) continue;
+      if (prefix && prefix !== '/') {
+        if (/%2e|%2f|%5c/i.test(target.pathname)) continue;
+        const clean = prefix.endsWith('/') ? prefix : `${prefix}/`;
+        const bare = prefix.endsWith('/') ? prefix.slice(0, -1) : prefix;
+        if (target.pathname !== bare && !target.pathname.startsWith(clean)) continue;
+      }
+      return true;
+    }
+    try {
+      const p = new URL(pat);
+      if (p.protocol !== 'https:') continue;
+      if (p.hostname.toLowerCase().replace(/\.+$/, '') !== targetHost) continue;
+      if ((p.port || '443') !== targetPort) continue;
+      if (p.pathname && p.pathname !== '/') {
+        if (/%2e|%2f|%5c/i.test(target.pathname)) continue;
+        const clean = p.pathname.endsWith('/') ? p.pathname : `${p.pathname}/`;
+        const bare = p.pathname.endsWith('/') ? p.pathname.slice(0, -1) : p.pathname;
+        if (target.pathname !== bare && !target.pathname.startsWith(clean)) continue;
+      }
+      return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+async function assertPublicRelayHost(hostname) {
+  if (isPrivateOrReservedHost(hostname)) {
+    throw Object.assign(new Error('Dev relay blocks localhost, private network, and metadata hosts.'), { statusCode: 400 });
+  }
+  const cleanHost = String(hostname || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  try {
+    const records = await dns.lookup(cleanHost, { all: true });
+    for (const rec of records) {
+      if (isPrivateOrReservedHost(rec.address)) {
+        throw Object.assign(new Error('Dev relay blocked target resolving to a private or reserved IP address.'), { statusCode: 400 });
+      }
+    }
+  } catch (err) {
+    if (err && err.statusCode === 400) throw err;
+    throw Object.assign(new Error('Dev relay could not resolve target hostname.'), { statusCode: 502 });
+  }
+}
+
+async function readFetchBodyCapped(res, maxBytes) {
+  const len = Number(res.headers.get('content-length') || 0);
+  if (len > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    return null;
+  }
+  if (!res.body) {
+    const text = await res.text();
+    return Buffer.byteLength(text, 'utf8') > maxBytes ? null : text;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString('utf8');
+}
+
 async function cmdDev(dir, port) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(`Invalid port "${port}". Provide an integer between 1 and 65535.`);
@@ -1082,19 +1288,45 @@ async function cmdDev(dir, port) {
   const server = http.createServer(async (req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
 
-    if (urlPath === '/__relay') {
+    // 1. Playground-only routes MUST NOT send Access-Control-Allow-Origin: *
+    //    so arbitrary websites cannot read the dev relay token from `/` or bundle data.
+    if (urlPath === '/' || urlPath === '/index.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(playgroundHtml);
+      return;
+    }
+
+    if (urlPath === '/__bundle.json') {
       const origin = String(req.headers.origin || '');
       if (origin && !allowedRelayOrigins.has(origin)) {
         res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: 'Cross-origin access to /__relay is forbidden.' }));
+        res.end(JSON.stringify({ error: 'Cross-origin access to /__bundle.json is forbidden.' }));
         return;
       }
-      if (origin) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Taro-Dev-Token');
+      try {
+        await buildPluginSource(absDir, { quiet: true, dev: true });
+        const loaded = readPluginDir(absDir);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ bundle: loaded.bundle, sha256: loaded.sha256, byteSize: loaded.byteSize }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: err.message }));
       }
+      return;
+    }
+
+    if (urlPath === '/__relay') {
+      const origin = String(req.headers.origin || '');
+      if (!origin || !allowedRelayOrigins.has(origin)) {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Cross-origin or missing-Origin access to /__relay is forbidden.' }));
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Taro-Dev-Token');
       if (req.method === 'OPTIONS') {
         res.writeHead(204);
         res.end();
@@ -1106,7 +1338,7 @@ async function cmdDev(dir, port) {
         return;
       }
       const tokenHeader = String(req.headers['x-taro-dev-token'] || '');
-      if (!tokenHeader || tokenHeader !== devRelayToken) {
+      if (!constantTimeEquals(tokenHeader, devRelayToken)) {
         res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'Missing or invalid dev relay token.' }));
         return;
@@ -1116,10 +1348,26 @@ async function cmdDev(dir, port) {
         let total = 0;
         for await (const chunk of req) {
           total += chunk.length;
-          if (total > 1024 * 1024) throw new Error('Relay request body too large.');
+          if (total > DEV_RELAY_MAX_REQ_BYTES) {
+            res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ error: 'Relay request body exceeds 1 MB limit.' }));
+            return;
+          }
           chunks.push(chunk);
         }
-        const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        let payload;
+        try {
+          payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'Invalid JSON request body.' }));
+          return;
+        }
+        if (payload.body !== undefined && payload.body !== null && typeof payload.body !== 'string') {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'Request body must be a string.' }));
+          return;
+        }
         const targetUrl = String(payload.url || '').trim();
         let parsed;
         try {
@@ -1139,10 +1387,12 @@ async function cmdDev(dir, port) {
           res.end(JSON.stringify({ error: 'Dev relay rejects embedded URL credentials.' }));
           return;
         }
-        if (isPrivateOrReservedHost(parsed.hostname)) {
-          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ error: 'Dev relay blocks localhost, private network, and metadata hosts.' }));
-          return;
+        let liveNetDomains = [];
+        try {
+          const liveManifest = JSON.parse(fs.readFileSync(path.join(absDir, 'manifest.json'), 'utf8'));
+          liveNetDomains = Array.isArray(liveManifest.netDomains) ? liveManifest.netDomains : [];
+        } catch {
+          liveNetDomains = [];
         }
         const method = String(payload.method || 'GET').toUpperCase();
         if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
@@ -1150,45 +1400,136 @@ async function cmdDev(dir, port) {
           res.end(JSON.stringify({ error: `Unsupported HTTP method: ${method}` }));
           return;
         }
-        const cleanHeaders = {};
+        let currentHeaders = {};
         if (payload.headers && typeof payload.headers === 'object' && !Array.isArray(payload.headers)) {
+          let count = 0;
           for (const [k, v] of Object.entries(payload.headers)) {
+            if (count >= DEV_RELAY_MAX_HEADERS) break;
             const lower = k.trim().toLowerCase();
-            if (!lower || BLOCKED_RELAY_REQ_HEADERS.has(lower) || lower.startsWith('cf-') || lower.startsWith('x-forwarded-') || lower.startsWith('sec-')) {
+            if (!lower || !/^[a-z0-9-]+$/.test(lower)) continue;
+            if (BLOCKED_RELAY_REQ_HEADERS.has(lower) || lower.startsWith('cf-') || lower.startsWith('x-forwarded-') || lower.startsWith('sec-')) {
               continue;
             }
-            if (typeof v === 'string') cleanHeaders[lower] = v.replace(/[\r\n\u0000]/g, '').slice(0, 4096);
+            if (typeof v === 'string') {
+              currentHeaders[lower] = v.replace(/[\r\n\u0000]/g, '').slice(0, 4096);
+              count++;
+            }
           }
         }
-        const upstream = await fetch(targetUrl, {
-          method,
-          headers: cleanHeaders,
-          body: method === 'GET' || method === 'HEAD' ? undefined : payload.body,
-        });
-        const respHeaders = {};
-        upstream.headers.forEach((v, k) => {
-          const lower = k.toLowerCase();
-          if (EXPOSED_RELAY_RESP_HEADERS.has(lower)) respHeaders[lower] = v;
-        });
-        const bodyText = method === 'HEAD' ? '' : await upstream.text();
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({
-          status: upstream.status,
-          statusText: upstream.statusText,
-          ok: upstream.ok,
-          url: upstream.url || targetUrl,
-          contentType: upstream.headers.get('content-type') || '',
-          headers: respHeaders,
-          body: bodyText,
-        }));
-      } catch (err) {
+        const reqBody = method === 'GET' || method === 'HEAD' ? undefined : (payload.body ?? undefined);
+        const startOrigin = normaliseDevOrigin(targetUrl);
+        let curUrl = targetUrl;
+
+        for (let hop = 0; hop <= DEV_RELAY_MAX_REDIRECTS; hop++) {
+          let hopParsed;
+          try {
+            hopParsed = new URL(curUrl);
+          } catch {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ error: 'Invalid target URL.' }));
+            return;
+          }
+          if (hopParsed.protocol !== 'https:' || hopParsed.username || hopParsed.password) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ error: 'Dev relay only supports HTTPS URLs without embedded credentials.' }));
+            return;
+          }
+          if (hop === 0 && !matchesDevNetDomains(curUrl, liveNetDomains)) {
+            res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ error: 'Target URL is not allowed by manifest.netDomains.' }));
+            return;
+          }
+          await assertPublicRelayHost(hopParsed.hostname);
+
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), DEV_RELAY_TIMEOUT_MS);
+          let upstream;
+          try {
+            upstream = await fetch(curUrl, {
+              method,
+              headers: currentHeaders,
+              body: reqBody,
+              redirect: 'manual',
+              signal: controller.signal,
+            });
+          } finally {
+            clearTimeout(timer);
+          }
+
+          if (upstream.status >= 300 && upstream.status < 400) {
+            await upstream.body?.cancel().catch(() => {});
+            const loc = upstream.headers.get('location');
+            if (!loc || (method !== 'GET' && method !== 'HEAD')) {
+              const respHeaders = {};
+              upstream.headers.forEach((v, k) => {
+                const lower = k.toLowerCase();
+                if (EXPOSED_RELAY_RESP_HEADERS.has(lower)) respHeaders[lower] = v;
+              });
+              res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({
+                status: upstream.status,
+                statusText: upstream.statusText,
+                ok: false,
+                url: curUrl,
+                contentType: upstream.headers.get('content-type') || '',
+                headers: respHeaders,
+                body: '',
+              }));
+              return;
+            }
+            let nextUrl;
+            try {
+              nextUrl = new URL(loc, curUrl);
+            } catch {
+              res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({ error: 'Upstream returned an invalid redirect URL.' }));
+              return;
+            }
+            if (normaliseDevOrigin(nextUrl.toString()) !== startOrigin) {
+              const stripped = {};
+              for (const [k, v] of Object.entries(currentHeaders)) {
+                if (DEV_RELAY_SAFE_REDIRECT_HEADERS.has(k)) stripped[k] = v;
+              }
+              currentHeaders = stripped;
+            }
+            curUrl = nextUrl.toString();
+            continue;
+          }
+
+          const respHeaders = {};
+          upstream.headers.forEach((v, k) => {
+            const lower = k.toLowerCase();
+            if (EXPOSED_RELAY_RESP_HEADERS.has(lower)) respHeaders[lower] = v;
+          });
+          const bodyText = method === 'HEAD' ? '' : await readFetchBodyCapped(upstream, DEV_RELAY_MAX_RESP_BYTES);
+          if (bodyText === null) {
+            res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ error: 'Upstream response exceeds 5 MB limit.' }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({
+            status: upstream.status,
+            statusText: upstream.statusText,
+            ok: upstream.ok,
+            url: curUrl,
+            contentType: upstream.headers.get('content-type') || '',
+            headers: respHeaders,
+            body: bodyText,
+          }));
+          return;
+        }
         res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Too many redirects.' }));
+      } catch (err) {
+        const status = err && typeof err.statusCode === 'number' ? err.statusCode : 502;
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: err.message }));
       }
       return;
     }
 
-    // Static plugin files need CORS * so Taro (e.g. https://taro.gay) can connect in Dev URL mode.
+    // 2. Static plugin files need CORS * so Taro (e.g. https://taro.gay) can connect in Dev URL mode.
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
@@ -1196,25 +1537,6 @@ async function cmdDev(dir, port) {
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
-      return;
-    }
-
-    if (urlPath === '/' || urlPath === '/index.html') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(playgroundHtml);
-      return;
-    }
-
-    if (urlPath === '/__bundle.json') {
-      try {
-        await buildPluginSource(absDir, { quiet: true, dev: true });
-        const loaded = readPluginDir(absDir);
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ bundle: loaded.bundle, sha256: loaded.sha256, byteSize: loaded.byteSize }));
-      } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: err.message }));
-      }
       return;
     }
 
@@ -1229,6 +1551,11 @@ async function cmdDev(dir, port) {
     }
 
     const relReq = urlPath.replace(/^\/+/, '');
+    if (!relReq || /(?:^|\/)\./.test(relReq)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return;
+    }
     if (relReq === currentEntry) {
       try {
         await buildPluginSource(absDir, { quiet: true, dev: true });
@@ -1260,8 +1587,13 @@ async function cmdDev(dir, port) {
           : ext === '.css' ? 'text/css; charset=utf-8'
             : ext === '.svg' ? 'image/svg+xml'
               : ext === '.png' ? 'image/png'
-                : 'text/plain; charset=utf-8';
-    res.writeHead(200, { 'Content-Type': mime });
+                : ext === '.webp' ? 'image/webp'
+                  : 'text/plain; charset=utf-8';
+    const headers = { 'Content-Type': mime };
+    if (ext === '.svg') {
+      headers['Content-Security-Policy'] = "default-src 'none'; script-src 'none'; sandbox";
+    }
+    res.writeHead(200, headers);
     res.end(fs.readFileSync(filePath));
   });
 

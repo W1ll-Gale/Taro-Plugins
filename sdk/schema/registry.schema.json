@@ -3,6 +3,7 @@
   "$id": "https://plugins.taro.gay/sdk/schema/registry.schema.json",
   "title": "Taro Plugin Directory Registry (v1)",
   "type": "object",
+  "additionalProperties": false,
   "required": ["version", "plugins"],
   "properties": {
     "$schema": { "type": "string" },
@@ -18,6 +19,7 @@
       "maxItems": 200,
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["id", "name", "version", "description", "manifestUrl"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$" },
