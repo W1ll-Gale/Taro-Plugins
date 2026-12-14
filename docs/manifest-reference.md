@@ -7,7 +7,7 @@ Every plugin starts with a `manifest.json` file. Add `"$schema": "../../sdk/sche
 | Field | Required | Type | Notes |
 | --- | --- | --- | --- |
 | `apiVersion` | Yes | `1` | Must be `1`. |
-| `id` | Yes | `string` | 3-64 lowercase chars matching `^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$` (e.g. `org.taro.canvas`). |
+| `id` | Yes | `string` | 3-64 lowercase chars matching `^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$` (e.g. `com.example.issue-sync`). |
 | `name` | Yes | `string` | Human-readable name (max 64 chars). |
 | `version` | Yes | `string` | Semantic version (e.g. `1.0.0`). |
 | `description` | Yes | `string` | Short summary shown in Browse and Installed lists (max 240 chars). |
@@ -55,8 +55,8 @@ Every plugin starts with a `manifest.json` file. Add `"$schema": "../../sdk/sche
 
 - Exact origin: `"https://api.github.com"`
 - Exact origin + path prefix: `"https://api.example.com/v1/"`
-- Subdomain wildcard: `"https://*.instructure.com"` (matches `https://uni.instructure.com/...`, never matches `evilinstructure.com` or `http://`)
-- Dynamic setting reference: `"{{setting:canvas_host}}"` (resolves from the user's or workspace's `canvas_host` setting, normalised to `https://<host>`)
+- Subdomain wildcard: `"https://*.tracker.example.com"` (matches `https://team.tracker.example.com/...`, never matches `eviltracker.example.com` or `http://`)
+- Dynamic setting reference: `"{{setting:api_host}}"` (resolves from the user's or workspace's `api_host` setting, normalised to `https://<host>`)
 
 ## Settings fields
 

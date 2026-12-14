@@ -64,10 +64,10 @@ Encrypted key-value storage (JSON-serialisable values):
 
 - `taro.net.fetch(url, options?)`:
   ```ts
-  const res = await taro.net.fetch('https://uni.instructure.com/api/v1/courses', {
+  const res = await taro.net.fetch('https://api.example.com/v1/projects', {
     method: 'GET',
     headers: {
-      Authorization: 'Bearer {{secret:canvas_token}}',
+      Authorization: 'Bearer {{secret:api_token}}',
       Accept: 'application/json',
     },
     mode: 'auto', // 'auto' | 'direct' | 'relay'

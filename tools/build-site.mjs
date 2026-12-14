@@ -38,7 +38,7 @@ const DOC_ORDER = [
   {
     slug: 'building-api-integrations',
     title: 'API integrations',
-    summary: 'Host-side secret injection, CORS relay, pagination, and a worked Canvas LMS pattern.',
+    summary: 'Host-side secret injection, CORS relay, pagination, and idempotent task syncing.',
   },
   {
     slug: 'publishing-and-registry',

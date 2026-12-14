@@ -121,9 +121,9 @@ export interface PluginManifest {
   permissions: PluginPermission[];
   /**
    * Approved outbound HTTPS origins or wildcard patterns, e.g.:
-   *   "https://*.instructure.com"
+   *   "https://*.example.com"
    *   "https://api.github.com"
-   *   "{{setting:canvas_host}}"
+   *   "{{setting:api_host}}"
    */
   netDomains?: string[];
   settings?: PluginSettingField[];

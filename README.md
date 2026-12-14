@@ -74,7 +74,7 @@ npm test                                # Run CLI and schema tests
 - [Manifest reference](./docs/manifest-reference.md) - every `manifest.json` field, permission, setting type, and workspace event
 - [SDK reference](./docs/sdk-reference.md) - complete `window.taro` API (Tasks, Calendars, Notes, Sheets, Boards, custom items, widgets, Sprout tools)
 - [Styling & themes](./docs/styling-and-themes.md) - `--taro-*` CSS variables and Workspace Theme Studio integration
-- [Building API integrations](./docs/building-api-integrations.md) - worked Canvas LMS example covering personal tokens, `Link` pagination, and deduplication
+- [Building API integrations](./docs/building-api-integrations.md) - host-side secret injection, `Link` pagination, and idempotent syncing
 - [Publishing & directory](./docs/publishing-and-registry.md) - self-hosting or publishing via `registry.json`
 
 TypeScript definitions live in [`sdk/index.d.ts`](./sdk/index.d.ts) and JSON Schemas in [`sdk/schema/`](./sdk/schema/).

@@ -47,21 +47,21 @@ Because the bundle is pinned and encrypted:
 
 ## 4. Per-user secrets & host-side injection
 
-Personal credentials (such as a Canvas LMS personal access token or GitHub PAT) belong to one user, never to a shared workspace:
+Personal credentials (such as a personal access token or API key) belong to one user, never to a shared workspace:
 
 - Any setting with `"type": "secret"` is strictly **per-user** and stored encrypted in the user's **personal workspace** (syncing across their own devices, never visible to other members of a shared workspace).
 - By default, plugin code **never sees raw secret values**. Instead, pass placeholders in `taro.net.fetch` headers:
   ```js
-  await taro.net.fetch('https://uni.instructure.com/api/v1/courses', {
-    headers: { Authorization: 'Bearer {{secret:canvas_token}}' },
+  await taro.net.fetch('https://api.example.com/v1/projects', {
+    headers: { Authorization: 'Bearer {{secret:api_token}}' },
   });
   ```
-- Taro substitutes `{{secret:canvas_token}}` on the host side only after verifying the target URL matches the plugin's approved `netDomains`.
+- Taro substitutes `{{secret:api_token}}` on the host side only after verifying the target URL matches the plugin's approved `netDomains`.
 - Only request `"secrets:read"` if your plugin genuinely needs the raw secret in JavaScript (for example to compute an HMAC signature).
 
 ## 5. Outbound HTTP and the stateless CORS relay
 
-Many third-party APIs (including Canvas LMS, Jira, and Notion) do not send CORS headers for browser origins.
+Many third-party REST APIs do not send CORS headers for browser origins.
 
 When a plugin calls `taro.net.fetch(url, opts)`:
 1. Taro checks the URL against the resolved `netDomains` allowlist (HTTPS only, no embedded credentials, strict subdomain matching).

@@ -1,24 +1,24 @@
-# Building external API integrations (Canvas LMS worked example)
+# Building external API integrations
 
-One of the primary motivations for Taro's plugin platform is integrating personal external services such as **Canvas LMS**, Jira, GitHub, or Linear, where each user supplies their own personal API token and school/organisation URL.
+Many workspace plugins pull data from external REST APIs where each user supplies their own API token and optionally a self-hosted or tenant-specific server URL.
 
-This guide walks through the recommended architecture using **Canvas LMS** as a concrete example.
+This guide walks through the recommended pattern using a generic issue-tracker sync plugin (`com.example.issue-sync`) as a worked example.
 
 ## 1. Manifest setup
 
-Key choices for an API integration plugin:
-- Allow both `https://*.instructure.com` and a dynamic `"{{setting:canvas_host}}"` entry in `netDomains` (so self-hosted university Canvas domains work too).
-- Declare the user's personal API token with `"type": "secret", "scope": "user"`. Do **not** request `"secrets:read"`; use host-side `{{secret:canvas_token}}` injection instead.
-- Request `"net"` and `"net:relay"` because Canvas LMS does not send CORS headers for browser origins.
-- Use `"type": "item"` settings so the user picks which Task List and Calendar to sync into.
+Key choices for an external API integration plugin:
+- Allow either a fixed origin, a subdomain wildcard such as `"https://*.tracker.example.com"`, or a dynamic `"{{setting:api_host}}"` entry in `netDomains` (so self-hosted instances work too).
+- Declare the user's API token with `"type": "secret", "scope": "user"`. Do **not** request `"secrets:read"`; use host-side `{{secret:api_token}}` injection instead so your plugin code never touches the raw token.
+- Request `"net"` and, if the target API does not send CORS headers for browser origins, `"net:relay"`.
+- Use `"type": "item"` settings so the user chooses which Task List or Calendar to sync into.
 
 ```json
 {
   "apiVersion": 1,
-  "id": "org.taro.canvas-lms",
-  "name": "Canvas LMS",
+  "id": "com.example.issue-sync",
+  "name": "Issue Sync",
   "version": "1.0.0",
-  "description": "Syncs your Canvas courses, assignments and due dates into Taro.",
+  "description": "Syncs open issues and due dates from an external tracker into a Taro task list.",
   "permissions": [
     "workspace:tree",
     "tasks:write",
@@ -29,45 +29,45 @@ Key choices for an API integration plugin:
     "sprout:tools"
   ],
   "netDomains": [
-    "https://*.instructure.com",
-    "{{setting:canvas_host}}"
+    "https://*.tracker.example.com",
+    "{{setting:api_host}}"
   ],
   "settings": [
     {
-      "key": "canvas_host",
-      "label": "Canvas institution URL",
+      "key": "api_host",
+      "label": "API base URL",
       "type": "url",
       "scope": "workspace",
-      "placeholder": "https://canvas.university.edu"
+      "placeholder": "https://api.example.com"
     },
     {
       "key": "target_tasklist",
-      "label": "Assignments task list",
+      "label": "Target task list",
       "type": "item",
       "scope": "workspace",
       "itemKinds": ["tasklist"]
     },
     {
       "key": "target_calendar",
-      "label": "Deadlines calendar (optional)",
+      "label": "Milestones calendar (optional)",
       "type": "item",
       "scope": "workspace",
       "itemKinds": ["calendar"]
     },
     {
-      "key": "canvas_token",
-      "label": "Personal Canvas access token",
-      "description": "Generate in Canvas > Account > Settings > New Access Token. Stored encrypted in your personal workspace only.",
+      "key": "api_token",
+      "label": "API access token",
+      "description": "Stored encrypted in your personal workspace only and injected on the host side.",
       "type": "secret",
       "scope": "user",
       "required": true
     }
   ],
   "commands": [
-    { "id": "sync_now", "title": "Sync assignments now", "keywords": ["canvas", "refresh"] }
+    { "id": "sync_now", "title": "Sync issues now", "keywords": ["issues", "refresh"] }
   ],
   "schedules": [
-    { "id": "periodic_sync", "label": "Background Canvas sync", "intervalMinutes": 30, "runOnOpen": true }
+    { "id": "periodic_sync", "label": "Background issue sync", "intervalMinutes": 30, "runOnOpen": true }
   ]
 }
 ```
@@ -86,7 +86,7 @@ function parseNextLink(linkHeader) {
   return null;
 }
 
-async function fetchAllCanvasPages(startUrl) {
+async function fetchAllPages(startUrl) {
   const rows = [];
   let url = startUrl;
   let pages = 0;
@@ -94,12 +94,12 @@ async function fetchAllCanvasPages(startUrl) {
     const res = await window.taro.net.fetch(url, {
       method: 'GET',
       headers: {
-        Authorization: 'Bearer {{secret:canvas_token}}',
+        Authorization: 'Bearer {{secret:api_token}}',
         Accept: 'application/json',
       },
-      mode: 'relay',
+      mode: 'auto',
     });
-    if (!res.ok) throw new Error(`Canvas API answered ${res.status}`);
+    if (!res.ok) throw new Error(`API answered ${res.status}`);
     const batch = JSON.parse(res.body);
     if (Array.isArray(batch)) rows.push(...batch);
     url = parseNextLink(res.headers.link);
@@ -111,49 +111,49 @@ async function fetchAllCanvasPages(startUrl) {
 
 ## 3. Idempotent sync & deduplication
 
-Never create duplicate tasks on repeat syncs. Store an encrypted mapping `{ [externalId]: taroTaskId }` in `taro.storage.user`:
+Never create duplicate tasks on repeat syncs. Store an encrypted mapping `{ [externalId]: taroTaskId }` in `taro.storage.user` (or `taro.storage.workspace` for shared sync state):
 
 ```js
-async function syncAssignments() {
+async function syncIssues() {
   const wsCfg = await window.taro.config.getWorkspace();
   const listId = wsCfg.target_tasklist;
-  const host = String(wsCfg.canvas_host || '').replace(/\/+$/, '');
+  const host = String(wsCfg.api_host || '').replace(/\/+$/, '');
   if (!host || !listId) {
-    await window.taro.ui.toast('Configure Canvas URL and target task list in plugin settings first.', 'error');
+    await window.taro.ui.toast('Configure API URL and target task list in plugin settings first.', 'error');
     return;
   }
 
-  const hasToken = await window.taro.config.hasSecret('canvas_token');
+  const hasToken = await window.taro.config.hasSecret('api_token');
   if (!hasToken) {
-    await window.taro.ui.toast('Add your personal Canvas access token in plugin settings.', 'error');
+    await window.taro.ui.toast('Add your API access token in plugin settings.', 'error');
     return;
   }
 
-  const map = (await window.taro.storage.user.get('assignmentTaskMap')) || {};
-  const courses = await fetchAllCanvasPages(`${host}/api/v1/courses?enrollment_state=active&per_page=50`);
+  const map = (await window.taro.storage.user.get('issueTaskMap')) || {};
+  const projects = await fetchAllPages(`${host}/api/v1/projects?status=active&per_page=50`);
 
   let created = 0;
   let updated = 0;
 
-  for (const course of courses) {
-    const assignments = await fetchAllCanvasPages(
-      `${host}/api/v1/courses/${course.id}/assignments?bucket=upcoming&per_page=50`
+  for (const project of projects) {
+    const issues = await fetchAllPages(
+      `${host}/api/v1/projects/${project.id}/issues?state=open&per_page=50`
     );
-    for (const a of assignments) {
-      const key = `${course.id}:${a.id}`;
-      const dueDate = a.due_at ? a.due_at.slice(0, 10) : undefined;
+    for (const issue of issues) {
+      const key = `${project.id}:${issue.id}`;
+      const dueDate = issue.due_at ? issue.due_at.slice(0, 10) : undefined;
       if (!map[key]) {
         const res = await window.taro.workspace.tasks.add(listId, {
-          title: a.name,
-          description: a.html_url || '',
+          title: issue.title,
+          description: issue.web_url || '',
           dueDate,
-          labels: [{ name: course.course_code || course.name, color: '#0ea5e9' }],
+          labels: [{ name: project.key || project.name, color: '#0ea5e9' }],
         });
         map[key] = res.id;
         created++;
       } else {
         await window.taro.workspace.tasks.update(listId, map[key], {
-          title: a.name,
+          title: issue.title,
           due_date: dueDate ?? null,
         });
         updated++;
@@ -161,12 +161,12 @@ async function syncAssignments() {
     }
   }
 
-  await window.taro.storage.user.set('assignmentTaskMap', map);
+  await window.taro.storage.user.set('issueTaskMap', map);
   await window.taro.storage.user.set('lastSyncAt', new Date().toISOString());
-  await window.taro.ui.toast(`Canvas synced: ${created} added, ${updated} updated.`, 'success');
+  await window.taro.ui.toast(`Synced: ${created} added, ${updated} updated.`, 'success');
 }
 ```
 
 ## 4. Handling users who do not want traffic touching Taro's relay
 
-Users who prefer their API tokens never even transit Taro's stateless relay can enter their own Cloudflare Worker / proxy URL in **Plugin settings > Personal CORS proxy URL**. Taro automatically routes `taro.net.fetch` calls there with zero changes required in your plugin code.
+Users who prefer their API tokens never transit Taro's stateless relay can enter their own proxy URL (such as a personal Cloudflare Worker) in **Plugin settings > Personal CORS proxy URL**. Taro routes `taro.net.fetch` calls there automatically with no changes required in your plugin code.

@@ -65,7 +65,7 @@ export function validateManifest(raw) {
   }
   if (raw.apiVersion !== 1) errors.push('apiVersion must be 1.');
   if (typeof raw.id !== 'string' || !PLUGIN_ID_RE.test(raw.id)) {
-    errors.push('id must be 3-64 lowercase letters, digits, dots or hyphens (e.g. org.taro.canvas).');
+    errors.push('id must be 3-64 lowercase letters, digits, dots or hyphens (e.g. com.example.my-plugin).');
   }
   if (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > 64) {
     errors.push('name must be a non-empty string up to 64 characters.');
