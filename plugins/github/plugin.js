@@ -3075,10 +3075,10 @@ ${iss.html_url}`,
               <strong>Shared workspace privacy:</strong> Private repositories are fetched live with each member's own GitHub sign-in and are never cached in shared workspace storage. Members without GitHub access to a private repo will see no private data.
             </div>
           ` : ""}
-          <form id="gh-manual-repo-form" class="gh-row-inline gh-mt-10">
+          <div id="gh-manual-repo-form" class="gh-row-inline gh-mt-10" role="search">
             <input id="gh-manual-repo-input" class="taro-input" placeholder="owner/repo, GitHub URL, or search query..." value="${state.config.owner && state.config.repo ? escapeHtml(repoFullName(state.config.owner, state.config.repo)) : ""}" />
-            <button type="submit" class="taro-btn taro-btn-primary">Link or search</button>
-          </form>
+            <button type="button" id="gh-manual-repo-submit" class="taro-btn taro-btn-primary">Link or search</button>
+          </div>
           ${state.searchingPublicRepos ? '<div class="gh-empty taro-muted gh-small">Searching GitHub repositories...</div>' : ""}
           ${state.pickerSearchResults.length ? `
             <div class="gh-picker-list gh-mt-8">
@@ -3367,10 +3367,10 @@ ${iss.html_url}`,
       const show = (s) => state.repoSearchScope === "all" || state.repoSearchScope === s;
       return `
       <div class="gh-search-page">
-        <form id="gh-search-page-form" class="gh-toolbar">
+        <div id="gh-search-page-form" class="gh-toolbar" role="search">
           <input id="gh-search-page-input" class="taro-input gh-search-sm" value="${escapeHtml(state.repoSearchQuery)}" placeholder="Search code, filenames, commits, issues and PRs in ${escapeHtml(repo.full_name)}..." />
-          <button type="submit" class="taro-btn taro-btn-primary gh-btn-sm" ${state.repoSearching ? "disabled" : ""}>${state.repoSearching ? "Searching..." : "Search"}</button>
-        </form>
+          <button type="button" id="gh-search-page-submit" class="taro-btn taro-btn-primary gh-btn-sm" ${state.repoSearching ? "disabled" : ""}>${state.repoSearching ? "Searching..." : "Search"}</button>
+        </div>
 
         <div class="gh-search-scopes">
           ${scopes.map(([id, label, count]) => `<button type="button" class="gh-scope-pill ${state.repoSearchScope === id ? "is-active" : ""}" data-search-scope="${id}"><span>${label}</span><span class="gh-tab-count">${count}</span></button>`).join("")}
@@ -3795,14 +3795,14 @@ ${iss.html_url}`,
       </div>
 
       ${state.showNewIssueForm ? `
-        <form id="gh-new-issue-form" class="taro-card gh-form-card">
-          <input id="gh-new-issue-title" class="taro-input" placeholder="Issue title" required />
+        <div id="gh-new-issue-form" class="taro-card gh-form-card">
+          <input id="gh-new-issue-title" class="taro-input" placeholder="Issue title" />
           <textarea id="gh-new-issue-body" class="taro-input" rows="4" placeholder="Description in Markdown (optional)"></textarea>
           <div class="gh-row-inline">
             <input id="gh-new-issue-labels" class="taro-input" placeholder="Labels (comma-separated, optional)" />
-            <button type="submit" class="taro-btn taro-btn-primary gh-btn-sm">Create issue</button>
+            <button type="button" id="gh-new-issue-submit" class="taro-btn taro-btn-primary gh-btn-sm">Create issue</button>
           </div>
-        </form>
+        </div>
       ` : ""}
 
       <div class="gh-split ${selected ? "has-detail" : ""}">
@@ -3867,12 +3867,12 @@ ${iss.html_url}`,
             </div>
 
             ${state.signedIn ? `
-              <form id="gh-issue-comment-form" class="gh-mt-10">
+              <div id="gh-issue-comment-form" class="gh-mt-10">
                 <textarea id="gh-issue-comment-input" class="taro-input" rows="3" placeholder="Write a comment on ${escapeHtml(repo.full_name)}#${selected.number}..."></textarea>
                 <div class="gh-row-inline gh-mt-8">
-                  <button type="submit" class="taro-btn taro-btn-primary gh-btn-sm">Post comment</button>
+                  <button type="button" id="gh-issue-comment-submit" class="taro-btn taro-btn-primary gh-btn-sm">Post comment</button>
                 </div>
-              </form>
+              </div>
             ` : ""}
           </div>
         ` : ""}
@@ -3963,10 +3963,10 @@ ${iss.html_url}`,
                     `).join("")}
                 </div>
                 ${state.signedIn ? `
-                  <form id="gh-pr-comment-form" class="gh-mt-10">
+                  <div id="gh-pr-comment-form" class="gh-mt-10">
                     <textarea id="gh-pr-comment-input" class="taro-input" rows="3" placeholder="Leave a review comment..."></textarea>
-                    <button type="submit" class="taro-btn taro-btn-primary gh-btn-sm gh-mt-8">Post comment</button>
-                  </form>
+                    <button type="button" id="gh-pr-comment-submit" class="taro-btn taro-btn-primary gh-btn-sm gh-mt-8">Post comment</button>
+                  </div>
                 ` : ""}
               ` : state.selectedPrSubTab === "files" ? `
                 <div class="gh-files-diff-list gh-mt-8">
@@ -4141,11 +4141,11 @@ ${iss.html_url}`,
               </div>
             </div>
             <div class="gh-header-actions">
-              <form id="gh-top-search-form" class="gh-header-search">
+              <div id="gh-top-search-form" class="gh-header-search" role="search">
                 ${uiIcon("search", 13)}
                 <input id="gh-top-search-input" type="search" value="${escapeHtml(state.repoSearchQuery)}" placeholder="Search repo..." aria-label="Search repository" />
                 <kbd class="gh-kbd-hint">/</kbd>
-              </form>
+              </div>
               <button type="button" class="taro-btn gh-btn-sm" id="gh-sync-repo-tasks">Sync tasks</button>
               <button type="button" class="taro-btn gh-btn-sm gh-btn-icon" id="gh-refresh-all" title="Refresh from GitHub">${uiIcon("refresh", 14)}</button>
               <button type="button" class="taro-btn gh-btn-sm" data-ext-url="${escapeHtml(repo.html_url)}">GitHub ${uiIcon("external", 12)}</button>
@@ -4232,8 +4232,7 @@ ${iss.html_url}`,
           }
         });
       }
-      root.querySelector("#gh-manual-repo-form")?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
+      const submitManualRepo = async () => {
         const raw = (root.querySelector("#gh-manual-repo-input")?.value || "").trim();
         if (!raw) return;
         const spec = parseRepoSpec(raw);
@@ -4261,6 +4260,15 @@ ${iss.html_url}`,
         }
         resetRepoTransientState();
         await loadRepoCore(true);
+      };
+      root.querySelector("#gh-manual-repo-submit")?.addEventListener("click", () => {
+        void submitManualRepo();
+      });
+      root.querySelector("#gh-manual-repo-input")?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          void submitManualRepo();
+        }
       });
       const pickerSearch = root.querySelector("#gh-picker-search");
       pickerSearch?.addEventListener("input", () => {
@@ -4300,15 +4308,23 @@ ${iss.html_url}`,
           await loadRepoCore(true);
         });
       });
-      root.querySelector("#gh-top-search-form")?.addEventListener("submit", (ev) => {
-        ev.preventDefault();
-        const q = root.querySelector("#gh-top-search-input")?.value || "";
-        void runRepoSearch(q);
+      root.querySelector("#gh-top-search-input")?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          const q = ev.target.value || "";
+          void runRepoSearch(q);
+        }
       });
-      root.querySelector("#gh-search-page-form")?.addEventListener("submit", (ev) => {
-        ev.preventDefault();
+      const submitPageSearch = () => {
         const q = root.querySelector("#gh-search-page-input")?.value || "";
         void runRepoSearch(q);
+      };
+      root.querySelector("#gh-search-page-submit")?.addEventListener("click", submitPageSearch);
+      root.querySelector("#gh-search-page-input")?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          submitPageSearch();
+        }
       });
       root.querySelectorAll("[data-search-scope]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -4637,14 +4653,16 @@ ${state.selectedFileContent.slice(0, 3e4)}
         state.showNewIssueForm = !state.showNewIssueForm;
         render();
       });
-      root.querySelector("#gh-new-issue-form")?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
+      const submitNewIssue = async () => {
         if (!state.repo) return;
         const title = (root.querySelector("#gh-new-issue-title")?.value || "").trim();
         const body = root.querySelector("#gh-new-issue-body")?.value || "";
         const labelsRaw = root.querySelector("#gh-new-issue-labels")?.value || "";
         const labels = labelsRaw.split(",").map((s) => s.trim()).filter(Boolean);
-        if (!title) return;
+        if (!title) {
+          await taro2.ui.toast("Please enter an issue title.", "error");
+          return;
+        }
         try {
           const created = await gh2.createIssue(state.repo.owner.login, state.repo.name, { title, body, labels });
           state.showNewIssueForm = false;
@@ -4653,6 +4671,15 @@ ${state.selectedFileContent.slice(0, 3e4)}
           await loadIssueDetail(created.number);
         } catch (err) {
           await taro2.ui.toast(err instanceof Error ? err.message : "Could not create issue.", "error");
+        }
+      };
+      root.querySelector("#gh-new-issue-submit")?.addEventListener("click", () => {
+        void submitNewIssue();
+      });
+      root.querySelector("#gh-new-issue-title")?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          void submitNewIssue();
         }
       });
       root.querySelectorAll("[data-issue-num]").forEach((el) => {
@@ -4708,8 +4735,7 @@ ${iss.body || ""}`
           await taro2.ui.toast(err instanceof Error ? err.message : "Could not update issue state.", "error");
         }
       });
-      root.querySelector("#gh-issue-comment-form")?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
+      const submitIssueComment = async () => {
         if (!state.repo || !state.selectedIssueNum) return;
         const body = (root.querySelector("#gh-issue-comment-input")?.value || "").trim();
         if (!body) return;
@@ -4719,6 +4745,15 @@ ${iss.body || ""}`
           await loadIssueDetail(state.selectedIssueNum);
         } catch (err) {
           await taro2.ui.toast(err instanceof Error ? err.message : "Could not post comment.", "error");
+        }
+      };
+      root.querySelector("#gh-issue-comment-submit")?.addEventListener("click", () => {
+        void submitIssueComment();
+      });
+      root.querySelector("#gh-issue-comment-input")?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
+          ev.preventDefault();
+          void submitIssueComment();
         }
       });
       root.querySelector("#gh-pr-state")?.addEventListener("change", (ev) => {
@@ -4780,8 +4815,7 @@ ${iss.body || ""}`
         await syncIssueToTaskList(taro2, listId, state.repo.owner.login, state.repo.name, asIssue);
         await taro2.ui.toast(`Added review task for PR #${pr.number}.`, "success");
       });
-      root.querySelector("#gh-pr-comment-form")?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
+      const submitPrComment = async () => {
         if (!state.repo || !state.selectedPrNum) return;
         const body = (root.querySelector("#gh-pr-comment-input")?.value || "").trim();
         if (!body) return;
@@ -4791,6 +4825,15 @@ ${iss.body || ""}`
           await loadPrDetail(state.selectedPrNum);
         } catch (err) {
           await taro2.ui.toast(err instanceof Error ? err.message : "Could not post comment.", "error");
+        }
+      };
+      root.querySelector("#gh-pr-comment-submit")?.addEventListener("click", () => {
+        void submitPrComment();
+      });
+      root.querySelector("#gh-pr-comment-input")?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
+          ev.preventDefault();
+          void submitPrComment();
         }
       });
       root.querySelector("#gh-runs-branch")?.addEventListener("change", (ev) => {
