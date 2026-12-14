@@ -252,12 +252,12 @@ try {
 
   const gh = new mod.GitHubClient(mockTaro);
 
-  // Verify ETag 304 caching + rate-limit tracking
+  // Verify ETag 304 caching + expireTtl revalidation + rate-limit tracking
   await gh.getRepo('alice', 'secret-core');
   assert.equal(gh.getRateLimit().remaining, 4999);
-  // Force TTL expiry by calling with bypassCache=false after clearing fetchedAt indirectly? Wait: test direct request with cacheTtlMs=0
-  await gh.request('/repos/alice/secret-core', { cacheTtlMs: 0 });
-  assert.equal(etagHits, 1, 'second request should send If-None-Match and reuse 304 cache');
+  gh.expireTtl();
+  await gh.getRepo('alice', 'secret-core');
+  assert.equal(etagHits, 1, 'expireTtl should revalidate with If-None-Match and reuse 304 cache');
 
   // Shared workspace private repo guard: declined confirmation skips sync cleanly
   confirmAnswer = false;

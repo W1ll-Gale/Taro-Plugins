@@ -245,6 +245,19 @@ html {
   color: var(--taro-danger);
 }
 
+.gh-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--taro-muted);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.gh-live-dot.is-on {
+  background: #159a5f;
+}
+
 .gh-link-btn {
   background: none;
   border: none;

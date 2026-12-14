@@ -38,6 +38,15 @@
     clearCache() {
       this.cache.clear();
     }
+    /**
+     * Expires in-memory TTL timers while keeping ETags intact so the next GET
+     * sends `If-None-Match` and receives a free `304 Not Modified` when unchanged.
+     */
+    expireTtl() {
+      for (const entry of this.cache.values()) {
+        entry.fetchedAt = 0;
+      }
+    }
     async hasToken() {
       return this.taro.config.hasSecret(GITHUB_SECRET_KEY);
     }
@@ -2452,6 +2461,10 @@ ${iss.html_url}`,
     const isPersonal = Boolean(context.isPersonalWorkspace);
     let cleanupAuth = null;
     let unmounted = false;
+    let autoRefreshSec = 60;
+    let autoRefreshTimer = null;
+    let silentRefreshing = false;
+    let lastRefreshMs = Date.now();
     const initialData = await taro2.item.getData();
     const state = {
       config: initialData || {},
@@ -2661,6 +2674,7 @@ ${iss.html_url}`,
           state.repoError = err instanceof Error ? err.message : "Could not load repository.";
         }
       } finally {
+        lastRefreshMs = Date.now();
         state.loadingRepo = false;
         render();
       }
@@ -3847,6 +3861,10 @@ ${iss.html_url}`,
               </div>
             </div>
             <div class="gh-header-actions">
+              <button type="button" class="taro-btn gh-btn-sm ${autoRefreshSec > 0 ? "gh-btn-live" : ""}" id="gh-toggle-auto" title="Automatic ETag background refresh (304 unchanged checks cost 0 API requests)">
+                <span class="gh-live-dot ${autoRefreshSec > 0 ? "is-on" : ""}"></span>
+                <span>${autoRefreshSec > 0 ? `Auto ${autoRefreshSec >= 60 ? `${Math.round(autoRefreshSec / 60)}m` : `${autoRefreshSec}s`}` : "Auto off"}</span>
+              </button>
               <button type="button" class="taro-btn gh-btn-sm" id="gh-sync-repo-tasks">Sync tasks</button>
               <button type="button" class="taro-btn gh-btn-sm" id="gh-refresh-all">Refresh</button>
               <button type="button" class="taro-btn gh-btn-sm" data-ext-url="${escapeHtml(repo.html_url)}">GitHub ↗</button>
@@ -3989,6 +4007,15 @@ ${iss.html_url}`,
         state.configuring = true;
         render();
         if (state.signedIn && !state.pickerRepos.length) void loadPickerRepos();
+      });
+      root.querySelector("#gh-toggle-auto")?.addEventListener("click", async () => {
+        const next = autoRefreshSec > 0 ? 0 : 60;
+        autoRefreshSec = next;
+        restartAutoRefreshTimer();
+        await taro2.config.setUser({ auto_refresh_sec: next }).catch(() => {
+        });
+        await taro2.ui.toast(next > 0 ? `Auto-refresh enabled (every ${next}s).` : "Auto-refresh paused.", "info");
+        render();
       });
       root.querySelector("#gh-refresh-all")?.addEventListener("click", () => {
         gh2.clearCache();
@@ -4465,8 +4492,110 @@ ${iss.body || ""}`
         render();
       }
     });
+    const isUserTypingOrInspectingPopover = () => {
+      const activeEl = document.activeElement;
+      if (activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.tagName === "SELECT")) {
+        return true;
+      }
+      if (root.querySelector(".gh-rl-pop[open]")) return true;
+      return false;
+    };
+    const silentRefresh = async () => {
+      if (unmounted || silentRefreshing || state.loadingRepo || state.configuring || state.noAccess || !state.repo) return;
+      if (document.visibilityState !== "visible") return;
+      if (isUserTypingOrInspectingPopover()) return;
+      silentRefreshing = true;
+      const owner = state.repo.owner.login;
+      const repoName = state.repo.name;
+      try {
+        gh2.expireTtl();
+        const [repo, runs] = await Promise.all([
+          gh2.getRepo(owner, repoName),
+          gh2.listWorkflowRuns(owner, repoName, { branch: state.runsBranch || void 0, perPage: isEmbedded ? 5 : 25 }).catch(() => state.runs)
+        ]);
+        if (unmounted) return;
+        state.repo = repo;
+        state.runs = runs;
+        state.runsLoaded = true;
+        if (!isEmbedded) {
+          if (state.activeTab === "overview") {
+            const [branches, commits] = await Promise.all([
+              gh2.listBranches(owner, repoName, 40).catch(() => state.branches),
+              gh2.listCommits(owner, repoName, { sha: repo.default_branch, perPage: 35 }).catch(() => state.graphCommits)
+            ]);
+            state.branches = branches;
+            state.graphCommits = commits;
+          } else if (state.activeTab === "graph" && !state.selectedCommitSha) {
+            const branches = await gh2.listBranches(owner, repoName, 40).catch(() => state.branches);
+            state.branches = branches;
+            if (state.graphMode === "all") {
+              const sorted = [
+                ...branches.filter((b) => b.name === repo.default_branch),
+                ...branches.filter((b) => b.name !== repo.default_branch)
+              ].slice(0, 6);
+              const lists = await Promise.all(
+                sorted.map((b) => gh2.listCommits(owner, repoName, { sha: b.name, perPage: sorted.length > 2 ? 25 : 40 }).catch(() => []))
+              );
+              state.graphCommits = mergeBranchCommits(lists, 90);
+            } else {
+              state.graphCommits = await gh2.listCommits(owner, repoName, { sha: state.graphMode, perPage: 45 }).catch(() => state.graphCommits);
+            }
+          } else if (state.activeTab === "issues" && !state.showNewIssueForm) {
+            const raw = await gh2.listIssues(owner, repoName, { state: state.issueState, perPage: 60 }).catch(() => null);
+            if (raw) state.issues = raw.filter((it) => !it.pull_request);
+          } else if (state.activeTab === "prs") {
+            const prs = await gh2.listPullRequests(owner, repoName, { state: state.prState, perPage: 40 }).catch(() => null);
+            if (prs) state.prs = prs;
+          }
+        } else {
+          if (state.embedLens === "commits") {
+            state.graphCommits = await gh2.listCommits(owner, repoName, { sha: repo.default_branch, perPage: 10 }).catch(() => state.graphCommits);
+          } else if (state.embedLens === "issues") {
+            const raw = await gh2.listIssues(owner, repoName, { state: "open", perPage: 15 }).catch(() => null);
+            if (raw) state.issues = raw.filter((it) => !it.pull_request);
+          } else if (state.embedLens === "prs") {
+            const prs = await gh2.listPullRequests(owner, repoName, { state: "open", perPage: 15 }).catch(() => null);
+            if (prs) state.prs = prs;
+          }
+        }
+        lastRefreshMs = Date.now();
+        if (!unmounted && !isUserTypingOrInspectingPopover()) {
+          render();
+        }
+      } catch {
+      } finally {
+        silentRefreshing = false;
+      }
+    };
+    const restartAutoRefreshTimer = () => {
+      if (autoRefreshTimer) {
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+      }
+      if (autoRefreshSec >= 15) {
+        autoRefreshTimer = setInterval(() => {
+          void silentRefresh();
+        }, autoRefreshSec * 1e3);
+      }
+    };
+    const loadUserAutoRefreshSetting = async () => {
+      try {
+        const u = await taro2.config.getUser();
+        if (typeof u.auto_refresh_sec === "number" && Number.isFinite(u.auto_refresh_sec)) {
+          autoRefreshSec = Math.max(0, Math.min(900, Math.round(u.auto_refresh_sec)));
+        }
+      } catch {
+      }
+      restartAutoRefreshTimer();
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && autoRefreshSec > 0 && Date.now() - lastRefreshMs > Math.max(25e3, autoRefreshSec * 500)) {
+        void silentRefresh();
+      }
+    });
     taro2.config.onChange(async ({ scope }) => {
       if (scope === "user") {
+        await loadUserAutoRefreshSetting();
         const nextSignedIn = await gh2.hasToken();
         if (nextSignedIn !== state.signedIn) {
           state.signedIn = nextSignedIn;
@@ -4478,9 +4607,12 @@ ${iss.body || ""}`
           } else {
             await loadRepoCore(true);
           }
+        } else {
+          render();
         }
       }
     });
+    await loadUserAutoRefreshSetting();
     if (state.configuring) {
       render();
       if (state.signedIn) void loadPickerRepos();
@@ -4499,6 +4631,7 @@ ${iss.body || ""}`
     let loadingRepos = false;
     let wsRepos = [];
     let wsCfg = {};
+    let userCfg = {};
     let lastSyncAt = null;
     let taskMapCount = 0;
     let calMapCount = 0;
@@ -4511,6 +4644,7 @@ ${iss.body || ""}`
     };
     const loadDiagnostics = async () => {
       wsCfg = await taro2.config.getWorkspace();
+      userCfg = await taro2.config.getUser();
       wsRepos = await listWorkspaceRepoItems(taro2);
       lastSyncAt = await taro2.storage.user.get(STORAGE_LAST_SYNC_KEY);
       const tMap = await taro2.storage.workspace.get(STORAGE_TASK_MAP_KEY) || {};
@@ -4559,6 +4693,7 @@ ${iss.body || ""}`
         wsCfg.priority_labels || "urgent:urgent,p0:urgent,critical:urgent,high:high,p1:high,bug:medium,p2:medium,low:low,p3:low"
       );
       const customClientId = String(wsCfg.oauth_client_id || "");
+      const autoRefreshSec = typeof userCfg.auto_refresh_sec === "number" && Number.isFinite(userCfg.auto_refresh_sec) ? Math.round(userCfg.auto_refresh_sec) : 60;
       root.innerHTML = `
       <div class="gh-settings gh-settings-pad">
         ${signedIn ? `
@@ -4619,6 +4754,17 @@ ${iss.body || ""}`
             <span class="taro-muted gh-small">${taskMapCount} synced · ${lastSyncAt ? relativeTime(lastSyncAt) : "never synced"}</span>
           </summary>
           <div class="gh-adv-body">
+            <label class="gh-field">
+              <span class="gh-small gh-strong">Live auto-refresh (personal)</span>
+              <select id="gh-adv-autorefresh" class="taro-input">
+                <option value="30" ${autoRefreshSec === 30 ? "selected" : ""}>Every 30 seconds</option>
+                <option value="60" ${autoRefreshSec === 60 ? "selected" : ""}>Every 1 minute (default)</option>
+                <option value="120" ${autoRefreshSec === 120 ? "selected" : ""}>Every 2 minutes</option>
+                <option value="300" ${autoRefreshSec === 300 ? "selected" : ""}>Every 5 minutes</option>
+                <option value="0" ${autoRefreshSec === 0 ? "selected" : ""}>Off (manual refresh only)</option>
+              </select>
+              <span class="taro-muted gh-small">Uses GitHub ETag checks so unchanged refreshes (304) cost 0 API requests.</span>
+            </label>
             ${taro2.context.canEdit ? `
               <label class="gh-field">
                 <span class="gh-small gh-strong">Default repository (for Note/Board actions)</span>
@@ -4726,6 +4872,12 @@ ${iss.body || ""}`
           }
         });
       });
+      root.querySelector("#gh-adv-autorefresh")?.addEventListener("change", async (ev) => {
+        const val = Number(ev.target.value);
+        userCfg = { ...userCfg, auto_refresh_sec: val };
+        await taro2.config.setUser({ auto_refresh_sec: val });
+        await taro2.ui.toast(val > 0 ? `Auto-refresh set to every ${val}s.` : "Auto-refresh turned off.", "success");
+      });
       root.querySelector("#gh-save-adv-btn")?.addEventListener("click", async () => {
         const patch = {
           default_repo: (root.querySelector("#gh-adv-default-repo")?.value || "").trim(),
@@ -4801,6 +4953,9 @@ ${iss.body || ""}`
     let loading = false;
     let errorMsg = null;
     let cleanupAuth = null;
+    let autoRefreshSec = 60;
+    let autoRefreshTimer = null;
+    let lastRefreshMs = Date.now();
     const updateHeight = () => {
       requestAnimationFrame(() => {
         taro2.ui.setHeight(Math.max(180, root.scrollHeight + 10));
@@ -5014,11 +5169,50 @@ ${iss.body || ""}`
         render();
       }
     });
+    const silentRefreshWidget = async () => {
+      if (loading || document.visibilityState !== "visible") return;
+      gh2.expireTtl();
+      try {
+        await loadWorkspaceRepos();
+        if (signedIn) {
+          inbox = await refreshPersonalInbox(taro2, gh2);
+        }
+        lastRefreshMs = Date.now();
+        render();
+      } catch {
+      }
+    };
+    const syncWidgetAutoTimer = async () => {
+      if (autoRefreshTimer) {
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+      }
+      try {
+        const u = await taro2.config.getUser();
+        if (typeof u.auto_refresh_sec === "number" && Number.isFinite(u.auto_refresh_sec)) {
+          autoRefreshSec = Math.max(0, Math.min(900, Math.round(u.auto_refresh_sec)));
+        }
+      } catch {
+      }
+      if (autoRefreshSec >= 15) {
+        const ms = Math.max(6e4, autoRefreshSec * 1e3);
+        autoRefreshTimer = setInterval(() => {
+          void silentRefreshWidget();
+        }, ms);
+      }
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && autoRefreshSec > 0 && Date.now() - lastRefreshMs > 45e3) {
+        void silentRefreshWidget();
+      }
+    });
     taro2.config.onChange(async () => {
+      await syncWidgetAutoTimer();
       signedIn = await gh2.hasToken();
       gh2.clearCache();
       void refreshAll(true);
     });
+    await syncWidgetAutoTimer();
     render();
     void refreshAll(false);
   }

@@ -35,6 +35,9 @@ export async function mountWidgetView(root: HTMLElement, taro: TaroPluginSdk, gh
   let loading = false;
   let errorMsg: string | null = null;
   let cleanupAuth: (() => void) | null = null;
+  let autoRefreshSec = 60;
+  let autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
+  let lastRefreshMs = Date.now();
 
   const updateHeight = () => {
     requestAnimationFrame(() => {
@@ -288,12 +291,56 @@ export async function mountWidgetView(root: HTMLElement, taro: TaroPluginSdk, gh
     }
   });
 
+  const silentRefreshWidget = async () => {
+    if (loading || document.visibilityState !== 'visible') return;
+    gh.expireTtl();
+    try {
+      await loadWorkspaceRepos();
+      if (signedIn) {
+        inbox = await refreshPersonalInbox(taro, gh);
+      }
+      lastRefreshMs = Date.now();
+      render();
+    } catch {
+      // Quietly ignore transient errors on background refresh.
+    }
+  };
+
+  const syncWidgetAutoTimer = async () => {
+    if (autoRefreshTimer) {
+      clearInterval(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
+    try {
+      const u = await taro.config.getUser();
+      if (typeof u.auto_refresh_sec === 'number' && Number.isFinite(u.auto_refresh_sec)) {
+        autoRefreshSec = Math.max(0, Math.min(900, Math.round(u.auto_refresh_sec)));
+      }
+    } catch {
+      // Keep default.
+    }
+    if (autoRefreshSec >= 15) {
+      const ms = Math.max(60_000, autoRefreshSec * 1000);
+      autoRefreshTimer = setInterval(() => {
+        void silentRefreshWidget();
+      }, ms);
+    }
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && autoRefreshSec > 0 && Date.now() - lastRefreshMs > 45_000) {
+      void silentRefreshWidget();
+    }
+  });
+
   taro.config.onChange(async () => {
+    await syncWidgetAutoTimer();
     signedIn = await gh.hasToken();
     gh.clearCache();
     void refreshAll(true);
   });
 
+  await syncWidgetAutoTimer();
   render();
   void refreshAll(false);
 }

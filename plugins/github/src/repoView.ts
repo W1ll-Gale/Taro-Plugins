@@ -182,6 +182,10 @@ export async function mountRepoView(
   const isPersonal = Boolean(context.isPersonalWorkspace);
   let cleanupAuth: (() => void) | null = null;
   let unmounted = false;
+  let autoRefreshSec = 60;
+  let autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
+  let silentRefreshing = false;
+  let lastRefreshMs = Date.now();
 
   const initialData = (await taro.item.getData()) as Partial<RepoItemConfig>;
   const state: RepoState = {
@@ -400,7 +404,6 @@ export async function mountRepoView(
       if (err instanceof GitHubApiError && (err.isNotFound || err.isAuthError)) {
         state.noAccess = true;
         state.repoError = err.message;
-        // Keep safe summary for private repos when an authorised owner had set it.
         if (context.canEdit && state.config.isPrivateHint) {
           void taro.item.setSummary(buildPrivateRepoFallbackSummary(owner, repoName)).catch(() => {});
         }
@@ -408,6 +411,7 @@ export async function mountRepoView(
         state.repoError = err instanceof Error ? err.message : 'Could not load repository.';
       }
     } finally {
+      lastRefreshMs = Date.now();
       state.loadingRepo = false;
       render();
     }
@@ -1743,6 +1747,10 @@ export async function mountRepoView(
               </div>
             </div>
             <div class="gh-header-actions">
+              <button type="button" class="taro-btn gh-btn-sm ${autoRefreshSec > 0 ? 'gh-btn-live' : ''}" id="gh-toggle-auto" title="Automatic ETag background refresh (304 unchanged checks cost 0 API requests)">
+                <span class="gh-live-dot ${autoRefreshSec > 0 ? 'is-on' : ''}"></span>
+                <span>${autoRefreshSec > 0 ? `Auto ${autoRefreshSec >= 60 ? `${Math.round(autoRefreshSec / 60)}m` : `${autoRefreshSec}s`}` : 'Auto off'}</span>
+              </button>
               <button type="button" class="taro-btn gh-btn-sm" id="gh-sync-repo-tasks">Sync tasks</button>
               <button type="button" class="taro-btn gh-btn-sm" id="gh-refresh-all">Refresh</button>
               <button type="button" class="taro-btn gh-btn-sm" data-ext-url="${escapeHtml(repo.html_url)}">GitHub ↗</button>
@@ -1904,6 +1912,15 @@ export async function mountRepoView(
       state.configuring = true;
       render();
       if (state.signedIn && !state.pickerRepos.length) void loadPickerRepos();
+    });
+
+    root.querySelector('#gh-toggle-auto')?.addEventListener('click', async () => {
+      const next = autoRefreshSec > 0 ? 0 : 60;
+      autoRefreshSec = next;
+      restartAutoRefreshTimer();
+      await taro.config.setUser({ auto_refresh_sec: next }).catch(() => {});
+      await taro.ui.toast(next > 0 ? `Auto-refresh enabled (every ${next}s).` : 'Auto-refresh paused.', 'info');
+      render();
     });
 
     root.querySelector('#gh-refresh-all')?.addEventListener('click', () => {
@@ -2389,9 +2406,121 @@ export async function mountRepoView(
     }
   });
 
-  // Live re-fetch when user signs in or out in Settings
+  const isUserTypingOrInspectingPopover = (): boolean => {
+    const activeEl = document.activeElement;
+    if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')) {
+      return true;
+    }
+    if (root.querySelector('.gh-rl-pop[open]')) return true;
+    return false;
+  };
+
+  const silentRefresh = async () => {
+    if (unmounted || silentRefreshing || state.loadingRepo || state.configuring || state.noAccess || !state.repo) return;
+    if (document.visibilityState !== 'visible') return;
+    if (isUserTypingOrInspectingPopover()) return;
+    silentRefreshing = true;
+    const owner = state.repo.owner.login;
+    const repoName = state.repo.name;
+    try {
+      // Keep ETags intact while expiring TTL so unchanged endpoints return 304 (0 rate-limit cost).
+      gh.expireTtl();
+      const [repo, runs] = await Promise.all([
+        gh.getRepo(owner, repoName),
+        gh.listWorkflowRuns(owner, repoName, { branch: state.runsBranch || undefined, perPage: isEmbedded ? 5 : 25 }).catch(() => state.runs),
+      ]);
+      if (unmounted) return;
+      state.repo = repo;
+      state.runs = runs;
+      state.runsLoaded = true;
+
+      if (!isEmbedded) {
+        if (state.activeTab === 'overview') {
+          const [branches, commits] = await Promise.all([
+            gh.listBranches(owner, repoName, 40).catch(() => state.branches),
+            gh.listCommits(owner, repoName, { sha: repo.default_branch, perPage: 35 }).catch(() => state.graphCommits),
+          ]);
+          state.branches = branches;
+          state.graphCommits = commits;
+        } else if (state.activeTab === 'graph' && !state.selectedCommitSha) {
+          const branches = await gh.listBranches(owner, repoName, 40).catch(() => state.branches);
+          state.branches = branches;
+          if (state.graphMode === 'all') {
+            const sorted = [
+              ...branches.filter((b) => b.name === repo.default_branch),
+              ...branches.filter((b) => b.name !== repo.default_branch),
+            ].slice(0, 6);
+            const lists = await Promise.all(
+              sorted.map((b) => gh.listCommits(owner, repoName, { sha: b.name, perPage: sorted.length > 2 ? 25 : 40 }).catch(() => []))
+            );
+            state.graphCommits = mergeBranchCommits(lists, 90);
+          } else {
+            state.graphCommits = await gh.listCommits(owner, repoName, { sha: state.graphMode, perPage: 45 }).catch(() => state.graphCommits);
+          }
+        } else if (state.activeTab === 'issues' && !state.showNewIssueForm) {
+          const raw = await gh.listIssues(owner, repoName, { state: state.issueState, perPage: 60 }).catch(() => null);
+          if (raw) state.issues = raw.filter((it) => !it.pull_request);
+        } else if (state.activeTab === 'prs') {
+          const prs = await gh.listPullRequests(owner, repoName, { state: state.prState, perPage: 40 }).catch(() => null);
+          if (prs) state.prs = prs;
+        }
+      } else {
+        if (state.embedLens === 'commits') {
+          state.graphCommits = await gh.listCommits(owner, repoName, { sha: repo.default_branch, perPage: 10 }).catch(() => state.graphCommits);
+        } else if (state.embedLens === 'issues') {
+          const raw = await gh.listIssues(owner, repoName, { state: 'open', perPage: 15 }).catch(() => null);
+          if (raw) state.issues = raw.filter((it) => !it.pull_request);
+        } else if (state.embedLens === 'prs') {
+          const prs = await gh.listPullRequests(owner, repoName, { state: 'open', perPage: 15 }).catch(() => null);
+          if (prs) state.prs = prs;
+        }
+      }
+
+      lastRefreshMs = Date.now();
+      if (!unmounted && !isUserTypingOrInspectingPopover()) {
+        render();
+      }
+    } catch {
+      // Silent refresh swallows transient network blips quietly.
+    } finally {
+      silentRefreshing = false;
+    }
+  };
+
+  const restartAutoRefreshTimer = () => {
+    if (autoRefreshTimer) {
+      clearInterval(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
+    if (autoRefreshSec >= 15) {
+      autoRefreshTimer = setInterval(() => {
+        void silentRefresh();
+      }, autoRefreshSec * 1000);
+    }
+  };
+
+  const loadUserAutoRefreshSetting = async () => {
+    try {
+      const u = await taro.config.getUser();
+      if (typeof u.auto_refresh_sec === 'number' && Number.isFinite(u.auto_refresh_sec)) {
+        autoRefreshSec = Math.max(0, Math.min(900, Math.round(u.auto_refresh_sec)));
+      }
+    } catch {
+      // Keep default 60s.
+    }
+    restartAutoRefreshTimer();
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && autoRefreshSec > 0 && Date.now() - lastRefreshMs > Math.max(25_000, autoRefreshSec * 500)) {
+      void silentRefresh();
+    }
+  });
+
+  // Live re-fetch when user signs in/out or updates auto-refresh preference in Settings
   taro.config.onChange(async ({ scope }) => {
     if (scope === 'user') {
+      await loadUserAutoRefreshSetting();
       const nextSignedIn = await gh.hasToken();
       if (nextSignedIn !== state.signedIn) {
         state.signedIn = nextSignedIn;
@@ -2403,9 +2532,13 @@ export async function mountRepoView(
         } else {
           await loadRepoCore(true);
         }
+      } else {
+        render();
       }
     }
   });
+
+  await loadUserAutoRefreshSetting();
 
   if (state.configuring) {
     render();

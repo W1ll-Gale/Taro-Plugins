@@ -81,6 +81,16 @@ export class GitHubClient {
     this.cache.clear();
   }
 
+  /**
+   * Expires in-memory TTL timers while keeping ETags intact so the next GET
+   * sends `If-None-Match` and receives a free `304 Not Modified` when unchanged.
+   */
+  expireTtl(): void {
+    for (const entry of this.cache.values()) {
+      entry.fetchedAt = 0;
+    }
+  }
+
   async hasToken(): Promise<boolean> {
     return this.taro.config.hasSecret(GITHUB_SECRET_KEY);
   }

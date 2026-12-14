@@ -22,6 +22,7 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
   let loadingRepos = false;
   let wsRepos: WorkspaceRepoEntry[] = [];
   let wsCfg: Record<string, unknown> = {};
+  let userCfg: Record<string, unknown> = {};
   let lastSyncAt: string | null = null;
   let taskMapCount = 0;
   let calMapCount = 0;
@@ -36,6 +37,7 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
 
   const loadDiagnostics = async () => {
     wsCfg = await taro.config.getWorkspace();
+    userCfg = await taro.config.getUser();
     wsRepos = await listWorkspaceRepoItems(taro);
     lastSyncAt = await taro.storage.user.get<string>(STORAGE_LAST_SYNC_KEY);
     const tMap = (await taro.storage.workspace.get<Record<string, SyncTaskRecord>>(STORAGE_TASK_MAP_KEY)) || {};
@@ -89,6 +91,10 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
       wsCfg.priority_labels || 'urgent:urgent,p0:urgent,critical:urgent,high:high,p1:high,bug:medium,p2:medium,low:low,p3:low'
     );
     const customClientId = String(wsCfg.oauth_client_id || '');
+    const autoRefreshSec =
+      typeof userCfg.auto_refresh_sec === 'number' && Number.isFinite(userCfg.auto_refresh_sec)
+        ? Math.round(userCfg.auto_refresh_sec)
+        : 60;
 
     root.innerHTML = `
       <div class="gh-settings gh-settings-pad">
@@ -155,6 +161,17 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
             <span class="taro-muted gh-small">${taskMapCount} synced · ${lastSyncAt ? relativeTime(lastSyncAt) : 'never synced'}</span>
           </summary>
           <div class="gh-adv-body">
+            <label class="gh-field">
+              <span class="gh-small gh-strong">Live auto-refresh (personal)</span>
+              <select id="gh-adv-autorefresh" class="taro-input">
+                <option value="30" ${autoRefreshSec === 30 ? 'selected' : ''}>Every 30 seconds</option>
+                <option value="60" ${autoRefreshSec === 60 ? 'selected' : ''}>Every 1 minute (default)</option>
+                <option value="120" ${autoRefreshSec === 120 ? 'selected' : ''}>Every 2 minutes</option>
+                <option value="300" ${autoRefreshSec === 300 ? 'selected' : ''}>Every 5 minutes</option>
+                <option value="0" ${autoRefreshSec === 0 ? 'selected' : ''}>Off (manual refresh only)</option>
+              </select>
+              <span class="taro-muted gh-small">Uses GitHub ETag checks so unchanged refreshes (304) cost 0 API requests.</span>
+            </label>
             ${taro.context.canEdit ? `
               <label class="gh-field">
                 <span class="gh-small gh-strong">Default repository (for Note/Board actions)</span>
@@ -267,6 +284,13 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
           btn.disabled = false;
         }
       });
+    });
+
+    root.querySelector<HTMLSelectElement>('#gh-adv-autorefresh')?.addEventListener('change', async (ev) => {
+      const val = Number((ev.target as HTMLSelectElement).value);
+      userCfg = { ...userCfg, auto_refresh_sec: val };
+      await taro.config.setUser({ auto_refresh_sec: val });
+      await taro.ui.toast(val > 0 ? `Auto-refresh set to every ${val}s.` : 'Auto-refresh turned off.', 'success');
     });
 
     root.querySelector('#gh-save-adv-btn')?.addEventListener('click', async () => {
