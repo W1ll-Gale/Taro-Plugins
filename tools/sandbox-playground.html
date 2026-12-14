@@ -6,37 +6,38 @@
 <title>Taro Plugin Playground (Local Sandbox Simulator)</title>
 <style>
   :root {
-    --bg: #020617;
-    --panel: #0f172a;
-    --panel2: #1e293b;
-    --border: #1e293b;
-    --text: #f1f5f9;
-    --muted: #94a3b8;
-    --accent: #10b981;
+    --bg: #0c0a09;
+    --panel: #1c1917;
+    --panel2: #292524;
+    --border: #44403c;
+    --text: #f5f5f4;
+    --muted: #a8a29e;
+    --accent: #159a5f;
+    --code-bg: #141211;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); font-size: 13px; }
-  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--panel); }
+  body { margin: 0; font-family: 'Nunito', system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); font-size: 13px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--panel2); background: var(--panel); }
   header h1 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
-  .pill { font-family: ui-monospace, monospace; font-size: 11px; padding: 2px 7px; border-radius: 6px; background: var(--panel2); color: #38bdf8; }
+  .pill { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; padding: 2px 7px; border-radius: 6px; background: var(--panel2); color: #7cc7ff; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  select, button, input { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid #334155; border-radius: 8px; padding: 5px 10px; }
+  select, button, input { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 5px 10px; }
   button { cursor: pointer; font-weight: 600; }
-  button.primary { background: var(--accent); border-color: transparent; color: #022c22; }
+  button.primary { background: var(--accent); border-color: transparent; color: #ffffff; }
   main { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px; padding: 14px; min-height: calc(100vh - 58px); }
   @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; }
-  .card-head { padding: 10px 14px; border-bottom: 1px solid var(--border); font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .card { background: var(--panel); border: 1px solid var(--panel2); border-radius: 16px; overflow: hidden; display: flex; flex-direction: column; }
+  .card-head { padding: 10px 14px; border-bottom: 1px solid var(--panel2); font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .card-body { padding: 14px; flex: 1; overflow: auto; }
   iframe { width: 100%; min-height: 360px; border: 0; border-radius: 10px; background: transparent; }
   .section { margin-bottom: 16px; }
   .section h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
   .btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
-  pre.log { margin: 0; font-family: ui-monospace, monospace; font-size: 11px; white-space: pre-wrap; word-break: break-word; background: #020617; border: 1px solid var(--border); border-radius: 10px; padding: 10px; max-height: 260px; overflow: auto; }
+  pre.log { margin: 0; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; white-space: pre-wrap; word-break: break-word; background: var(--code-bg); border: 1px solid #332f2c; border-radius: 12px; padding: 10px; max-height: 260px; overflow: auto; }
   .toast-bar { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 6px; z-index: 50; }
-  .toast { padding: 8px 12px; border-radius: 10px; background: #1e293b; border: 1px solid #334155; font-size: 12px; }
-  .toast.success { border-color: #10b981; color: #6ee7b7; }
-  .toast.error { border-color: #f43f5e; color: #fda4af; }
+  .toast { padding: 8px 12px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--border); font-size: 12px; }
+  .toast.success { border-color: #159a5f; color: #6be3a9; }
+  .toast.error { border-color: #de3a1a; color: #ff8f73; }
 </style>
 </head>
 <body>
@@ -58,7 +59,7 @@
         <option value="light">Light</option>
       </select>
     </label>
-    <label>Accent <input id="accentInput" type="color" value="#10b981" style="padding:2px;height:30px;width:42px" /></label>
+    <label>Accent <input id="accentInput" type="color" value="#159a5f" style="padding:2px;height:30px;width:42px" /></label>
     <button id="reloadBtn" class="primary">Reload bundle</button>
   </div>
 </header>
@@ -113,27 +114,40 @@
     userStorage: {},
     itemData: {},
     itemMeta: { searchText: '', summary: '' },
+    pluginItems: { 'custom-item-1': {} },
+    pluginItemMeta: { 'custom-item-1': { searchText: '', summary: '' } },
     items: [
       { id: 'list-1', kind: 'tasklist', title: 'Project Tasks', icon: '📋', parentId: null, pinned: true, createdAt: new Date().toISOString() },
-      { id: 'cal-1', kind: 'calendar', title: 'Semester Calendar', icon: '📅', parentId: null, pinned: false, createdAt: new Date().toISOString() },
-      { id: 'note-1', kind: 'note', title: 'Course Notes', icon: '📝', parentId: null, pinned: false, createdAt: new Date().toISOString() },
-      { id: 'sheet-1', kind: 'sheet', title: 'Grades Tracker', icon: '📊', parentId: null, pinned: false, createdAt: new Date().toISOString() },
-      { id: 'board-1', kind: 'board', title: 'Study Board', icon: '🎨', parentId: null, pinned: false, createdAt: new Date().toISOString() },
+      { id: 'cal-1', kind: 'calendar', title: 'Schedule', icon: '📅', parentId: null, pinned: false, createdAt: new Date().toISOString() },
+      { id: 'note-1', kind: 'note', title: 'Project Notes', icon: '📝', parentId: null, pinned: false, createdAt: new Date().toISOString() },
+      { id: 'sheet-1', kind: 'sheet', title: 'Tracker', icon: '📊', parentId: null, pinned: false, createdAt: new Date().toISOString() },
+      { id: 'board-1', kind: 'board', title: 'Overview Board', icon: '🎨', parentId: null, pinned: false, createdAt: new Date().toISOString() },
     ],
+    sections: {
+      'list-1': [
+        { id: 'sec-1', name: 'Backlog', order: 'a0' },
+        { id: 'sec-2', name: 'In Progress', order: 'a1' },
+      ],
+    },
     tasks: {
       'list-1': [
-        { id: 't1', title: 'Read Week 4 lecture slides', description: '', status: 'todo', priority: 'medium', due_date: '2026-12-16', labels: [] },
-        { id: 't2', title: 'Submit lab worksheet', description: 'Upload PDF', status: 'done', priority: 'high', due_date: '2026-12-13', labels: [{ id: 'l1', name: 'COMP2041', color: '#0ea5e9' }] },
+        { id: 't1', title: 'Review API specification', description: '', status: 'todo', priority: 'medium', due_date: '2026-12-16', due_time: null, section_id: 'sec-1', labels: [] },
+        { id: 't2', title: 'Ship milestone release', description: 'Tag and publish', status: 'done', priority: 'high', due_date: '2026-12-13', due_time: '17:00', section_id: 'sec-2', labels: [{ id: 'l1', name: 'Release', color: '#0ea5e9' }] },
+      ],
+    },
+    calendars: {
+      'cal-1': [
+        { id: 'default', name: 'Personal', colour: '#159a5f', kind: 'local', readOnly: false },
       ],
     },
     events: {
       'cal-1': [
-        { id: 'e1', calendarId: 'default', title: 'Tutorial', start: '2026-12-15T10:00:00.000Z', end: '2026-12-15T11:00:00.000Z', allDay: false },
+        { id: 'e1', calendarId: 'default', title: 'Weekly review', start: '2026-12-15T10:00:00.000Z', end: '2026-12-15T11:00:00.000Z', allDay: false },
       ],
     },
-    notes: { 'note-1': '# Course Notes\n\nInitial note content.' },
-    sheets: { 'sheet-1': [{ id: 's1', name: 'Sheet 1', rows: [['Course', 'Mark'], ['COMP2041', '88']] }] },
-    boards: { 'board-1': [{ id: 'b1', type: 'note', x: 80, y: 80, w: 220, h: 140, text: 'Exam revision checklist' }] },
+    notes: { 'note-1': '# Project Notes\n\nInitial note content.' },
+    sheets: { 'sheet-1': [{ id: 's1', name: 'Sheet 1', rows: [['Item', 'Status'], ['Setup', 'Done']] }] },
+    boards: { 'board-1': [{ id: 'b1', type: 'note', x: 80, y: 80, w: 220, h: 140, text: 'Checklist note' }] },
   };
 
   let currentBundle = null;
@@ -166,11 +180,11 @@
 
   function getThemeTokens() {
     const mode = document.getElementById('themeSelect').value === 'light' ? 'light' : 'dark';
-    const accent = document.getElementById('accentInput').value || '#10b981';
+    const accent = document.getElementById('accentInput').value || '#159a5f';
     if (mode === 'light') {
-      return { mode, bg: '#f8fafc', surface: '#ffffff', surface2: '#f1f5f9', text: '#0f172a', muted: '#64748b', border: '#e2e8f0', accent, danger: '#e11d48', radiusPx: 12, fontSans: 'system-ui, sans-serif', fontMono: 'ui-monospace, monospace' };
+      return { mode, bg: '#f6f7f9', surface: '#ffffff', surface2: '#eef0f3', text: '#11141a', muted: '#5c636f', border: '#dee1e6', accent, danger: '#de3a1a', radiusPx: 12, fontSans: 'system-ui, sans-serif', fontMono: 'ui-monospace, monospace' };
     }
-    return { mode, bg: '#020617', surface: '#0f172a', surface2: '#1e293b', text: '#f1f5f9', muted: '#94a3b8', border: '#1e293b', accent, danger: '#f43f5e', radiusPx: 12, fontSans: 'system-ui, sans-serif', fontMono: 'ui-monospace, monospace' };
+    return { mode, bg: '#0c0a09', surface: '#1c1917', surface2: '#292524', text: '#f5f5f4', muted: '#a8a29e', border: '#44403c', accent, danger: '#fa5130', radiusPx: 12, fontSans: 'system-ui, sans-serif', fontMono: 'ui-monospace, monospace' };
   }
 
   function escapeClose(src, tag) {
@@ -185,7 +199,7 @@
     const sdk = `
 (function(){
   var INIT=${initJson}, TOKEN=INIT.token, ctx=INIT.context, theme=ctx.theme, reqId=1, pending=new Map();
-  var themeListeners=new Set(), itemListeners=new Set(), cmds=new Map(), actions=new Map(), events=new Map(), scheds=new Map(), tools=new Map(), renderFn=null, rendered=false;
+  var themeListeners=new Set(), itemListeners=new Set(), storageListeners=new Set(), configListeners=new Set(), cmds=new Map(), actions=new Map(), events=new Map(), scheds=new Map(), tools=new Map(), renderFn=null, rendered=false;
   function post(m){ window.parent.postMessage(Object.assign({__taroPlugin:1,token:TOKEN},m),'*'); }
   function rpc(method, params){ return new Promise(function(res,rej){ var id='r'+(reqId++); pending.set(id,{res:res,rej:rej}); post({kind:'rpc_req',id:id,method:method,params:params||{}}); }); }
   function applyTheme(nt){ theme=nt; ctx.theme=nt; var r=document.documentElement; r.style.colorScheme=nt.mode; r.style.setProperty('--taro-bg',nt.bg); r.style.setProperty('--taro-surface',nt.surface); r.style.setProperty('--taro-surface-2',nt.surface2); r.style.setProperty('--taro-text',nt.text); r.style.setProperty('--taro-muted',nt.muted); r.style.setProperty('--taro-border',nt.border); r.style.setProperty('--taro-accent',nt.accent); r.style.setProperty('--taro-danger',nt.danger); r.style.setProperty('--taro-radius',nt.radiusPx+'px'); themeListeners.forEach(function(fn){ try{fn(nt);}catch(e){} }); }
@@ -195,6 +209,8 @@
     if(d.kind==='rpc_res'){ var p=pending.get(d.id); if(!p)return; pending.delete(d.id); d.ok?p.res(d.result):p.rej(new Error(d.error||'RPC failed')); }
     else if(d.kind==='host_theme'){ applyTheme(d.theme); }
     else if(d.kind==='host_item_data'){ itemListeners.forEach(function(fn){ try{fn(d.data);}catch(e){} }); }
+    else if(d.kind==='host_storage_change'){ storageListeners.forEach(function(fn){ try{fn({scope:d.scope});}catch(e){} }); }
+    else if(d.kind==='host_config_change'){ configListeners.forEach(function(fn){ try{fn({scope:d.scope});}catch(e){} }); }
     else if(d.kind==='host_invoke'){
       var h = d.target==='command'?cmds.get(d.name):d.target==='itemAction'?actions.get(d.name):d.target==='event'?events.get(d.name):d.target==='schedule'?scheds.get(d.name):tools.get(d.name);
       if(!h){ post({kind:'invoke_res',id:d.id,ok:false,error:'No handler registered for '+d.target+':'+d.name}); return; }
@@ -203,21 +219,23 @@
   });
   window.taro = Object.freeze({
     apiVersion: 1, context: ctx,
-    ui: { toast: (m,tone)=>rpc('ui.toast',{message:m,tone:tone||'info'}), confirm:(m)=>rpc('ui.confirm',{message:m}), openItem:(id)=>rpc('ui.openItem',{itemId:id}), setHeight:(h)=>post({kind:'ui_height',height:Number(h)||0}) },
+    ui: { toast: (m,tone)=>rpc('ui.toast',{message:m,tone:tone||'info'}), confirm:(m)=>rpc('ui.confirm',{message:m}), openItem:(id)=>rpc('ui.openItem',{itemId:id}), openExternal:(url)=>rpc('ui.openExternal',{url:url}), setHeight:(h)=>post({kind:'ui_height',height:Number(h)||0}) },
     theme: { get:()=>Object.assign({},theme), onChange:(fn)=>{ themeListeners.add(fn); return ()=>themeListeners.delete(fn); } },
-    config: { getWorkspace:()=>rpc('config.getWorkspace'), getUser:()=>rpc('config.getUser'), setWorkspace:(p)=>rpc('config.setWorkspace',{patch:p}), setUser:(p)=>rpc('config.setUser',{patch:p}), hasSecret:(k)=>rpc('config.hasSecret',{key:k}), readSecret:(k)=>rpc('config.readSecret',{key:k}) },
+    config: { getWorkspace:()=>rpc('config.getWorkspace'), getUser:()=>rpc('config.getUser'), setWorkspace:(p)=>rpc('config.setWorkspace',{patch:p}), setUser:(p)=>rpc('config.setUser',{patch:p}), hasSecret:(k)=>rpc('config.hasSecret',{key:k}), readSecret:(k)=>rpc('config.readSecret',{key:k}), onChange:(fn)=>{ configListeners.add(fn); return ()=>configListeners.delete(fn); } },
     storage: {
       workspace: { get:(k)=>rpc('storage.workspace.get',{key:k}), set:(k,v)=>rpc('storage.workspace.set',{key:k,value:v}), delete:(k)=>rpc('storage.workspace.delete',{key:k}), list:()=>rpc('storage.workspace.list') },
       user: { get:(k)=>rpc('storage.user.get',{key:k}), set:(k,v)=>rpc('storage.user.set',{key:k,value:v}), delete:(k)=>rpc('storage.user.delete',{key:k}), list:()=>rpc('storage.user.list') },
+      onChange:(fn)=>{ storageListeners.add(fn); return ()=>storageListeners.delete(fn); },
     },
     net: { fetch:(url,o)=>rpc('net.fetch',Object.assign({url:url},o||{})) },
     workspace: {
       listItems:(f)=>rpc('workspace.listItems',f||{}), getItem:(id)=>rpc('workspace.getItem',{itemId:id}), createItem:(i)=>rpc('workspace.createItem',i),
-      tasks: { list:(l)=>rpc('workspace.tasks.list',{listId:l}), add:(l,i)=>rpc('workspace.tasks.add',{listId:l,input:i}), update:(l,t,p)=>rpc('workspace.tasks.update',{listId:l,taskId:t,patch:p}), complete:(l,t,d)=>rpc('workspace.tasks.complete',{listId:l,taskId:t,done:d}), remove:(l,t)=>rpc('workspace.tasks.remove',{listId:l,taskId:t}) },
-      calendar: { listEvents:(c,r)=>rpc('workspace.calendar.listEvents',Object.assign({calendarId:c},r||{})), addEvent:(c,i)=>rpc('workspace.calendar.addEvent',{calendarId:c,input:i}), updateEvent:(c,e,p)=>rpc('workspace.calendar.updateEvent',{calendarId:c,eventId:e,patch:p}), removeEvent:(c,e)=>rpc('workspace.calendar.removeEvent',{calendarId:c,eventId:e}) },
+      tasks: { list:(l)=>rpc('workspace.tasks.list',{listId:l}), listSections:(l)=>rpc('workspace.tasks.listSections',{listId:l}), addSection:(l,n)=>rpc('workspace.tasks.addSection',{listId:l,name:n}), add:(l,i)=>rpc('workspace.tasks.add',{listId:l,input:i}), update:(l,t,p)=>rpc('workspace.tasks.update',{listId:l,taskId:t,patch:p}), complete:(l,t,d)=>rpc('workspace.tasks.complete',{listId:l,taskId:t,done:d}), remove:(l,t)=>rpc('workspace.tasks.remove',{listId:l,taskId:t}) },
+      calendar: { listCalendars:(c)=>rpc('workspace.calendar.listCalendars',{calendarId:c}), addCalendar:(c,i)=>rpc('workspace.calendar.addCalendar',{calendarId:c,input:i}), listEvents:(c,r)=>rpc('workspace.calendar.listEvents',Object.assign({calendarId:c},r||{})), addEvent:(c,i)=>rpc('workspace.calendar.addEvent',{calendarId:c,input:i}), updateEvent:(c,e,p)=>rpc('workspace.calendar.updateEvent',{calendarId:c,eventId:e,patch:p}), removeEvent:(c,e)=>rpc('workspace.calendar.removeEvent',{calendarId:c,eventId:e}) },
       notes: { readText:(n)=>rpc('workspace.notes.readText',{noteId:n}), appendText:(n,t)=>rpc('workspace.notes.appendText',{noteId:n,text:t}), replaceText:(n,m)=>rpc('workspace.notes.replaceText',{noteId:n,markdown:m}) },
       sheets: { listSheets:(s)=>rpc('workspace.sheets.listSheets',{sheetId:s}), readRange:(s,n,r)=>rpc('workspace.sheets.readRange',{sheetId:s,sheetNameOrId:n,range:r}), setCell:(s,n,r,c,v)=>rpc('workspace.sheets.setCell',{sheetId:s,sheetNameOrId:n,row:r,col:c,value:v}) },
       boards: { listElements:(b)=>rpc('workspace.boards.listElements',{boardId:b}), addNote:(b,i)=>rpc('workspace.boards.addNote',{boardId:b,input:i}) },
+      pluginItems: { getData:(id)=>rpc('workspace.pluginItems.getData',{itemId:id}), setData:(id,p)=>rpc('workspace.pluginItems.setData',{itemId:id,patch:p}), setMeta:(id,m)=>rpc('workspace.pluginItems.setMeta',Object.assign({itemId:id},m||{})) },
     },
     item: { getData:()=>rpc('item.getData'), setData:(p)=>rpc('item.setData',{patch:p}), setSearchText:(t)=>rpc('item.setSearchText',{text:t}), setSummary:(s)=>rpc('item.setSummary',{summary:s}), onDataChange:(fn)=>{ itemListeners.add(fn); return ()=>itemListeners.delete(fn); } },
     register: { onCommand:(id,fn)=>cmds.set(id,fn), onItemAction:(id,fn)=>actions.set(id,fn), onEvent:(n,fn)=>events.set(n,fn), onSchedule:(id,fn)=>scheds.set(id,fn), onSproutTool:(n,fn)=>tools.set(n,fn), onRender:(fn)=>{ renderFn=fn; runRender(); } },
@@ -232,28 +250,75 @@
     if (method === 'ui.toast') { showToast(params.message, params.tone); return { ok: true }; }
     if (method === 'ui.confirm') return window.confirm(params.message);
     if (method === 'ui.openItem') { showToast('Open item: ' + params.itemId, 'info'); return { ok: true }; }
+    if (method === 'ui.openExternal') {
+      const parsed = new URL(String(params.url || ''));
+      if (parsed.protocol !== 'https:' && parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1') {
+        throw new Error('Only HTTPS URLs can be opened externally.');
+      }
+      showToast('Open external: ' + parsed.href, 'info');
+      window.open(parsed.href, '_blank', 'noopener,noreferrer');
+      return { ok: true, url: parsed.href };
+    }
     if (method === 'config.getWorkspace') return { ...mockState.workspaceConfig };
     if (method === 'config.getUser') return { ...mockState.userConfig };
-    if (method === 'config.setWorkspace') { Object.assign(mockState.workspaceConfig, params.patch); return { ok: true }; }
-    if (method === 'config.setUser') { Object.assign(mockState.userConfig, params.patch); return { ok: true }; }
+    if (method === 'config.setWorkspace') {
+      Object.assign(mockState.workspaceConfig, params.patch);
+      currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_config_change', scope: 'workspace' }, '*');
+      return { ok: true };
+    }
+    if (method === 'config.setUser') {
+      Object.assign(mockState.userConfig, params.patch);
+      currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_config_change', scope: 'user' }, '*');
+      return { ok: true };
+    }
     if (method === 'config.hasSecret') return Boolean(mockState.secrets[params.key]);
     if (method === 'config.readSecret') return mockState.secrets[params.key] ?? null;
     if (method === 'storage.workspace.get') return mockState.workspaceStorage[params.key] ?? null;
-    if (method === 'storage.workspace.set') { mockState.workspaceStorage[params.key] = params.value; return { ok: true }; }
-    if (method === 'storage.workspace.delete') { delete mockState.workspaceStorage[params.key]; return { ok: true }; }
+    if (method === 'storage.workspace.set') {
+      mockState.workspaceStorage[params.key] = params.value;
+      currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_storage_change', scope: 'workspace' }, '*');
+      return { ok: true };
+    }
+    if (method === 'storage.workspace.delete') {
+      delete mockState.workspaceStorage[params.key];
+      currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_storage_change', scope: 'workspace' }, '*');
+      return { ok: true };
+    }
     if (method === 'storage.workspace.list') return Object.keys(mockState.workspaceStorage);
     if (method === 'storage.user.get') return mockState.userStorage[params.key] ?? null;
-    if (method === 'storage.user.set') { mockState.userStorage[params.key] = params.value; return { ok: true }; }
-    if (method === 'storage.user.delete') { delete mockState.userStorage[params.key]; return { ok: true }; }
+    if (method === 'storage.user.set') {
+      mockState.userStorage[params.key] = params.value;
+      currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_storage_change', scope: 'user' }, '*');
+      return { ok: true };
+    }
+    if (method === 'storage.user.delete') {
+      delete mockState.userStorage[params.key];
+      currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_storage_change', scope: 'user' }, '*');
+      return { ok: true };
+    }
     if (method === 'storage.user.list') return Object.keys(mockState.userStorage);
     if (method === 'item.getData') return { ...mockState.itemData };
     if (method === 'item.setData') {
       Object.assign(mockState.itemData, params.patch);
+      mockState.pluginItems['custom-item-1'] = { ...mockState.itemData };
       currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_item_data', data: { ...mockState.itemData } }, '*');
       return { ok: true };
     }
     if (method === 'item.setSearchText') { mockState.itemMeta.searchText = params.text; return { ok: true }; }
     if (method === 'item.setSummary') { mockState.itemMeta.summary = params.summary; return { ok: true }; }
+    if (method === 'workspace.pluginItems.getData') return { ...(mockState.pluginItems[params.itemId] || {}) };
+    if (method === 'workspace.pluginItems.setData') {
+      mockState.pluginItems[params.itemId] = { ...(mockState.pluginItems[params.itemId] || {}), ...(params.patch || {}) };
+      if (params.itemId === 'custom-item-1') {
+        Object.assign(mockState.itemData, params.patch || {});
+        currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_item_data', data: { ...mockState.itemData } }, '*');
+      }
+      return { ok: true };
+    }
+    if (method === 'workspace.pluginItems.setMeta') {
+      mockState.pluginItemMeta[params.itemId] = { ...(mockState.pluginItemMeta[params.itemId] || {}), searchText: params.searchText, summary: params.summary };
+      return { ok: true };
+    }
     if (method === 'workspace.listItems') return mockState.items.filter((i) => !params.kind || i.kind === params.kind);
     if (method === 'workspace.getItem') return mockState.items.find((i) => i.id === params.itemId) || null;
     if (method === 'workspace.createItem') {
@@ -262,16 +327,62 @@
       return { id, kind: params.kind, title: params.title };
     }
     if (method === 'workspace.tasks.list') return mockState.tasks[params.listId] || [];
+    if (method === 'workspace.tasks.listSections') return mockState.sections[params.listId] || [];
+    if (method === 'workspace.tasks.addSection') {
+      const id = 'sec-' + Math.random().toString(36).slice(2, 7);
+      mockState.sections[params.listId] = mockState.sections[params.listId] || [];
+      mockState.sections[params.listId].push({ id, name: params.name, order: 'z' + mockState.sections[params.listId].length });
+      return { id, name: params.name };
+    }
     if (method === 'workspace.tasks.add') {
       const id = 't-' + Math.random().toString(36).slice(2, 7);
       mockState.tasks[params.listId] = mockState.tasks[params.listId] || [];
-      mockState.tasks[params.listId].push({ id, status: 'todo', priority: 'none', labels: [], ...params.input });
+      const inp = params.input || {};
+      mockState.tasks[params.listId].push({
+        id,
+        status: 'todo',
+        priority: inp.priority || 'none',
+        title: inp.title,
+        description: inp.description || '',
+        due_date: inp.dueDate ?? inp.due_date ?? null,
+        due_time: inp.dueTime ?? inp.due_time ?? null,
+        section_id: inp.sectionId ?? null,
+        labels: inp.labels || [],
+      });
       return { id };
+    }
+    if (method === 'workspace.tasks.update') {
+      const t = (mockState.tasks[params.listId] || []).find((x) => x.id === params.taskId);
+      if (t && params.patch) {
+        if ('title' in params.patch) t.title = params.patch.title;
+        if ('description' in params.patch) t.description = params.patch.description;
+        if ('dueDate' in params.patch) t.due_date = params.patch.dueDate;
+        else if ('due_date' in params.patch) t.due_date = params.patch.due_date;
+        if ('dueTime' in params.patch) t.due_time = params.patch.dueTime;
+        else if ('due_time' in params.patch) t.due_time = params.patch.due_time;
+        if ('priority' in params.patch) t.priority = params.patch.priority;
+        if ('sectionId' in params.patch) t.section_id = params.patch.sectionId;
+        if (Array.isArray(params.patch.labels)) t.labels = params.patch.labels;
+      }
+      return { ok: true };
     }
     if (method === 'workspace.tasks.complete') {
       const t = (mockState.tasks[params.listId] || []).find((x) => x.id === params.taskId);
       if (t) t.status = params.done === false ? 'todo' : 'done';
       return { ok: true, done: t?.status === 'done' };
+    }
+    if (method === 'workspace.tasks.remove') {
+      mockState.tasks[params.listId] = (mockState.tasks[params.listId] || []).filter((x) => x.id !== params.taskId);
+      return { ok: true };
+    }
+    if (method === 'workspace.calendar.listCalendars') return mockState.calendars[params.calendarId] || [];
+    if (method === 'workspace.calendar.addCalendar') {
+      const id = 'cal-' + Math.random().toString(36).slice(2, 7);
+      const inp = params.input || {};
+      const colour = inp.colour || inp.color || '#159a5f';
+      mockState.calendars[params.calendarId] = mockState.calendars[params.calendarId] || [];
+      mockState.calendars[params.calendarId].push({ id, name: inp.name, colour, kind: 'local', readOnly: false });
+      return { id, name: inp.name, colour };
     }
     if (method === 'workspace.calendar.listEvents') return mockState.events[params.calendarId] || [];
     if (method === 'workspace.calendar.addEvent') {

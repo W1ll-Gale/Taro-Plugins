@@ -6,7 +6,7 @@
     {
       "id": "org.taro.hello",
       "name": "Hello Taro",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Minimal reference plugin exercising custom item kinds, Home widgets, commands, item actions, workspace events, schedules, and Sprout tools.",
       "author": "Taro Contributors",
       "icon": "🧩",

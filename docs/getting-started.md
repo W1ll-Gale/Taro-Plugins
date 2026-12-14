@@ -11,10 +11,14 @@ This guide takes you from zero to a working Taro plugin in five minutes.
 ## 1. Scaffold a plugin
 
 ```bash
+# Plain JavaScript (zero dependencies)
 npm run new -- com.yourname.my-plugin --dir plugins/my-plugin
+
+# Multi-file TypeScript (bundled to plugin.js via esbuild; run npm install once)
+npm run new -- com.yourname.my-plugin --ts --dir plugins/my-plugin
 ```
 
-This creates three files:
+A plain JS plugin creates three files:
 
 ```text
 plugins/my-plugin/
@@ -23,7 +27,7 @@ plugins/my-plugin/
 └── styles.css      # Optional CSS using Taro's --taro-* theme variables
 ```
 
-If you prefer TypeScript, React, or third-party libraries, point your bundler (esbuild, Vite, Rollup) to emit a single `plugin.js` (IIFE or classic script) and reference `@taro/plugin-sdk` (`sdk/index.d.ts`) for full type safety.
+A TypeScript plugin puts modules under `src/index.ts` and references `sdk/index.d.ts` for full type safety. `npm run build -- plugins/my-plugin` (as well as `dev`, `pack`, `validate`, and `build:pages`) automatically bundles `src/index.ts` into a single browser IIFE `plugin.js`.
 
 ## 2. Run the local dev server and Playground
 

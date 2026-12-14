@@ -13,6 +13,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
+      - name: Install dev dependencies (esbuild)
+        run: npm ci
       - name: Validate plugins and registry
         run: npm run validate
       - name: Run CLI and schema tests

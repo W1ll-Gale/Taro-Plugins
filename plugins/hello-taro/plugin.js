@@ -64,31 +64,40 @@ taro.register.onRender(async ({ root, context }) => {
   const showTimestamps = userCfg.show_timestamps !== false;
 
   if (context.mode === 'widget') {
-    const summary = (await taro.storage.user.get('lastSummary')) || (await computeSummary());
-    const checkIns = Number((await taro.storage.user.get('checkIns')) || 0);
-    const lastTask = await taro.storage.user.get('lastCompletedTask');
+    async function renderWidget() {
+      const latestWsCfg = await taro.config.getWorkspace();
+      const latestUserCfg = await taro.config.getUser();
+      const widgetGreeting = String(latestWsCfg.greeting || 'Welcome to Hello Taro');
+      const widgetShowTs = latestUserCfg.show_timestamps !== false;
+      const summary = (await taro.storage.user.get('lastSummary')) || (await computeSummary());
+      const checkIns = Number((await taro.storage.user.get('checkIns')) || 0);
+      const lastTask = await taro.storage.user.get('lastCompletedTask');
 
-    root.innerHTML = `
-      <div class="hello-widget">
-        <div class="hello-row">
-          <div>
-            <div class="hello-title">${esc(greeting)}</div>
-            <div class="taro-muted hello-sub">${summary.totalItems} workspace item(s) · ${checkIns} check-in(s)</div>
+      root.innerHTML = `
+        <div class="hello-widget">
+          <div class="hello-row">
+            <div>
+              <div class="hello-title">${esc(widgetGreeting)}</div>
+              <div class="taro-muted hello-sub">${summary.totalItems} workspace item(s) · ${checkIns} check-in(s)</div>
+            </div>
+            <button type="button" id="hello-widget-checkin" class="taro-btn taro-btn-primary">Check in</button>
           </div>
-          <button type="button" id="hello-widget-checkin" class="taro-btn taro-btn-primary">Check in</button>
+          ${lastTask ? `<div class="hello-meta">Last completed task: <strong>${esc(lastTask.title)}</strong></div>` : ''}
+          ${widgetShowTs && summary.updatedAt ? `<div class="taro-muted hello-time">Updated ${new Date(summary.updatedAt).toLocaleTimeString()}</div>` : ''}
         </div>
-        ${lastTask ? `<div class="hello-meta">Last completed task: <strong>${esc(lastTask.title)}</strong></div>` : ''}
-        ${showTimestamps && summary.updatedAt ? `<div class="taro-muted hello-time">Updated ${new Date(summary.updatedAt).toLocaleTimeString()}</div>` : ''}
-      </div>
-    `;
-    root.querySelector('#hello-widget-checkin')?.addEventListener('click', async () => {
-      const next = await computeSummary();
-      await taro.storage.user.set('checkIns', checkIns + 1);
-      await taro.storage.user.set('lastSummary', next);
-      await taro.ui.toast('Check-in recorded.', 'success');
-      location.reload();
-    });
-    taro.ui.setHeight(Math.max(140, root.scrollHeight + 12));
+      `;
+      root.querySelector('#hello-widget-checkin')?.addEventListener('click', async () => {
+        const next = await computeSummary();
+        await taro.storage.user.set('checkIns', checkIns + 1);
+        await taro.storage.user.set('lastSummary', next);
+        await taro.ui.toast('Check-in recorded.', 'success');
+      });
+      taro.ui.setHeight(Math.max(140, root.scrollHeight + 12));
+    }
+
+    await renderWidget();
+    taro.storage.onChange(() => { void renderWidget(); });
+    taro.config.onChange(() => { void renderWidget(); });
     return;
   }
 

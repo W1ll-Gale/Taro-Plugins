@@ -234,6 +234,12 @@ export interface WorkspaceItemSummary {
   createdAt: string;
 }
 
+export interface WorkspaceTaskSection {
+  id: string;
+  name: string;
+  order: string;
+}
+
 export interface WorkspaceTask {
   id: string;
   title: string;
@@ -241,9 +247,18 @@ export interface WorkspaceTask {
   status: 'todo' | 'in_progress' | 'done';
   priority: 'none' | 'low' | 'medium' | 'high' | 'urgent';
   due_date?: string | null;
+  due_time?: string | null;
   completed_at?: string | null;
-  sectionId?: string | null;
+  section_id?: string | null;
   labels: Array<{ id: string; name: string; color: string }>;
+}
+
+export interface WorkspaceCalendarSource {
+  id: string;
+  name: string;
+  colour: string;
+  kind: 'local' | 'ics' | 'workspace';
+  readOnly: boolean;
 }
 
 export interface WorkspaceCalendarEvent {
@@ -256,6 +271,8 @@ export interface WorkspaceCalendarEvent {
   allDay?: boolean;
   location?: string;
   notes?: string;
+  colour?: string;
+  timeZone?: string;
 }
 
 export interface WorkspaceSheetMeta {
@@ -287,6 +304,8 @@ export interface TaroPluginSdk {
     toast(message: string, tone?: 'info' | 'success' | 'error'): Promise<{ ok: true }>;
     confirm(message: string): Promise<boolean>;
     openItem(itemId: string): Promise<{ ok: true }>;
+    /** Open an HTTPS URL in a new browser tab (host-mediated; sandbox blocks raw popups). */
+    openExternal(url: string): Promise<{ ok: true; url: string }>;
     /** Resize the iframe height in pixels (for widget and settings views). */
     setHeight(heightPx: number): void;
   };
@@ -302,6 +321,8 @@ export interface TaroPluginSdk {
     hasSecret(key: string): Promise<boolean>;
     /** Requires explicit `secrets:read` permission. Prefer `{{secret:key}}` in `taro.net.fetch`. */
     readSecret(key: string): Promise<string | null>;
+    /** Fires live in mounted UI surfaces when workspace or personal plugin settings change. */
+    onChange(cb: (event: { scope: 'user' | 'workspace' }) => void): () => void;
   };
   storage: {
     /** Encrypted Yjs KV map shared with workspace members. Requires `storage:workspace`. */
@@ -318,6 +339,8 @@ export interface TaroPluginSdk {
       delete(key: string): Promise<{ ok: true }>;
       list(): Promise<string[]>;
     };
+    /** Fires live in mounted UI surfaces when personal or workspace plugin storage changes. */
+    onChange(cb: (event: { scope: 'user' | 'workspace' }) => void): () => void;
   };
   net: {
     /** Requires `net` (and `net:relay` if using Taro's stateless CORS relay). */
@@ -329,6 +352,8 @@ export interface TaroPluginSdk {
     createItem(input: { kind: string; title: string; parentId?: string | null }): Promise<{ id: string; kind: string; title: string }>;
     tasks: {
       list(listId: string): Promise<WorkspaceTask[]>;
+      listSections(listId: string): Promise<WorkspaceTaskSection[]>;
+      addSection(listId: string, name: string): Promise<{ id: string; name: string }>;
       add(
         listId: string,
         input: {
@@ -336,6 +361,9 @@ export interface TaroPluginSdk {
           description?: string;
           dueDate?: string;
           due_date?: string;
+          dueTime?: string;
+          due_time?: string;
+          isToday?: boolean;
           priority?: 'none' | 'low' | 'medium' | 'high' | 'urgent';
           sectionId?: string | null;
           labels?: Array<{ name: string; color?: string }>;
@@ -344,16 +372,39 @@ export interface TaroPluginSdk {
       update(
         listId: string,
         taskId: string,
-        patch: { title?: string; description?: string; due_date?: string | null; priority?: string; sectionId?: string | null }
+        patch: {
+          title?: string;
+          description?: string;
+          dueDate?: string | null;
+          due_date?: string | null;
+          dueTime?: string | null;
+          due_time?: string | null;
+          priority?: string;
+          sectionId?: string | null;
+          labels?: Array<{ name: string; color?: string }>;
+        }
       ): Promise<{ ok: true }>;
       complete(listId: string, taskId: string, done?: boolean): Promise<{ ok: true; done: boolean }>;
       remove(listId: string, taskId: string): Promise<{ ok: true }>;
     };
     calendar: {
+      listCalendars(calendarId: string): Promise<WorkspaceCalendarSource[]>;
+      addCalendar(calendarId: string, input: { name: string; colour?: string; color?: string }): Promise<{ id: string; name: string; colour: string }>;
       listEvents(calendarId: string, range?: { from?: string; to?: string }): Promise<WorkspaceCalendarEvent[]>;
       addEvent(
         calendarId: string,
-        input: { title: string; start: string; end?: string; allDay?: boolean; location?: string; notes?: string; calendarId?: string }
+        input: {
+          title: string;
+          start: string;
+          end?: string;
+          allDay?: boolean;
+          location?: string;
+          notes?: string;
+          calendarId?: string;
+          colour?: string;
+          color?: string;
+          timeZone?: string;
+        }
       ): Promise<{ id: string }>;
       updateEvent(calendarId: string, eventId: string, patch: Partial<WorkspaceCalendarEvent>): Promise<{ ok: true }>;
       removeEvent(calendarId: string, eventId: string): Promise<{ ok: true }>;
@@ -371,6 +422,12 @@ export interface TaroPluginSdk {
     boards: {
       listElements(boardId: string): Promise<WorkspaceBoardElementSummary[]>;
       addNote(boardId: string, input: { text: string; x?: number; y?: number; w?: number; h?: number; color?: string }): Promise<{ id: string }>;
+    };
+    /** Read and update this plugin's own custom `plugin:<id>:*` items from any handler (including background schedules, commands, and Sprout tools). */
+    pluginItems: {
+      getData(itemId: string): Promise<Record<string, unknown>>;
+      setData(itemId: string, patch: Record<string, unknown>): Promise<{ ok: true }>;
+      setMeta(itemId: string, meta: { searchText?: string; summary?: string }): Promise<{ ok: true }>;
     };
   };
   /** Only available when mode === 'item' (custom plugin item kinds). */

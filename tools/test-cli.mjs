@@ -19,7 +19,7 @@ function runCli(args) {
 
 // 1. Validate reference plugin and registry
 const valOut = runCli(['validate-all']);
-assert.ok(valOut.includes('org.taro.hello@1.0.0'));
+assert.ok(valOut.includes('org.taro.hello@1.1.0'));
 assert.ok(valOut.includes('registry.json'));
 console.log('  ok  validate-all passes on hello-taro and registry.json');
 
@@ -53,12 +53,20 @@ try {
   assert.equal(hashBundle(packed), loaded.sha256);
   console.log('  ok  pack produces deterministic taro-plugin-bundle-v1 with matching SHA-256');
 
-  // 4. Scaffold new plugin and validate it
+  // 4. Scaffold new JS and TypeScript plugins and validate/build them
   const scaffoldDir = path.join(tmp, 'my-plugin');
   runCli(['new', 'com.example.demo-widget', '--dir', scaffoldDir]);
   const newCheck = runCli(['validate', scaffoldDir]);
   assert.ok(newCheck.includes('com.example.demo-widget@0.1.0'));
-  console.log('  ok  new scaffolds a valid plugin from templates/starter');
+  console.log('  ok  new scaffolds a valid plain JS plugin from templates/starter');
+
+  const tsDir = path.join(tmp, 'my-ts-plugin');
+  runCli(['new', 'com.example.ts-widget', '--ts', '--dir', tsDir]);
+  runCli(['build', tsDir]);
+  assert.ok(fs.existsSync(path.join(tsDir, 'plugin.js')), 'esbuild should emit plugin.js from src/index.ts');
+  const tsCheck = runCli(['validate', tsDir]);
+  assert.ok(tsCheck.includes('com.example.ts-widget@0.1.0'));
+  console.log('  ok  new --ts scaffolds and bundles a multi-file TypeScript plugin via esbuild');
 
   // 5. Build Cloudflare Pages registry output (defaults to https://plugins.taro.gay + CORS _headers)
   const distDir = path.join(tmp, 'dist');
@@ -69,7 +77,7 @@ try {
   assert.equal(builtReg.plugins[0].localDir, undefined, 'localDir stripped from published registry');
   assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/manifest.json')));
   assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/plugin.js')));
-  assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/org.taro.hello-1.0.0.taro-plugin.json')));
+  assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/org.taro.hello-1.1.0.taro-plugin.json')));
   assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/index.html')));
   assert.ok(fs.existsSync(path.join(distDir, 'sdk/schema/manifest.schema.json')));
   assert.ok(fs.existsSync(path.join(distDir, 'sdk/index.d.ts')));

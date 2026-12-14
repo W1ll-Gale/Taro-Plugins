@@ -1,0 +1,19 @@
+.starter-wrap {
+  padding: 16px;
+}
+
+.starter-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.starter-card h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.starter-card p {
+  margin: 0;
+  font-size: 13px;
+}

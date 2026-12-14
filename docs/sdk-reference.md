@@ -39,6 +39,7 @@ Register handlers at top level when `plugin.js` loads:
 - `taro.ui.toast(message, tone?)`: show a Taro notification (`'info' | 'success' | 'error'`).
 - `taro.ui.confirm(message)`: ask for confirmation (`Promise<boolean>`).
 - `taro.ui.openItem(itemId)`: navigate the user to an item in the current workspace.
+- `taro.ui.openExternal(url)`: open an HTTPS URL in a new browser tab (`noopener,noreferrer`). Required because the sandbox iframe omits `allow-popups`.
 - `taro.ui.setHeight(heightPx)`: resize the iframe height in `widget` or `settings` mode (80 to 2400 px).
 
 ## `taro.theme`
@@ -52,6 +53,7 @@ Register handlers at top level when `plugin.js` loads:
 - `taro.config.getUser()` / `setUser(patch)`: read or update encrypted per-user settings stored in the user's personal workspace.
 - `taro.config.hasSecret(key)`: returns `Promise<boolean>` indicating whether the user has configured that personal secret (requires no extra permission).
 - `taro.config.readSecret(key)`: returns the raw secret string (requires `"secrets:read"`). Prefer `{{secret:key}}` substitution inside `taro.net.fetch`.
+- `taro.config.onChange(cb)`: fires live in mounted UI views with `{ scope: 'user' | 'workspace' }` when plugin settings change; returns an unsubscribe function.
 
 ## `taro.storage`
 
@@ -59,6 +61,7 @@ Encrypted key-value storage (JSON-serialisable values):
 
 - `taro.storage.workspace`: `get(key)`, `set(key, value)`, `delete(key)`, `list()` (requires `"storage:workspace"`, stored in a dedicated encrypted workspace Yjs doc).
 - `taro.storage.user`: `get(key)`, `set(key, value)`, `delete(key)`, `list()` (requires `"storage:user"`, stored encrypted in the user's personal workspace and synced across their devices).
+- `taro.storage.onChange(cb)`: fires live in mounted UI views with `{ scope: 'user' | 'workspace' }` whenever personal or workspace plugin storage changes (for example after a background sync finishes); returns an unsubscribe function.
 
 ## `taro.net`
 
@@ -86,13 +89,17 @@ All workspace operations respect the plugin's manifest permissions, the current 
   - `createItem({ kind, title, parentId? })` (accepts native kinds like `'tasklist'`, `'calendar'`, `'note'`, `'board'`, `'sheet'`, or one of your plugin's own `itemKinds` local IDs)
 - **Tasks (`taro.workspace.tasks`)**:
   - `list(listId)`
-  - `add(listId, { title, description?, dueDate?, priority?, sectionId?, labels? })`
-  - `update(listId, taskId, patch)`
+  - `listSections(listId)`
+  - `addSection(listId, name)`
+  - `add(listId, { title, description?, dueDate?, dueTime?, isToday?, priority?, sectionId?, labels? })`
+  - `update(listId, taskId, { title?, description?, dueDate?, dueTime?, priority?, sectionId?, labels? })`
   - `complete(listId, taskId, done?)`
   - `remove(listId, taskId)`
 - **Calendars (`taro.workspace.calendar`)**:
+  - `listCalendars(calendarId)`
+  - `addCalendar(calendarId, { name, colour? })`
   - `listEvents(calendarId, { from?, to? })` (when `from` & `to` ISO strings are passed, recurring events are expanded)
-  - `addEvent(calendarId, { title, start, end?, allDay?, location?, notes?, calendarId? })`
+  - `addEvent(calendarId, { title, start, end?, allDay?, location?, notes?, calendarId?, colour?, timeZone? })`
   - `updateEvent(calendarId, eventId, patch)`
   - `removeEvent(calendarId, eventId)`
 - **Notes (`taro.workspace.notes`)**:
@@ -106,6 +113,11 @@ All workspace operations respect the plugin's manifest permissions, the current 
 - **Boards (`taro.workspace.boards`)**:
   - `listElements(boardId)`
   - `addNote(boardId, { text, x?, y?, w?, h?, color? })`
+- **Own custom plugin items (`taro.workspace.pluginItems`)**:
+  - `getData(itemId)`
+  - `setData(itemId, patch)`
+  - `setMeta(itemId, { searchText?, summary? })`
+  - Works from any handler (including background schedules, commands, and Sprout tools) for items whose kind belongs to your plugin (`plugin:<yourId>:*`).
 
 ## `taro.item` (custom item kinds only)
 

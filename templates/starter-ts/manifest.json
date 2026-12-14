@@ -1,0 +1,29 @@
+{
+  "$schema": "../../sdk/schema/manifest.schema.json",
+  "apiVersion": 1,
+  "id": "__PLUGIN_ID__",
+  "name": "__PLUGIN_NAME__",
+  "version": "0.1.0",
+  "description": "Describe what __PLUGIN_NAME__ does in one concise sentence.",
+  "author": "Your Name",
+  "icon": "🧩",
+  "entry": "plugin.js",
+  "styles": "styles.css",
+  "permissions": ["workspace:tree", "storage:user"],
+  "itemKinds": [
+    {
+      "id": "main",
+      "label": "__PLUGIN_NAME__",
+      "description": "Main interactive view for __PLUGIN_NAME__.",
+      "icon": "🧩",
+      "embeddable": true
+    }
+  ],
+  "commands": [
+    {
+      "id": "run",
+      "title": "Run __PLUGIN_NAME__",
+      "keywords": ["plugin"]
+    }
+  ]
+}
