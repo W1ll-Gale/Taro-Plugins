@@ -216,9 +216,23 @@ export function readPluginDir(pluginDir) {
     styles = fs.readFileSync(stylesPath, 'utf8');
   }
 
+  let bundleManifest = manifest;
+  if (manifest.iconUrl && !manifest.iconUrl.startsWith('data:') && !/^https?:\/\//i.test(manifest.iconUrl)) {
+    const iconPath = path.join(absDir, manifest.iconUrl);
+    if (fs.existsSync(iconPath) && /\.svg$/i.test(iconPath)) {
+      const svgText = fs.readFileSync(iconPath, 'utf8');
+      if (svgText.length <= 12_000 && svgText.includes('<svg')) {
+        const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svgText, 'utf8').toString('base64')}`;
+        if (dataUrl.length <= 16_384) {
+          bundleManifest = { ...manifest, iconUrl: dataUrl };
+        }
+      }
+    }
+  }
+
   const bundle = {
     format: 'taro-plugin-bundle-v1',
-    manifest,
+    manifest: bundleManifest,
     code,
     ...(styles !== undefined ? { styles } : {}),
   };

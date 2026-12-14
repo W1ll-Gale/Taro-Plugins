@@ -22,6 +22,7 @@
     "author": { "type": "string", "maxLength": 80 },
     "homepage": { "type": "string", "pattern": "^https://", "maxLength": 300 },
     "icon": { "type": "string", "maxLength": 16, "description": "Short emoji or glyph shown in plugin lists." },
+    "iconUrl": { "type": "string", "maxLength": 16384, "description": "Optional relative SVG/PNG path (e.g. icon.svg), HTTPS URL, or base64 data URL for the plugin logo." },
     "entry": { "type": "string", "default": "plugin.js", "maxLength": 256 },
     "styles": { "type": "string", "maxLength": 256 },
     "permissions": {

@@ -114,6 +114,8 @@ export interface PluginManifest {
   author?: string;
   homepage?: string;
   icon?: string;
+  /** Optional relative SVG/PNG path (e.g. "icon.svg"), HTTPS URL, or offline image data URL for the plugin logo. */
+  iconUrl?: string;
   /** Relative or absolute JS bundle URL when installed from a manifest URL (defaults to "plugin.js"). */
   entry?: string;
   /** Optional relative or absolute CSS file URL when installed from a manifest URL. */

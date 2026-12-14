@@ -3,11 +3,12 @@
   "apiVersion": 1,
   "id": "org.taro.github",
   "name": "GitHub",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Explore multiple GitHub repositories in your workspace with an interactive branch graph, commits, diffs, code browser, issues, PRs, Actions CI, stats, and native Taro sync.",
   "author": "Taro Contributors",
   "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/github",
   "icon": "🐙",
+  "iconUrl": "icon.svg",
   "entry": "plugin.js",
   "styles": "styles.css",
   "permissions": [
