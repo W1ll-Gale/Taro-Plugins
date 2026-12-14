@@ -583,13 +583,28 @@ export async function exportRepoToSheet(
   const sheets = await taro.workspace.sheets.listSheets(created.id);
   const tabName = sheets[0]?.name || 'Sheet1';
 
+  const itemsSlice = rawIssues.slice(0, 35);
+  const issueStartRow = 4; // 1-based Excel row for first item (row index 3)
+  const issueEndRow = issueStartRow + Math.max(0, itemsSlice.length - 1);
+
   const rows: string[][] = [
     ['Repository', repo.full_name, 'Stars', String(repo.stargazers_count), 'Forks', String(repo.forks_count), 'Open', String(repo.open_issues_count)],
-    [],
+    itemsSlice.length
+      ? [
+          'Open items',
+          `=COUNTIF(C${issueStartRow}:C${issueEndRow},"open")`,
+          'Closed items',
+          `=COUNTIF(C${issueStartRow}:C${issueEndRow},"closed")`,
+          'PRs',
+          `=COUNTIF(B${issueStartRow}:B${issueEndRow},"PR")`,
+          'Issues',
+          `=COUNTIF(B${issueStartRow}:B${issueEndRow},"Issue")`,
+        ]
+      : [],
     ['#', 'Type', 'State', 'Title', 'Author', 'Labels', 'Updated', 'URL'],
   ];
 
-  for (const it of rawIssues.slice(0, 35)) {
+  for (const it of itemsSlice) {
     rows.push([
       `#${it.number}`,
       it.pull_request ? 'PR' : 'Issue',
@@ -605,21 +620,35 @@ export async function exportRepoToSheet(
   if (contributors.contributors.length) {
     rows.push([]);
     rows.push(['Contributor', 'Total Commits', 'Additions', 'Deletions']);
+    const contribStartRow = rows.length + 1; // 1-based Excel row
     const sorted = [...contributors.contributors].sort((a, b) => b.total - a.total).slice(0, 15);
     for (const c of sorted) {
       const adds = c.weeks.reduce((s, w) => s + w.a, 0);
       const dels = c.weeks.reduce((s, w) => s + w.d, 0);
       rows.push([c.author?.login || 'unknown', String(c.total), String(adds), String(dels)]);
     }
+    const contribEndRow = rows.length;
+    rows.push([
+      'Total',
+      `=SUM(B${contribStartRow}:B${contribEndRow})`,
+      `=SUM(C${contribStartRow}:C${contribEndRow})`,
+      `=SUM(D${contribStartRow}:D${contribEndRow})`,
+    ]);
   }
 
+  // Batch cell writes in parallel chunks for snappy export speed.
+  const writes: Array<[number, number, string]> = [];
   for (let r = 0; r < rows.length; r++) {
     const line = rows[r];
     for (let c = 0; c < line.length; c++) {
-      if (line[c] !== '') {
-        await taro.workspace.sheets.setCell(created.id, tabName, r, c, line[c]);
-      }
+      if (line[c] !== '') writes.push([r, c, line[c]]);
     }
+  }
+  const BATCH_SIZE = 24;
+  for (let i = 0; i < writes.length; i += BATCH_SIZE) {
+    await Promise.all(
+      writes.slice(i, i + BATCH_SIZE).map(([r, c, val]) => taro.workspace.sheets.setCell(created.id, tabName, r, c, val))
+    );
   }
 
   await taro.ui.openItem(created.id);

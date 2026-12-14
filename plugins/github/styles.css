@@ -2372,3 +2372,129 @@ body:has(.gh-embed) {
 .gh-shortcut-row:last-child {
   border-bottom: none;
 }
+
+/* v1.6.0 additions: progressive search highlights, line-numbered code editor, inline diff commenting */
+.gh-search-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: calc(var(--taro-radius) * 0.7);
+  background: var(--taro-surface-2);
+  border: 1px solid var(--taro-border);
+}
+
+.gh-mark-hl {
+  background: color-mix(in srgb, #eab308 32%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.gh-editor-box {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--taro-border);
+  border-radius: calc(var(--taro-radius) * 0.75);
+  overflow: hidden;
+  background: var(--taro-bg);
+}
+
+.gh-editor-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--taro-surface-2);
+  border-bottom: 1px solid var(--taro-border);
+}
+
+.gh-editor-surface {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  height: 400px;
+  background: var(--taro-bg);
+}
+
+.gh-editor-gutter {
+  margin: 0;
+  padding: 10px 8px 10px 4px;
+  text-align: right;
+  font-family: var(--taro-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--taro-muted);
+  background: var(--taro-surface-2);
+  border-right: 1px solid var(--taro-border);
+  overflow: hidden;
+  user-select: none;
+  opacity: 0.75;
+}
+
+.gh-code-editor-ta {
+  width: 100%;
+  height: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  padding: 10px 12px;
+  margin: 0;
+  background: var(--taro-bg);
+  color: var(--taro-text);
+  font-family: var(--taro-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  tab-size: 2;
+  box-sizing: border-box;
+  overflow: auto;
+}
+
+.gh-editor-preview {
+  max-height: 400px;
+  overflow: auto;
+}
+
+.gh-editor-commit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--taro-surface-2);
+  border-top: 1px solid var(--taro-border);
+}
+
+.gh-diff-add-comment {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 4px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--taro-accent) 45%, var(--taro-border));
+  background: color-mix(in srgb, var(--taro-accent) 14%, var(--taro-surface));
+  color: var(--taro-accent);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  vertical-align: middle;
+  transition: opacity 0.1s ease;
+}
+
+.gh-diff-table tr:hover .gh-diff-add-comment,
+.gh-diff-add-comment:focus {
+  opacity: 1;
+}
+
+.gh-inline-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--taro-border);
+  background: var(--taro-surface-2);
+}

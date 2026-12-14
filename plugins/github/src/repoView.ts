@@ -7,7 +7,12 @@ import {
   renderWeekdayHeatmap,
   synthesizeWeeklyActivityFromCommits,
 } from './charts';
-import { renderCodeViewerHtml, renderSplitDiffHtml, renderUnifiedDiffHtml } from './diffHighlight';
+import {
+  buildLocalUnifiedPatch,
+  renderCodeViewerHtml,
+  renderSplitDiffHtml,
+  renderUnifiedDiffHtml,
+} from './diffHighlight';
 import {
   buildGitGraph,
   mergeBranchCommits,
@@ -98,6 +103,7 @@ interface RepoState {
   repoSearchQuery: string;
   repoSearchScope: 'all' | 'code' | 'files' | 'commits' | 'issues';
   repoSearching: boolean;
+  searchPendingCount: number;
   repoSearchError: string | null;
   searchCodeHits: Array<{ name: string; path: string; html_url: string; fragment: string }>;
   searchFileHits: GitHubTreeEntry[];
@@ -157,6 +163,11 @@ interface RepoState {
   selectedFileHighlightLine: number | null;
   editingFile: boolean;
   editingFileSha: string | null;
+  editorDraft: string;
+  editorTab: 'edit' | 'diff';
+  commitToNewBranch: boolean;
+  newBranchName: string;
+  creatingNewFile: boolean;
   committingFile: boolean;
   showFileHistory: boolean;
   fileHistoryCommits: GitHubCommit[];
@@ -192,6 +203,8 @@ interface RepoState {
   selectedPrReviews: GitHubPullRequestReview[];
   selectedPrReviewComments: GitHubPullRequestReviewComment[];
   replyingThreadId: number | null;
+  draftLineComment: { path: string; line: number } | null;
+  diffFileFilter: string;
   diffMode: 'unified' | 'split';
   showShortcuts: boolean;
   prActionBusy: boolean;
@@ -240,6 +253,7 @@ export async function mountRepoView(
   let silentRefreshing = false;
   let lastRefreshMs = Date.now();
   let repoLoadGen = 0;
+  let searchGen = 0;
   let statsRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingChordG = false;
   let chordTimer: ReturnType<typeof setTimeout> | null = null;
@@ -263,6 +277,7 @@ export async function mountRepoView(
     repoSearchQuery: '',
     repoSearchScope: 'all',
     repoSearching: false,
+    searchPendingCount: 0,
     repoSearchError: null,
     searchCodeHits: [],
     searchFileHits: [],
@@ -318,6 +333,11 @@ export async function mountRepoView(
     selectedFileHighlightLine: null,
     editingFile: false,
     editingFileSha: null,
+    editorDraft: '',
+    editorTab: 'edit',
+    commitToNewBranch: false,
+    newBranchName: '',
+    creatingNewFile: false,
     committingFile: false,
     showFileHistory: false,
     fileHistoryCommits: [],
@@ -351,6 +371,8 @@ export async function mountRepoView(
     selectedPrReviews: [],
     selectedPrReviewComments: [],
     replyingThreadId: null,
+    draftLineComment: null,
+    diffFileFilter: '',
     diffMode: 'unified',
     showShortcuts: false,
     prActionBusy: false,
@@ -562,10 +584,23 @@ export async function mountRepoView(
         state.loadingRepo = false;
         render();
 
-        // Stage 2: fetch README + secondary stats/tags after core is visible.
+        // Stage 2: fetch README + secondary stats/tags + warm file tree after core is visible.
         const readmePromise = loadReadme(owner, repoName, repo.default_branch, gen);
         if (state.activeTab !== 'overview') {
           void ensureTabLoaded(state.activeTab);
+        }
+        // Quietly warm the default branch file tree so filename search and Code tab are instant.
+        if (state.codeLoadedRef !== repo.default_branch && !state.codeTree.length) {
+          void gh
+            .getRepoTree(owner, repoName, repo.default_branch)
+            .then((treeRes) => {
+              if (!unmounted && gen === repoLoadGen && !state.codeTree.length) {
+                state.codeTree = treeRes.tree;
+                state.codeTreeTruncated = treeRes.truncated;
+                state.codeLoadedRef = repo.default_branch;
+              }
+            })
+            .catch(() => {});
         }
 
         const [tags, act, contribs] = await Promise.all([
@@ -1004,9 +1039,37 @@ export async function mountRepoView(
     }
   };
 
+  const highlightSearchText = (raw: string, query: string): string => {
+    const safe = escapeHtml(raw);
+    const q = query.trim();
+    if (q.length < 2) return safe;
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return safe.replace(new RegExp(`(${escaped})`, 'gi'), '<mark class="gh-mark-hl">$1</mark>');
+  };
+
+  const computeLocalSearchHits = (q: string) => {
+    const lower = q.toLowerCase();
+    state.searchFileHits = state.codeTree
+      .filter((e) => e.type === 'blob' && e.path.toLowerCase().includes(lower))
+      .slice(0, 40);
+    state.searchCommitHits = state.graphCommits
+      .filter(
+        (c) =>
+          c.sha.toLowerCase().includes(lower) ||
+          c.commit.message.toLowerCase().includes(lower) ||
+          (c.author?.login || c.commit.author.name || '').toLowerCase().includes(lower)
+      )
+      .slice(0, 20);
+    const localIssues: GitHubIssue[] = state.issues.filter(
+      (i) => i.title.toLowerCase().includes(lower) || String(i.number) === lower
+    );
+    state.searchIssueHits = localIssues.slice(0, 20);
+  };
+
   const runRepoSearch = async (rawQuery: string) => {
     if (!state.repo) return;
     const q = rawQuery.trim();
+    const sGen = ++searchGen;
     state.repoSearchQuery = q;
     state.repoSearchError = null;
     if (!q) {
@@ -1014,62 +1077,109 @@ export async function mountRepoView(
       state.searchFileHits = [];
       state.searchCommitHits = [];
       state.searchIssueHits = [];
+      state.repoSearching = false;
+      state.searchPendingCount = 0;
       render();
       return;
     }
 
     state.activeTab = 'search';
-    state.repoSearching = true;
-    render();
+    state.searchCodeHits = [];
+    // Instant local matches (0ms wait) from already-warmed file tree, commits, and issues.
+    computeLocalSearchHits(q);
 
     const owner = state.repo.owner.login;
     const repoName = state.repo.name;
     const ref = state.codeRef || state.repo.default_branch;
+    const scope = state.repoSearchScope;
 
-    try {
-      // Ensure the repo tree is loaded for instant filename search.
-      if (state.codeLoadedRef !== ref && !state.codeTree.length) {
-        try {
-          const res = await gh.getRepoTree(owner, repoName, ref);
-          state.codeTree = res.tree;
-          state.codeTreeTruncated = res.truncated;
-          state.codeLoadedRef = ref;
-        } catch {
-          // Ignore tree load failure; API searches still run.
-        }
-      }
+    const tasks: Array<Promise<void>> = [];
+    const wantFiles = scope === 'all' || scope === 'files';
+    const wantCode = scope === 'all' || scope === 'code';
+    const wantCommits = scope === 'all' || scope === 'commits';
+    const wantIssues = scope === 'all' || scope === 'issues';
 
-      const lower = q.toLowerCase();
-      state.searchFileHits = state.codeTree
-        .filter((e) => e.type === 'blob' && e.path.toLowerCase().includes(lower))
-        .slice(0, 40);
+    const finishOne = () => {
+      if (unmounted || sGen !== searchGen) return;
+      state.searchPendingCount = Math.max(0, state.searchPendingCount - 1);
+      if (state.searchPendingCount === 0) state.repoSearching = false;
+      render();
+    };
 
-      const [codeRes, commitRes, issueRes] = await Promise.allSettled([
-        gh.searchCode(owner, repoName, q, 20),
-        gh.searchCommits(owner, repoName, q, 20),
-        gh.searchIssues(`repo:${owner}/${repoName} ${q}`, 20),
-      ]);
+    if (wantFiles && state.codeLoadedRef !== ref && !state.codeTree.length) {
+      tasks.push(
+        gh
+          .getRepoTree(owner, repoName, ref)
+          .then((res) => {
+            if (unmounted || sGen !== searchGen) return;
+            state.codeTree = res.tree;
+            state.codeTreeTruncated = res.truncated;
+            state.codeLoadedRef = ref;
+            const lower = q.toLowerCase();
+            state.searchFileHits = state.codeTree
+              .filter((e) => e.type === 'blob' && e.path.toLowerCase().includes(lower))
+              .slice(0, 40);
+          })
+          .catch(() => {})
+          .finally(finishOne)
+      );
+    }
 
-      state.searchCodeHits =
-        codeRes.status === 'fulfilled'
-          ? codeRes.value.items.map((hit) => ({
+    if (wantCode) {
+      tasks.push(
+        gh
+          .searchCode(owner, repoName, q, 20)
+          .then((res) => {
+            if (unmounted || sGen !== searchGen) return;
+            state.searchCodeHits = res.items.map((hit) => ({
               name: hit.name,
               path: hit.path,
               html_url: hit.html_url,
               fragment: hit.text_matches?.[0]?.fragment || '',
-            }))
-          : [];
-      state.searchCommitHits = commitRes.status === 'fulfilled' ? commitRes.value.items : [];
-      state.searchIssueHits = issueRes.status === 'fulfilled' ? issueRes.value.items : [];
+            }));
+          })
+          .catch(() => {
+            if (unmounted || sGen !== searchGen) return;
+            if (!state.signedIn) {
+              state.repoSearchError =
+                'GitHub requires sign-in for code content search. File names, commits, issues and PRs are shown below.';
+            }
+          })
+          .finally(finishOne)
+      );
+    }
 
-      if (codeRes.status === 'rejected' && !state.signedIn) {
-        state.repoSearchError = 'GitHub requires sign-in for code content search. File names, commits, issues and PRs are shown below.';
-      }
-    } catch (err) {
-      state.repoSearchError = err instanceof Error ? err.message : 'Search failed.';
-    } finally {
-      state.repoSearching = false;
-      render();
+    if (wantCommits) {
+      tasks.push(
+        gh
+          .searchCommits(owner, repoName, q, 20)
+          .then((res) => {
+            if (unmounted || sGen !== searchGen) return;
+            if (res.items.length) state.searchCommitHits = res.items;
+          })
+          .catch(() => {})
+          .finally(finishOne)
+      );
+    }
+
+    if (wantIssues) {
+      tasks.push(
+        gh
+          .searchIssues(`repo:${owner}/${repoName} ${q}`, 20)
+          .then((res) => {
+            if (unmounted || sGen !== searchGen) return;
+            state.searchIssueHits = res.items;
+          })
+          .catch(() => {})
+          .finally(finishOne)
+      );
+    }
+
+    state.searchPendingCount = tasks.length;
+    state.repoSearching = tasks.length > 0;
+    render();
+    if (tasks.length) {
+      await Promise.allSettled(tasks);
     }
   };
 
@@ -1484,20 +1594,25 @@ export async function mountRepoView(
 
         ${state.repoSearchError ? `<div class="gh-alert gh-alert-danger">${escapeHtml(state.repoSearchError)}</div>` : ''}
         ${!q ? '<div class="taro-card gh-empty taro-muted">Enter a search term above (or press <code>/</code> anywhere) to search files, code, commits, issues, and pull requests across this repository.</div>' : ''}
-        ${q && state.repoSearching ? '<div class="taro-card gh-empty taro-muted">Searching repository...</div>' : ''}
+        ${q && state.repoSearching ? `
+          <div class="gh-search-progress taro-muted gh-small">
+            <span class="gh-spinner"></span>
+            <span>Searching GitHub (${state.searchPendingCount} source${state.searchPendingCount === 1 ? '' : 's'} remaining)... local matches shown below</span>
+          </div>
+        ` : ''}
 
-        ${q && !state.repoSearching ? `
+        ${q ? `
           ${show('files') && state.searchFileHits.length ? `
             <div class="taro-card">
               <h3 class="gh-section-title">Matching files (${state.searchFileHits.length})</h3>
               <div class="gh-list">
                 ${state.searchFileHits
-                  .slice(0, 20)
+                  .slice(0, 25)
                   .map((f) => `
                     <div class="gh-list-row" data-jump-file="${escapeHtml(f.path)}">
                       <div class="gh-list-main gh-row-inline">
                         ${uiIcon('file', 14)}
-                        <code class="gh-strong gh-small">${escapeHtml(f.path)}</code>
+                        <code class="gh-strong gh-small">${highlightSearchText(f.path, q)}</code>
                       </div>
                       ${f.size ? `<span class="taro-muted gh-small">${formatBytes(f.size)}</span>` : ''}
                     </div>
@@ -1515,8 +1630,8 @@ export async function mountRepoView(
                   .map((hit) => `
                     <div class="gh-list-row gh-search-code-row" data-jump-file="${escapeHtml(hit.path)}">
                       <div class="gh-list-main">
-                        <div class="gh-row-inline">${uiIcon('code', 13)}<code class="gh-strong gh-small">${escapeHtml(hit.path)}</code></div>
-                        ${hit.fragment ? `<pre class="gh-search-snippet">${escapeHtml(hit.fragment.slice(0, 220))}</pre>` : ''}
+                        <div class="gh-row-inline">${uiIcon('code', 13)}<code class="gh-strong gh-small">${highlightSearchText(hit.path, q)}</code></div>
+                        ${hit.fragment ? `<pre class="gh-search-snippet">${highlightSearchText(hit.fragment.slice(0, 240), q)}</pre>` : ''}
                       </div>
                     </div>
                   `)
@@ -1533,7 +1648,7 @@ export async function mountRepoView(
                   .map((c) => `
                     <div class="gh-list-row" data-jump-commit="${escapeHtml(c.sha)}">
                       <div class="gh-list-main">
-                        <div class="gh-strong gh-small">${escapeHtml(firstLine(c.commit.message))}</div>
+                        <div class="gh-strong gh-small">${highlightSearchText(firstLine(c.commit.message), q)}</div>
                         <div class="gh-row-sub taro-muted"><code class="gh-sha">${shortSha(c.sha)}</code><span>${escapeHtml(c.author?.login || c.commit.author.name)}</span><span>· ${relativeTime(c.commit.author.date)}</span></div>
                       </div>
                     </div>
@@ -1554,7 +1669,7 @@ export async function mountRepoView(
                         <div class="gh-row-title">
                           <span class="gh-state-dot ${it.state === 'open' ? 'is-open' : 'is-closed'}"></span>
                           <span class="gh-num">#${it.number}</span>
-                          <span class="gh-strong">${escapeHtml(it.title)}</span>
+                          <span class="gh-strong">${highlightSearchText(it.title, q)}</span>
                           ${it.pull_request ? '<span class="gh-pill">PR</span>' : ''}
                         </div>
                         <div class="gh-row-sub taro-muted">
@@ -1569,7 +1684,7 @@ export async function mountRepoView(
             </div>
           ` : ''}
 
-          ${state.searchCodeHits.length + state.searchFileHits.length + state.searchCommitHits.length + state.searchIssueHits.length === 0
+          ${!state.repoSearching && state.searchCodeHits.length + state.searchFileHits.length + state.searchCommitHits.length + state.searchIssueHits.length === 0
             ? `<div class="taro-card gh-empty taro-muted">No matches found for "${escapeHtml(q)}" in ${escapeHtml(repo.full_name)}.</div>`
             : ''}
         ` : ''}
@@ -1944,8 +2059,21 @@ export async function mountRepoView(
             .join('')}
         </select>
         <input id="gh-code-filter" class="taro-input gh-search-sm" placeholder="Find file by path..." value="${escapeHtml(state.codeFilter)}" />
+        ${state.signedIn ? `<button type="button" class="taro-btn gh-btn-sm" id="gh-new-file-toggle">${state.creatingNewFile ? 'Cancel' : '+ New file'}</button>` : ''}
         ${state.codeTreeTruncated ? '<span class="taro-muted gh-small">Tree truncated by GitHub</span>' : ''}
       </div>
+
+      ${state.creatingNewFile ? `
+        <div class="taro-card gh-form-card">
+          <div class="gh-small gh-strong">Create new file on <code>${escapeHtml(state.codeRef || repo.default_branch)}</code></div>
+          <input id="gh-new-file-path" class="taro-input" value="${escapeHtml(state.codePath ? `${state.codePath}/` : '')}" placeholder="path/to/file.md" />
+          <textarea id="gh-new-file-content" class="taro-input gh-code-editor" rows="8" spellcheck="false" placeholder="File contents..."></textarea>
+          <div class="gh-row-inline">
+            <input id="gh-new-file-msg" class="taro-input gh-search-sm" placeholder="Commit message (e.g. Add docs/guide.md)" />
+            <button type="button" class="taro-btn taro-btn-primary gh-btn-sm" id="gh-new-file-commit" ${state.committingFile ? 'disabled' : ''}>${state.committingFile ? 'Creating...' : 'Commit new file'}</button>
+          </div>
+        </div>
+      ` : ''}
 
       <div class="gh-code-layout">
         <div class="taro-card gh-tree-pane">
@@ -1979,21 +2107,58 @@ export async function mountRepoView(
               <code class="gh-strong">${escapeHtml(state.selectedFile)}</code>
               <div class="gh-row-inline">
                 ${isMd && !state.editingFile ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-md-view">${state.renderMdPreview ? 'Raw code' : 'Rendered'}</button>` : ''}
-                ${state.signedIn && !state.selectedFileImageUrl && !state.loadingFile ? `<button type="button" class="taro-btn gh-btn-xs ${state.editingFile ? 'taro-btn-primary' : ''}" id="gh-edit-file-toggle">${state.editingFile ? 'Cancel edit' : 'Edit & commit'}</button>` : ''}
+                ${state.signedIn && !state.selectedFileImageUrl && !state.loadingFile ? `<button type="button" class="taro-btn gh-btn-xs ${state.editingFile ? 'taro-btn-primary' : ''}" id="gh-edit-file-toggle">${state.editingFile ? 'Cancel edit' : 'Edit'}</button>` : ''}
+                ${state.signedIn && !state.editingFile && !state.loadingFile ? `<button type="button" class="taro-btn gh-btn-xs gh-btn-danger" id="gh-delete-file-btn">Delete</button>` : ''}
                 <button type="button" class="taro-btn gh-btn-xs ${state.showFileHistory ? 'taro-btn-primary' : ''}" id="gh-toggle-file-history">History</button>
                 ${!state.selectedFileImageUrl && !state.editingFile ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-copy-file">Copy</button>` : ''}
                 ${!state.selectedFileImageUrl && !state.editingFile ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-file-to-note">Save to Note</button>` : ''}
               </div>
             </div>
-            ${state.editingFile ? `
-              <div class="gh-form-card">
-                <textarea id="gh-edit-file-content" class="taro-input gh-code-editor" rows="18" spellcheck="false">${escapeHtml(state.selectedFileContent || '')}</textarea>
-                <div class="gh-row-inline">
-                  <input id="gh-edit-file-msg" class="taro-input gh-search-sm" value="Update ${escapeHtml(state.selectedFile.split('/').pop() || state.selectedFile)}" placeholder="Commit message" />
-                  <button type="button" class="taro-btn taro-btn-primary gh-btn-sm" id="gh-edit-file-commit" ${state.committingFile ? 'disabled' : ''}>${state.committingFile ? 'Committing...' : `Commit to ${escapeHtml(state.codeRef || repo.default_branch)}`}</button>
+            ${state.editingFile ? (() => {
+              const lineCount = state.editorDraft.split('\n').length;
+              const gutterNums = Array.from({ length: Math.min(lineCount, 4000) }, (_, idx) => idx + 1).join('\n');
+              const isDirty = state.editorDraft !== (state.selectedFileContent || '');
+              const activeBranch = state.codeRef || repo.default_branch;
+              const previewPatch = state.editorTab === 'diff' ? buildLocalUnifiedPatch(state.selectedFileContent || '', state.editorDraft) : '';
+              return `
+                <div class="gh-editor-box">
+                  <div class="gh-editor-bar">
+                    <div class="gh-row-inline">
+                      <button type="button" class="gh-tab ${state.editorTab === 'edit' ? 'is-active' : ''}" data-editor-tab="edit">Edit</button>
+                      <button type="button" class="gh-tab ${state.editorTab === 'diff' ? 'is-active' : ''}" data-editor-tab="diff">Preview diff${isDirty ? ' •' : ''}</button>
+                    </div>
+                    <span class="taro-muted gh-small" id="gh-editor-status">${lineCount} lines · Tab = 2 spaces · Ctrl+S to commit</span>
+                  </div>
+                  ${state.editorTab === 'edit' ? `
+                    <div class="gh-editor-surface">
+                      <pre class="gh-editor-gutter" id="gh-edit-gutter" aria-hidden="true">${gutterNums}</pre>
+                      <textarea id="gh-edit-file-content" class="gh-code-editor-ta" spellcheck="false" wrap="off">${escapeHtml(state.editorDraft)}</textarea>
+                    </div>
+                  ` : `
+                    <div class="gh-editor-preview">
+                      ${isDirty
+                        ? renderUnifiedDiffHtml(previewPatch, state.selectedFile, 400)
+                        : '<div class="gh-empty taro-muted gh-small">No unsaved changes yet.</div>'}
+                    </div>
+                  `}
+                  <div class="gh-editor-commit-box">
+                    <div class="gh-row-inline">
+                      <label class="gh-privacy-toggle">
+                        <input type="checkbox" id="gh-commit-new-branch" ${state.commitToNewBranch ? 'checked' : ''} />
+                        <span>Create new branch &amp; open Pull Request</span>
+                      </label>
+                      ${state.commitToNewBranch ? `<input id="gh-new-branch-input" class="taro-input gh-select-sm" value="${escapeHtml(state.newBranchName)}" placeholder="patch-branch-name" />` : ''}
+                    </div>
+                    <div class="gh-row-inline">
+                      <input id="gh-edit-file-msg" class="taro-input gh-search-sm" value="Update ${escapeHtml(state.selectedFile.split('/').pop() || state.selectedFile)}" placeholder="Commit message" />
+                      <button type="button" class="taro-btn taro-btn-primary gh-btn-sm" id="gh-edit-file-commit" ${state.committingFile || !isDirty ? 'disabled' : ''}>
+                        ${state.committingFile ? 'Committing...' : state.commitToNewBranch ? 'Propose changes (PR)' : `Commit to ${escapeHtml(activeBranch)}`}
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            ` : state.showFileHistory ? `
+              `;
+            })() : state.showFileHistory ? `
               <div class="gh-file-history">
                 <div class="gh-subhead">Commit history for ${escapeHtml(state.selectedFile)}</div>
                 ${state.loadingFileHistory ? '<div class="taro-muted gh-small">Loading file history...</div>' : ''}
@@ -2322,14 +2487,21 @@ export async function mountRepoView(
                     <button type="button" id="gh-pr-comment-submit" class="taro-btn taro-btn-primary gh-btn-sm gh-mt-8">Post comment</button>
                   </div>
                 ` : ''}
-              ` : state.selectedPrSubTab === 'files' ? `
-                <div class="gh-row-inline gh-mt-8" style="justify-content: space-between;">
-                  <span class="taro-muted gh-small">${state.selectedPrFiles.length} file(s) · ${state.selectedPrReviewComments.length} inline comment(s)</span>
-                  <button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-diff-mode">${state.diffMode === 'split' ? 'Unified diff' : 'Split diff'}</button>
+              ` : state.selectedPrSubTab === 'files' ? (() => {
+                const df = state.diffFileFilter.trim().toLowerCase();
+                const shownFiles = df
+                  ? state.selectedPrFiles.filter((f) => f.filename.toLowerCase().includes(df))
+                  : state.selectedPrFiles;
+                return `
+                <div class="gh-toolbar gh-mt-8">
+                  <input id="gh-diff-file-filter" class="taro-input gh-search-sm" value="${escapeHtml(state.diffFileFilter)}" placeholder="Filter ${state.selectedPrFiles.length} changed files..." />
+                  <button type="button" class="taro-btn gh-btn-xs" id="gh-diff-expand-all">Expand all</button>
+                  <button type="button" class="taro-btn gh-btn-xs" id="gh-diff-collapse-all">Collapse all</button>
+                  <button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-diff-mode">${state.diffMode === 'split' ? 'Unified' : 'Split'}</button>
                 </div>
-                <div class="gh-files-diff-list gh-mt-8">
-                  ${state.selectedPrFiles
-                    .slice(0, 30)
+                <div class="gh-files-diff-list">
+                  ${shownFiles
+                    .slice(0, 35)
                     .map((f, idx) => {
                       const fileComments = state.selectedPrReviewComments.filter((rc) => rc.path === f.filename);
                       const roots = fileComments.filter((rc) => !rc.in_reply_to_id);
@@ -2341,15 +2513,28 @@ export async function mountRepoView(
                           repliesByRoot.set(rc.in_reply_to_id, arr);
                         }
                       }
+                      const draftingHere = state.draftLineComment?.path === f.filename ? state.draftLineComment : null;
                       return `
-                        <details class="gh-file-diff" ${idx < 3 || fileComments.length > 0 ? 'open' : ''}>
+                        <details class="gh-file-diff" ${idx < 3 || fileComments.length > 0 || Boolean(draftingHere) ? 'open' : ''}>
                           <summary class="gh-file-diff-head">
                             <span class="gh-file-status gh-st-${escapeHtml(f.status)}">${escapeHtml(f.status)}</span>
                             <code class="gh-file-name">${escapeHtml(f.filename)}</code>
                             ${fileComments.length ? `<span class="gh-pill">${fileComments.length} comment${fileComments.length > 1 ? 's' : ''}</span>` : ''}
                             <span class="gh-file-delta"><span class="gh-add">+${f.additions}</span> <span class="gh-del">-${f.deletions}</span></span>
                           </summary>
-                          ${state.diffMode === 'split' ? renderSplitDiffHtml(f.patch, f.filename, 180) : renderUnifiedDiffHtml(f.patch, f.filename, 180)}
+                          ${state.diffMode === 'split'
+                            ? renderSplitDiffHtml(f.patch, f.filename, 180, { allowLineComment: state.signedIn })
+                            : renderUnifiedDiffHtml(f.patch, f.filename, 180, { allowLineComment: state.signedIn })}
+                          ${draftingHere ? `
+                            <div class="gh-inline-composer">
+                              <div class="gh-small gh-strong">Comment on <code>${escapeHtml(f.filename)}</code> line ${draftingHere.line}</div>
+                              <textarea id="gh-line-comment-input" class="taro-input" rows="2" placeholder="Write an inline review comment..."></textarea>
+                              <div class="gh-row-inline">
+                                <button type="button" class="taro-btn taro-btn-primary gh-btn-xs" id="gh-line-comment-send">Post line comment</button>
+                                <button type="button" class="taro-btn gh-btn-xs" id="gh-line-comment-cancel">Cancel</button>
+                              </div>
+                            </div>
+                          ` : ''}
                           ${roots.length ? `
                             <div class="gh-inline-threads">
                               ${roots
@@ -2394,7 +2579,8 @@ export async function mountRepoView(
                     })
                     .join('')}
                 </div>
-              ` : `
+              `;
+              })() : `
                 <div class="gh-list gh-mt-8">
                   ${!state.selectedPrChecks.length ? '<div class="gh-empty taro-muted">No CI check runs reported for this commit.</div>' : ''}
                   ${state.selectedPrChecks
@@ -2866,10 +3052,30 @@ export async function mountRepoView(
       void runRepoSearch(q);
     };
     root.querySelector('#gh-search-page-submit')?.addEventListener('click', submitPageSearch);
-    root.querySelector<HTMLInputElement>('#gh-search-page-input')?.addEventListener('keydown', (ev) => {
+    const searchPageInput = root.querySelector<HTMLInputElement>('#gh-search-page-input');
+    searchPageInput?.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') {
         ev.preventDefault();
         submitPageSearch();
+      }
+    });
+    // Live local filename/commit/issue filtering as you type (zero API calls until Enter/Search)
+    searchPageInput?.addEventListener('input', () => {
+      const val = searchPageInput.value;
+      state.repoSearchQuery = val;
+      if (val.trim()) {
+        computeLocalSearchHits(val.trim());
+      } else {
+        state.searchFileHits = [];
+        state.searchCodeHits = [];
+        state.searchCommitHits = [];
+        state.searchIssueHits = [];
+      }
+      render();
+      const restored = root.querySelector<HTMLInputElement>('#gh-search-page-input');
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(val.length, val.length);
       }
     });
 
@@ -3282,9 +3488,71 @@ export async function mountRepoView(
       state.renderMdPreview = !state.renderMdPreview;
       render();
     });
+    root.querySelector('#gh-new-file-toggle')?.addEventListener('click', () => {
+      state.creatingNewFile = !state.creatingNewFile;
+      render();
+      if (state.creatingNewFile) {
+        root.querySelector<HTMLInputElement>('#gh-new-file-path')?.focus();
+      }
+    });
+    root.querySelector('#gh-new-file-commit')?.addEventListener('click', async () => {
+      if (!state.repo) return;
+      const filePath = (root.querySelector<HTMLInputElement>('#gh-new-file-path')?.value || '').trim().replace(/^\/+/, '');
+      const content = root.querySelector<HTMLTextAreaElement>('#gh-new-file-content')?.value ?? '';
+      const message = (root.querySelector<HTMLInputElement>('#gh-new-file-msg')?.value || '').trim() || `Create ${filePath}`;
+      if (!filePath || filePath.endsWith('/')) {
+        await taro.ui.toast('Enter a file path (e.g. docs/notes.md).', 'error');
+        return;
+      }
+      const branch = state.codeRef || state.repo.default_branch;
+      state.committingFile = true;
+      render();
+      try {
+        await gh.updateFileContent(state.repo.owner.login, state.repo.name, filePath, {
+          content,
+          sha: '',
+          message,
+          branch,
+        });
+        state.creatingNewFile = false;
+        await taro.ui.toast(`Created ${filePath} on ${branch}.`, 'success');
+        await loadCodeTree(branch);
+        await loadCodeFile(filePath);
+      } catch (err) {
+        await taro.ui.toast(err instanceof Error ? err.message : 'Could not create file.', 'error');
+      } finally {
+        state.committingFile = false;
+        render();
+      }
+    });
+    root.querySelector('#gh-delete-file-btn')?.addEventListener('click', async () => {
+      if (!state.repo || !state.selectedFile) return;
+      const branch = state.codeRef || state.repo.default_branch;
+      const ok = await taro.ui.confirm(`Delete "${state.selectedFile}" from branch "${branch}"?`);
+      if (!ok) return;
+      try {
+        const fresh = await gh.getFileWithSha(state.repo.owner.login, state.repo.name, state.selectedFile, branch);
+        await gh.deleteFileContent(state.repo.owner.login, state.repo.name, state.selectedFile, {
+          sha: fresh.sha,
+          message: `Delete ${state.selectedFile}`,
+          branch,
+        });
+        const deletedPath = state.selectedFile;
+        state.selectedFile = null;
+        state.selectedFileContent = null;
+        await taro.ui.toast(`Deleted ${deletedPath} from ${branch}.`, 'success');
+        await loadCodeTree(branch);
+      } catch (err) {
+        await taro.ui.toast(err instanceof Error ? err.message : 'Could not delete file.', 'error');
+      }
+    });
     root.querySelector('#gh-edit-file-toggle')?.addEventListener('click', async () => {
       if (!state.repo || !state.selectedFile) return;
       if (state.editingFile) {
+        if (state.editorDraft !== (state.selectedFileContent || '')) {
+          const ok = await taro.ui.confirm('Discard unsaved edits to this file?');
+          if (!ok) return;
+        }
         state.editingFile = false;
         render();
         return;
@@ -3293,6 +3561,10 @@ export async function mountRepoView(
         const ref = state.codeRef || state.repo.default_branch;
         const fresh = await gh.getFileWithSha(state.repo.owner.login, state.repo.name, state.selectedFile, ref);
         state.selectedFileContent = fresh.content;
+        state.editorDraft = fresh.content;
+        state.editorTab = 'edit';
+        state.commitToNewBranch = false;
+        state.newBranchName = `patch-${state.selectedFile.split('/').pop()?.replace(/[^a-z0-9]+/gi, '-').toLowerCase() || 'edit'}-${Date.now().toString(36).slice(-4)}`;
         state.editingFileSha = fresh.sha;
         state.editingFile = true;
         state.showFileHistory = false;
@@ -3301,28 +3573,121 @@ export async function mountRepoView(
         await taro.ui.toast(err instanceof Error ? err.message : 'Could not open file for editing.', 'error');
       }
     });
+    root.querySelectorAll<HTMLButtonElement>('[data-editor-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ta = root.querySelector<HTMLTextAreaElement>('#gh-edit-file-content');
+        if (ta) state.editorDraft = ta.value;
+        state.editorTab = (btn.dataset.editorTab as 'edit' | 'diff') || 'edit';
+        render();
+      });
+    });
+    root.querySelector<HTMLInputElement>('#gh-commit-new-branch')?.addEventListener('change', (ev) => {
+      const ta = root.querySelector<HTMLTextAreaElement>('#gh-edit-file-content');
+      if (ta) state.editorDraft = ta.value;
+      state.commitToNewBranch = (ev.target as HTMLInputElement).checked;
+      render();
+    });
+    root.querySelector<HTMLInputElement>('#gh-new-branch-input')?.addEventListener('input', (ev) => {
+      state.newBranchName = (ev.target as HTMLInputElement).value;
+    });
+    const editorTa = root.querySelector<HTMLTextAreaElement>('#gh-edit-file-content');
+    const editorGutter = root.querySelector<HTMLElement>('#gh-edit-gutter');
+    const editorStatus = root.querySelector<HTMLElement>('#gh-editor-status');
+    if (editorTa) {
+      const syncEditorChrome = () => {
+        state.editorDraft = editorTa.value;
+        const lines = editorTa.value.split('\n').length;
+        if (editorGutter) {
+          editorGutter.textContent = Array.from({ length: Math.min(lines, 4000) }, (_, idx) => idx + 1).join('\n');
+        }
+        const before = editorTa.value.slice(0, editorTa.selectionStart);
+        const curLine = before.split('\n').length;
+        const curCol = before.length - before.lastIndexOf('\n');
+        if (editorStatus) {
+          editorStatus.textContent = `Ln ${curLine}, Col ${curCol} · ${lines} lines · Tab = 2 spaces · Ctrl+S to commit`;
+        }
+        const commitBtn = root.querySelector<HTMLButtonElement>('#gh-edit-file-commit');
+        if (commitBtn && !state.committingFile) {
+          commitBtn.disabled = state.editorDraft === (state.selectedFileContent || '');
+        }
+      };
+      editorTa.addEventListener('input', syncEditorChrome);
+      editorTa.addEventListener('keyup', syncEditorChrome);
+      editorTa.addEventListener('click', syncEditorChrome);
+      editorTa.addEventListener('scroll', () => {
+        if (editorGutter) editorGutter.scrollTop = editorTa.scrollTop;
+      });
+      editorTa.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Tab') {
+          ev.preventDefault();
+          const start = editorTa.selectionStart;
+          const end = editorTa.selectionEnd;
+          const val = editorTa.value;
+          if (!ev.shiftKey) {
+            editorTa.value = `${val.slice(0, start)}  ${val.slice(end)}`;
+            editorTa.selectionStart = editorTa.selectionEnd = start + 2;
+          } else {
+            const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+            if (val.slice(lineStart, lineStart + 2) === '  ') {
+              editorTa.value = `${val.slice(0, lineStart)}${val.slice(lineStart + 2)}`;
+              editorTa.selectionStart = Math.max(lineStart, start - 2);
+              editorTa.selectionEnd = Math.max(lineStart, end - 2);
+            }
+          }
+          syncEditorChrome();
+        } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
+          ev.preventDefault();
+          root.querySelector<HTMLInputElement>('#gh-edit-file-msg')?.focus();
+        }
+      });
+    }
     root.querySelector('#gh-edit-file-commit')?.addEventListener('click', async () => {
       if (!state.repo || !state.selectedFile || !state.editingFileSha) return;
-      const content = root.querySelector<HTMLTextAreaElement>('#gh-edit-file-content')?.value ?? '';
+      const ta = root.querySelector<HTMLTextAreaElement>('#gh-edit-file-content');
+      const content = ta ? ta.value : state.editorDraft;
       const message = (root.querySelector<HTMLInputElement>('#gh-edit-file-msg')?.value || '').trim();
       if (!message) {
         await taro.ui.toast('Enter a commit message.', 'error');
         return;
       }
-      const branch = state.codeRef || state.repo.default_branch;
+      const baseBranch = state.codeRef || state.repo.default_branch;
+      let targetBranch = baseBranch;
       state.committingFile = true;
       render();
       try {
+        if (state.commitToNewBranch) {
+          const cleanBranch = state.newBranchName.trim().replace(/[^a-zA-Z0-9._/-]+/g, '-');
+          if (!cleanBranch) throw new Error('Enter a name for the new branch.');
+          const baseObj = state.branches.find((b) => b.name === baseBranch);
+          if (!baseObj?.commit?.sha) throw new Error(`Could not resolve base SHA for ${baseBranch}.`);
+          await gh.createBranch(state.repo.owner.login, state.repo.name, cleanBranch, baseObj.commit.sha);
+          targetBranch = cleanBranch;
+        }
         const res = await gh.updateFileContent(state.repo.owner.login, state.repo.name, state.selectedFile, {
           content,
           sha: state.editingFileSha,
           message,
-          branch,
+          branch: targetBranch,
         });
         state.selectedFileContent = content;
+        state.editorDraft = content;
         state.editingFileSha = res.newBlobSha;
         state.editingFile = false;
-        await taro.ui.toast(`Committed ${state.selectedFile} to ${branch} (${shortSha(res.commitSha)}).`, 'success');
+
+        if (state.commitToNewBranch) {
+          const pr = await gh.createPullRequest(state.repo.owner.login, state.repo.name, {
+            title: message,
+            head: targetBranch,
+            base: baseBranch,
+            body: `Updated \`${state.selectedFile}\` from Taro.`,
+          });
+          await taro.ui.toast(`Opened PR #${pr.number} on branch ${targetBranch}.`, 'success');
+          state.activeTab = 'prs';
+          await loadPrs();
+          await loadPrDetail(pr.number);
+        } else {
+          await taro.ui.toast(`Committed ${state.selectedFile} to ${targetBranch} (${shortSha(res.commitSha)}).`, 'success');
+        }
       } catch (err) {
         await taro.ui.toast(err instanceof Error ? err.message : 'Commit failed.', 'error');
       } finally {
@@ -3611,6 +3976,59 @@ export async function mountRepoView(
         state.selectedPrSubTab = btn.dataset.prSub as 'overview' | 'files' | 'checks';
         render();
       });
+    });
+    const diffFilter = root.querySelector<HTMLInputElement>('#gh-diff-file-filter');
+    diffFilter?.addEventListener('input', () => {
+      state.diffFileFilter = diffFilter.value;
+      render();
+      const restored = root.querySelector<HTMLInputElement>('#gh-diff-file-filter');
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(state.diffFileFilter.length, state.diffFileFilter.length);
+      }
+    });
+    root.querySelector('#gh-diff-expand-all')?.addEventListener('click', () => {
+      root.querySelectorAll<HTMLDetailsElement>('.gh-file-diff').forEach((d) => {
+        d.open = true;
+      });
+    });
+    root.querySelector('#gh-diff-collapse-all')?.addEventListener('click', () => {
+      root.querySelectorAll<HTMLDetailsElement>('.gh-file-diff').forEach((d) => {
+        d.open = false;
+      });
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-diff-comment-line]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const path = btn.dataset.diffCommentFile || '';
+        const line = Number(btn.dataset.diffCommentLine || 0);
+        if (!path || !line) return;
+        state.draftLineComment = { path, line };
+        render();
+        root.querySelector<HTMLTextAreaElement>('#gh-line-comment-input')?.focus();
+      });
+    });
+    root.querySelector('#gh-line-comment-cancel')?.addEventListener('click', () => {
+      state.draftLineComment = null;
+      render();
+    });
+    root.querySelector('#gh-line-comment-send')?.addEventListener('click', async () => {
+      if (!state.repo || !state.selectedPrDetail || !state.draftLineComment) return;
+      const body = (root.querySelector<HTMLTextAreaElement>('#gh-line-comment-input')?.value || '').trim();
+      if (!body) return;
+      try {
+        await gh.createPullRequestReviewComment(state.repo.owner.login, state.repo.name, state.selectedPrDetail.number, {
+          body,
+          commitId: state.selectedPrDetail.head.sha,
+          path: state.draftLineComment.path,
+          line: state.draftLineComment.line,
+          side: 'RIGHT',
+        });
+        state.draftLineComment = null;
+        await taro.ui.toast('Posted inline review comment.', 'success');
+        await loadPrDetail(state.selectedPrDetail.number);
+      } catch (err) {
+        await taro.ui.toast(err instanceof Error ? err.message : 'Could not post line comment.', 'error');
+      }
     });
     root.querySelectorAll<HTMLButtonElement>('[data-thread-reply-open]').forEach((btn) => {
       btn.addEventListener('click', () => {

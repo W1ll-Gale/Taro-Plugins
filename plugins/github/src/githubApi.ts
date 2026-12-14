@@ -451,7 +451,7 @@ export class GitHubClient {
         body: {
           message: input.message,
           content: b64,
-          sha: input.sha,
+          ...(input.sha ? { sha: input.sha } : {}),
           branch: input.branch,
         },
       }
@@ -460,6 +460,39 @@ export class GitHubClient {
       commitSha: data?.commit?.sha || '',
       newBlobSha: data?.content?.sha || input.sha,
     };
+  }
+
+  async deleteFileContent(
+    owner: string,
+    repo: string,
+    filePath: string,
+    input: { sha: string; message: string; branch: string }
+  ): Promise<void> {
+    const encodedPath = filePath.split('/').map((s) => encodeURIComponent(s)).join('/');
+    await this.request(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}`,
+      {
+        method: 'DELETE',
+        body: {
+          message: input.message,
+          sha: input.sha,
+          branch: input.branch,
+        },
+      }
+    );
+  }
+
+  async createBranch(owner: string, repo: string, branchName: string, fromSha: string): Promise<void> {
+    await this.request(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs`,
+      {
+        method: 'POST',
+        body: {
+          ref: `refs/heads/${branchName}`,
+          sha: fromSha,
+        },
+      }
+    );
   }
 
   async getRawFile(owner: string, repo: string, filePath: string, ref?: string): Promise<string> {
@@ -680,6 +713,28 @@ export class GitHubClient {
     } catch {
       return [];
     }
+  }
+
+  async createPullRequestReviewComment(
+    owner: string,
+    repo: string,
+    number: number,
+    input: { body: string; commitId: string; path: string; line: number; side?: 'LEFT' | 'RIGHT' }
+  ): Promise<GitHubPullRequestReviewComment> {
+    const { data } = await this.request<GitHubPullRequestReviewComment>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}/comments`,
+      {
+        method: 'POST',
+        body: {
+          body: input.body,
+          commit_id: input.commitId,
+          path: input.path,
+          line: input.line,
+          side: input.side || 'RIGHT',
+        },
+      }
+    );
+    return data;
   }
 
   async replyToPullRequestReviewComment(

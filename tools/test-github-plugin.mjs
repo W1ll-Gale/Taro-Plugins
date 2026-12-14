@@ -149,6 +149,9 @@ try {
   assert.ok(splitHtml.includes('gh-diff-split'), 'split diff renderer must output side-by-side table');
   assert.ok(splitHtml.includes('gh-diff-del') && splitHtml.includes('gh-diff-add'), 'split diff must pair deletions and additions');
 
+  const localPatch = mod.buildLocalUnifiedPatch('a\nb\nc\nd', 'a\nb2\nc\nd\ne');
+  assert.ok(localPatch.includes('-b') && localPatch.includes('+b2') && localPatch.includes('+e'), 'buildLocalUnifiedPatch must emit valid unified diff');
+
   const mdHtml = mod.renderMarkdown('<p align="center">\n  <img src="public/pwa-192x192.png" width="96" alt="Taro">\n</p>\n<h1 align="center">Taro</h1>\n\n<script>alert(1)</script>\n\n- [x] Done\n- [ ] Todo\n\n![Logo](https://example.com/logo.png)\n\n[Bad](javascript:alert(2))');
   assert.ok(!mdHtml.includes('<script>'), 'raw script tags must be escaped/stripped');
   assert.ok(!mdHtml.includes('<img'), 'remote/raw img tags must not be emitted directly under CSP');

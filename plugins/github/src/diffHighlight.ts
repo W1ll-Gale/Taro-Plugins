@@ -85,7 +85,12 @@ export function extFromPath(filePath: string): string {
   return idx >= 0 ? name.slice(idx + 1).toLowerCase() : '';
 }
 
-export function renderUnifiedDiffHtml(patch: string | undefined, filename: string, maxLines = 250): string {
+export function renderUnifiedDiffHtml(
+  patch: string | undefined,
+  filename: string,
+  maxLines = 250,
+  opts: { allowLineComment?: boolean } = {}
+): string {
   const rows = parseUnifiedPatch(patch);
   if (!rows.length) {
     return `<div class="gh-diff-empty">No text diff available (binary file or large change).</div>`;
@@ -99,7 +104,11 @@ export function renderUnifiedDiffHtml(patch: string | undefined, filename: strin
       }
       const sign = r.kind === 'add' ? '+' : r.kind === 'del' ? '-' : ' ';
       const cls = r.kind === 'add' ? 'gh-diff-add' : r.kind === 'del' ? 'gh-diff-del' : 'gh-diff-ctx';
-      return `<tr class="${cls}"><td class="gh-ln">${r.oldLine ?? ''}</td><td class="gh-ln">${r.newLine ?? ''}</td><td class="gh-code"><span class="gh-diff-sign">${sign}</span>${highlightCodeLine(r.text, lang)}</td></tr>`;
+      const commentBtn =
+        opts.allowLineComment && r.newLine
+          ? `<button type="button" class="gh-diff-add-comment" data-diff-comment-file="${escapeHtml(filename)}" data-diff-comment-line="${r.newLine}" title="Comment on line ${r.newLine}">+</button>`
+          : '';
+      return `<tr class="${cls}"><td class="gh-ln">${r.oldLine ?? ''}</td><td class="gh-ln">${r.newLine ?? ''}</td><td class="gh-code">${commentBtn}<span class="gh-diff-sign">${sign}</span>${highlightCodeLine(r.text, lang)}</td></tr>`;
     })
     .join('');
   const truncated = rows.length > maxLines
@@ -108,7 +117,81 @@ export function renderUnifiedDiffHtml(patch: string | undefined, filename: strin
   return `<div class="gh-diff-wrap"><table class="gh-diff-table"><tbody>${htmlRows}</tbody></table>${truncated}</div>`;
 }
 
-export function renderSplitDiffHtml(patch: string | undefined, filename: string, maxLines = 250): string {
+/**
+ * Compute a lightweight unified diff patch between two local text versions (used for
+ * instant client-side "Preview diff" before committing edits in the Code tab).
+ */
+export function buildLocalUnifiedPatch(original: string, edited: string): string {
+  const a = original.replace(/\r\n/g, '\n').split('\n');
+  const b = edited.replace(/\r\n/g, '\n').split('\n');
+  if (original === edited) return '';
+
+  // Trim shared prefix and suffix so LCS stays small and instantaneous even on large files.
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length - 1;
+  let endB = b.length - 1;
+  while (endA >= start && endB >= start && a[endA] === b[endB]) {
+    endA--;
+    endB--;
+  }
+
+  const midA = a.slice(start, endA + 1);
+  const midB = b.slice(start, endB + 1);
+
+  const ops: Array<{ kind: 'ctx' | 'del' | 'add'; text: string }> = [];
+  if (midA.length * midB.length <= 250_000) {
+    // Classic LCS DP on the changed window.
+    const m = midA.length;
+    const n = midB.length;
+    const dp: Uint16Array[] = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        dp[i][j] = midA[i] === midB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midA[i] === midB[j]) {
+        ops.push({ kind: 'ctx', text: midA[i] });
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        ops.push({ kind: 'del', text: midA[i] });
+        i++;
+      } else {
+        ops.push({ kind: 'add', text: midB[j] });
+        j++;
+      }
+    }
+    while (i < m) ops.push({ kind: 'del', text: midA[i++] });
+    while (j < n) ops.push({ kind: 'add', text: midB[j++] });
+  } else {
+    for (const line of midA) ops.push({ kind: 'del', text: line });
+    for (const line of midB) ops.push({ kind: 'add', text: line });
+  }
+
+  const ctxBefore = a.slice(Math.max(0, start - 3), start);
+  const ctxAfter = a.slice(endA + 1, Math.min(a.length, endA + 4));
+  const oldStart = Math.max(1, start - ctxBefore.length + 1);
+  const newStart = oldStart;
+  const oldCount = ctxBefore.length + midA.length + ctxAfter.length;
+  const newCount = ctxBefore.length + midB.length + ctxAfter.length;
+
+  const out: string[] = [`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`];
+  for (const l of ctxBefore) out.push(` ${l}`);
+  for (const op of ops) out.push(`${op.kind === 'del' ? '-' : op.kind === 'add' ? '+' : ' '}${op.text}`);
+  for (const l of ctxAfter) out.push(` ${l}`);
+  return out.join('\n');
+}
+
+export function renderSplitDiffHtml(
+  patch: string | undefined,
+  filename: string,
+  maxLines = 250,
+  opts: { allowLineComment?: boolean } = {}
+): string {
   const rows = parseUnifiedPatch(patch);
   if (!rows.length) {
     return `<div class="gh-diff-empty">No text diff available (binary file or large change).</div>`;
@@ -182,7 +265,11 @@ export function renderSplitDiffHtml(patch: string | undefined, filename: string,
       }
       const lCls = p.leftKind === 'del' ? 'gh-diff-del' : p.leftKind === 'empty' ? 'gh-diff-pad' : '';
       const rCls = p.rightKind === 'add' ? 'gh-diff-add' : p.rightKind === 'empty' ? 'gh-diff-pad' : '';
-      return `<tr><td class="gh-ln ${lCls}">${p.leftLine ?? ''}</td><td class="gh-code gh-split-cell ${lCls}">${p.leftKind === 'empty' ? '' : highlightCodeLine(p.leftText, lang)}</td><td class="gh-ln ${rCls}">${p.rightLine ?? ''}</td><td class="gh-code gh-split-cell ${rCls}">${p.rightKind === 'empty' ? '' : highlightCodeLine(p.rightText, lang)}</td></tr>`;
+      const commentBtn =
+        opts.allowLineComment && p.rightLine
+          ? `<button type="button" class="gh-diff-add-comment" data-diff-comment-file="${escapeHtml(filename)}" data-diff-comment-line="${p.rightLine}" title="Comment on line ${p.rightLine}">+</button>`
+          : '';
+      return `<tr><td class="gh-ln ${lCls}">${p.leftLine ?? ''}</td><td class="gh-code gh-split-cell ${lCls}">${p.leftKind === 'empty' ? '' : highlightCodeLine(p.leftText, lang)}</td><td class="gh-ln ${rCls}">${p.rightLine ?? ''}</td><td class="gh-code gh-split-cell ${rCls}">${commentBtn}${p.rightKind === 'empty' ? '' : highlightCodeLine(p.rightText, lang)}</td></tr>`;
     })
     .join('');
 
