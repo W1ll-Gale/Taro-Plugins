@@ -1,97 +1,97 @@
 # Taro Plugins
 
-Open-source SDK, JSON schemas, documentation, local sandbox simulator, CLI tooling, and official third-party plugins for **Taro** (API v1, supported from Taro `v0.235.0`).
+Open-source SDK, local sandbox simulator, and third-party plugins for [Taro](https://taro.gay) (API v1, Taro `v0.235.0+`).
 
-Taro's core application is closed source and zero-knowledge end-to-end encrypted. This repository is open source (MIT) and gives plugin authors everything needed to build, test, pack, and publish plugins without access to Taro's core codebase. It is also the home of Taro's official third-party integrations.
+Taro's core app is closed source and end-to-end encrypted. This repository holds everything you need to build, test, pack, and publish workspace plugins without access to Taro's codebase, along with Taro's official third-party plugins.
 
-## What plugins can build
+## What a plugin looks like
 
-Plugins install **per workspace** and run inside a strict null-origin `<iframe sandbox="allow-scripts">` with `connect-src 'none'`. Through the typed `window.taro` RPC bridge, a plugin can:
+A plugin is a `manifest.json`, a single `plugin.js`, and an optional `styles.css`. Taro runs it inside a null-origin `<iframe sandbox="allow-scripts">` with `connect-src 'none'` and exposes a permission-gated `window.taro` bridge.
 
-- **Read and write workspace data** (permission-gated): Task Lists, Calendars, Notes, Spreadsheets, Boards, and the workspace item tree.
-- **Register custom item kinds**: appear in the workspace "New" menu, sidebar tree, search index, and can be embedded on Boards.
-- **Add Command Palette actions (`Cmd/Ctrl+K`)** and **item context-menu actions**.
-- **Render Workspace Home widgets** and custom settings panels.
-- **React to workspace events** (`item.created`, `task.completed`, etc.) and run **periodic schedules** while a workspace is open.
-- **Expose custom tools to Sprout**, Taro's in-app assistant.
-- **Call external APIs safely**: domain-allowlisted `taro.net.fetch` with host-side `{{secret:name}}` injection (so personal API tokens stay encrypted in each user's personal workspace and never leak to other workspace members or to plugin code) and an opt-in stateless CORS relay for APIs like Canvas LMS.
+```json
+{
+  "apiVersion": 1,
+  "id": "com.example.quick-sync",
+  "name": "Quick Sync",
+  "version": "1.0.0",
+  "description": "Adds a task from an external endpoint.",
+  "permissions": ["tasks:write", "net", "net:relay"],
+  "netDomains": ["https://api.example.com"],
+  "settings": [
+    { "key": "target_list", "label": "Task list", "type": "item", "scope": "workspace", "itemKinds": ["tasklist"] },
+    { "key": "api_token", "label": "API token", "type": "secret", "scope": "user", "required": true }
+  ],
+  "commands": [
+    { "id": "sync", "title": "Sync now" }
+  ]
+}
+```
 
-## Quick start (zero dependencies)
+```js
+window.taro.register.onCommand('sync', async () => {
+  const { target_list } = await window.taro.config.getWorkspace();
+  const res = await window.taro.net.fetch('https://api.example.com/items', {
+    headers: { Authorization: 'Bearer {{secret:api_token}}' },
+  });
+  const items = JSON.parse(res.body);
+  for (const item of items) {
+    await window.taro.workspace.tasks.add(target_list, { title: item.title, dueDate: item.due });
+  }
+  await window.taro.ui.toast(`Synced ${items.length} item(s).`, 'success');
+});
+```
 
-Requires Node.js 20+. No `npm install` is needed to use the CLI or simulator.
+Personal tokens (like `api_token` above) stay encrypted in each user's personal workspace and are substituted on the host side via `{{secret:...}}`, so plugin code and other workspace members never see raw credentials.
+
+## Try it locally
+
+Requires Node.js 20+. No dependencies to install.
 
 ```bash
-# 1. Validate all plugins in this repository
-npm run validate
+git clone https://github.com/W1ll-Gale/Taro-Plugins.git
+cd Taro-Plugins
 
-# 2. Run the reference plugin in the local dev server + Taro Playground
+# Start the local sandbox simulator + CORS dev server for the reference plugin
 npm run dev -- plugins/hello-taro
-# Opens:
-#   Playground UI:   http://localhost:4173/
-#   Taro dev URL:    http://localhost:4173/manifest.json
-
-# 3. Scaffold a new plugin
-npm run new -- com.yourname.my-plugin
-
-# 4. Pack a single-file .taro-plugin.json bundle (with SHA-256 hash)
-npm run pack -- plugins/hello-taro
-
-# 5. Build the static directory and all plugin bundles for GitHub Pages
-npm run build:pages
 ```
 
-### Testing live inside Taro
+- Open `http://localhost:4173/` to test your plugin in a standalone Taro sandbox simulator (theme switcher, mock workspace items, secret injection, and RPC log).
+- Or paste `http://localhost:4173/manifest.json` into a real Taro workspace under **Plugins > Install > Local developer URL**.
 
-1. Run `npm run dev -- plugins/hello-taro`.
-2. In Taro, open a workspace and go to **Plugins** (puzzle icon in the sidebar header, or **Workspace settings > Plugins**).
-3. Open the **Install** tab, scroll to **Local developer URL**, and paste `http://localhost:4173/manifest.json`.
-4. Review the permissions and click **Attach dev plugin**. Every time the plugin restarts or opens a view, Taro fetches your latest local code.
+Other commands:
 
-## Repository layout
-
-```text
-Taro-Plugins/
-├── sdk/                         # TypeScript definitions (@taro/plugin-sdk), ESM helpers & JSON Schemas
-│   ├── index.d.ts               # Complete typed contract for window.taro and manifest.json
-│   ├── index.js                 # Tiny runtime helper (getTaro, definePlugin, escapeHtml)
-│   └── schema/
-│       ├── manifest.schema.json # Draft 2020-12 JSON Schema for manifest.json
-│       └── registry.schema.json # Draft 2020-12 JSON Schema for registry.json
-├── tools/
-│   ├── cli.mjs                  # validate, pack, dev, new, build-registry CLI
-│   ├── sandbox-playground.html  # Local Taro sandbox simulator with mock workspace & RPC inspector
-│   └── test-cli.mjs             # Automated test suite for CLI, schemas, and bundled plugins
-├── docs/
-│   ├── getting-started.md
-│   ├── architecture-and-security.md
-│   ├── manifest-reference.md
-│   ├── sdk-reference.md
-│   ├── styling-and-themes.md
-│   ├── building-api-integrations.md
-│   └── publishing-and-registry.md
-├── templates/starter/           # Starter template used by `npm run new`
-├── plugins/
-│   └── hello-taro/              # Minimal reference plugin exercising every API surface
-└── registry.json                # Source catalogue for the external plugin directory
+```bash
+npm run new -- com.yourname.my-plugin   # Scaffold a new plugin
+npm run validate                        # Validate manifests and registry.json
+npm run pack -- plugins/my-plugin       # Build a .taro-plugin.json file for direct upload
+npm test                                # Run CLI and schema tests
 ```
-
-## Official third-party plugins
-
-Plugins living in [`plugins/`](./plugins/) are built, validated, and published automatically by [`.github/workflows/pages.yml`](./.github/workflows/pages.yml) to GitHub Pages alongside a generated `registry.json` that any Taro instance administrator can plug into **Admin > Settings > External plugin directory URL**.
-
-| Plugin | ID | Description |
-| --- | --- | --- |
-| [Hello Taro](./plugins/hello-taro/README.md) | `org.taro.hello` | Minimal reference plugin exercising custom item kinds, Home widgets, commands, item actions, events, schedules, Sprout tools, and settings. |
 
 ## Documentation
 
-- [Getting started](./docs/getting-started.md)
-- [Architecture & security model](./docs/architecture-and-security.md)
-- [Manifest reference](./docs/manifest-reference.md)
-- [SDK reference (`window.taro`)](./docs/sdk-reference.md)
-- [Styling & Workspace Theme Studio tokens](./docs/styling-and-themes.md)
-- [Building external API integrations (e.g. Canvas LMS)](./docs/building-api-integrations.md)
-- [Publishing & directory registry](./docs/publishing-and-registry.md)
+- [Getting started](./docs/getting-started.md) - scaffold, run the simulator, test in Taro, pack
+- [Architecture & security](./docs/architecture-and-security.md) - sandbox CSP, SHA-256 pinning, shared workspace approvals, secret injection, CORS relay
+- [Manifest reference](./docs/manifest-reference.md) - every `manifest.json` field, permission, setting type, and workspace event
+- [SDK reference](./docs/sdk-reference.md) - complete `window.taro` API (Tasks, Calendars, Notes, Sheets, Boards, custom items, widgets, Sprout tools)
+- [Styling & themes](./docs/styling-and-themes.md) - `--taro-*` CSS variables and Workspace Theme Studio integration
+- [Building API integrations](./docs/building-api-integrations.md) - worked Canvas LMS example covering personal tokens, `Link` pagination, and deduplication
+- [Publishing & directory](./docs/publishing-and-registry.md) - self-hosting or publishing via `registry.json`
+
+TypeScript definitions live in [`sdk/index.d.ts`](./sdk/index.d.ts) and JSON Schemas in [`sdk/schema/`](./sdk/schema/).
+
+## Plugins in this repo
+
+Plugins under [`plugins/`](./plugins/) are validated and published automatically to GitHub Pages. Taro admins can point **Admin > Settings > External plugin directory URL** at:
+
+```text
+https://w1ll-gale.github.io/Taro-Plugins/registry.json
+```
+
+Currently included:
+
+- [`org.taro.hello`](./plugins/hello-taro/README.md) - minimal reference plugin covering custom items, Board embeds, Home widgets, commands, item actions, events, schedules, and Sprout tools.
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) if you want to submit a plugin or improve the SDK.
 
 ## Licence
 
