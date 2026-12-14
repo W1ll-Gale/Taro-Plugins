@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildSite } from './build-site.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -261,15 +262,28 @@ function cmdBuildRegistry(outDirArg, baseUrlArg) {
 
   const rawRegistry = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'registry.json'), 'utf8'));
   const publishedPlugins = [];
+  const builtPlugins = [];
 
   for (const entry of rawRegistry.plugins) {
     const outEntry = { ...entry };
     delete outEntry.localDir;
+    let builtMeta = {
+      entry: outEntry,
+      manifest: null,
+      sha256: null,
+      byteSize: null,
+      detailHref: null,
+      bundleHref: null,
+      bundleFileName: null,
+      localOutDir: null,
+    };
 
     if (entry.localDir) {
       const localPath = path.join(REPO_ROOT, entry.localDir);
-      const { manifest, bundle, sha256 } = readPluginDir(localPath);
+      const { manifest, bundle, byteSize, sha256 } = readPluginDir(localPath);
       const pluginOutDir = path.join(outDir, entry.localDir);
+      const relUrlBase = `/${entry.localDir.replace(/^\/+|\/+$/g, '')}`;
+      const bundleFileName = `${manifest.id}-${manifest.version}.taro-plugin.json`;
       fs.mkdirSync(pluginOutDir, { recursive: true });
       fs.writeFileSync(path.join(pluginOutDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
       fs.writeFileSync(path.join(pluginOutDir, manifest.entry || 'plugin.js'), bundle.code);
@@ -277,7 +291,7 @@ function cmdBuildRegistry(outDirArg, baseUrlArg) {
         fs.writeFileSync(path.join(pluginOutDir, manifest.styles), bundle.styles);
       }
       fs.writeFileSync(
-        path.join(pluginOutDir, `${manifest.id}-${manifest.version}.taro-plugin.json`),
+        path.join(pluginOutDir, bundleFileName),
         `${JSON.stringify(bundle, null, 2)}\n`
       );
       outEntry.id = manifest.id;
@@ -286,10 +300,21 @@ function cmdBuildRegistry(outDirArg, baseUrlArg) {
       outEntry.description = manifest.description;
       if (manifest.author) outEntry.author = manifest.author;
       if (manifest.icon) outEntry.icon = manifest.icon;
-      outEntry.manifestUrl = `${baseUrl}/${entry.localDir.replace(/^\/+/, '')}/manifest.json`;
+      outEntry.manifestUrl = `${baseUrl}${relUrlBase}/manifest.json`;
+      builtMeta = {
+        entry: outEntry,
+        manifest,
+        sha256,
+        byteSize,
+        detailHref: `${relUrlBase}/`,
+        bundleHref: `${relUrlBase}/${bundleFileName}`,
+        bundleFileName,
+        localOutDir: pluginOutDir,
+      };
       console.log(`Built ${manifest.id}@${manifest.version} -> ${pluginOutDir} (sha256: ${sha256.slice(0, 12)}...)`);
     }
     publishedPlugins.push(outEntry);
+    builtPlugins.push(builtMeta);
   }
 
   const finalRegistry = {
@@ -302,11 +327,14 @@ function cmdBuildRegistry(outDirArg, baseUrlArg) {
     path.join(outDir, '_headers'),
     `/*\n  Access-Control-Allow-Origin: *\n  Access-Control-Allow-Methods: GET, HEAD, OPTIONS\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  Cache-Control: public, max-age=300\n`
   );
-  fs.writeFileSync(
-    path.join(outDir, 'index.html'),
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${finalRegistry.name}</title></head><body style="font-family:system-ui;max-width:720px;margin:40px auto;padding:0 16px;background:#020617;color:#f1f5f9"><h1>${finalRegistry.name}</h1><p>Add <a style="color:#34d399" href="./registry.json">${baseUrl}/registry.json</a> in Taro Admin &gt; Settings &gt; External plugin directory URL.</p><ul>${publishedPlugins.map((p) => `<li><strong>${p.icon || '🧩'} ${p.name}</strong> v${p.version} - ${p.description} (<a style="color:#38bdf8" href="${p.manifestUrl}">manifest.json</a>)</li>`).join('')}</ul></body></html>`
-  );
-  console.log(`Wrote ${path.join(outDir, 'registry.json')} (${publishedPlugins.length} plugin(s))`);
+  buildSite({
+    repoRoot: REPO_ROOT,
+    outDir,
+    baseUrl,
+    registryName: finalRegistry.name,
+    builtPlugins,
+  });
+  console.log(`Wrote ${path.join(outDir, 'registry.json')} and static site (${publishedPlugins.length} plugin(s))`);
 }
 
 function cmdDev(dir, port) {

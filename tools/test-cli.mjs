@@ -70,10 +70,24 @@ try {
   assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/manifest.json')));
   assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/plugin.js')));
   assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/org.taro.hello-1.0.0.taro-plugin.json')));
+  assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/index.html')));
   assert.ok(fs.existsSync(path.join(distDir, 'sdk/schema/manifest.schema.json')));
+  assert.ok(fs.existsSync(path.join(distDir, 'sdk/index.d.ts')));
+  assert.ok(fs.existsSync(path.join(distDir, 'favicon.svg')));
+  assert.ok(fs.existsSync(path.join(distDir, 'assets/site.css')));
+  assert.ok(fs.existsSync(path.join(distDir, 'assets/site.js')));
+  assert.ok(fs.existsSync(path.join(distDir, 'docs/index.html')));
+  assert.ok(fs.existsSync(path.join(distDir, 'docs/getting-started/index.html')));
+  assert.ok(fs.existsSync(path.join(distDir, '404.html')));
+  const indexHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
+  assert.ok(indexHtml.includes('Plugins for Taro'));
+  assert.ok(indexHtml.includes('Hello Taro'));
+  const gettingStartedHtml = fs.readFileSync(path.join(distDir, 'docs/getting-started/index.html'), 'utf8');
+  assert.ok(!gettingStartedHtml.includes('\u0000'), 'rendered docs must not contain unexpanded placeholders');
+  assert.ok(gettingStartedHtml.includes('<code>window.taro</code>'), 'inline code inside links should render');
   const headersFile = fs.readFileSync(path.join(distDir, '_headers'), 'utf8');
   assert.ok(headersFile.includes('Access-Control-Allow-Origin: *'), 'Cloudflare Pages _headers must include CORS');
-  console.log('  ok  build-registry emits Cloudflare Pages dist/ with CORS _headers and plugins.taro.gay URLs');
+  console.log('  ok  build-registry emits Cloudflare Pages dist/ with Taro-styled site, docs, plugin pages, and CORS _headers');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
