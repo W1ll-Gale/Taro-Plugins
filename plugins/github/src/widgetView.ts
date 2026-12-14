@@ -291,8 +291,20 @@ export async function mountWidgetView(root: HTMLElement, taro: TaroPluginSdk, gh
     }
   });
 
+  const widgetSnapshotKey = (): string =>
+    JSON.stringify([
+      wsRepos.map((r) => [r.entry.itemId, r.live?.pushed_at, r.live?.stargazers_count, r.live?.open_issues_count, r.latestCi, r.noAccess]),
+      inbox?.reviews?.length ?? 0,
+      inbox?.reviews?.[0]?.updated_at ?? '',
+      inbox?.assigned?.length ?? 0,
+      inbox?.assigned?.[0]?.updated_at ?? '',
+      inbox?.myPrs?.length ?? 0,
+      inbox?.myPrs?.[0]?.updated_at ?? '',
+    ]);
+
   const silentRefreshWidget = async () => {
     if (loading || document.visibilityState !== 'visible') return;
+    const before = widgetSnapshotKey();
     gh.expireTtl();
     try {
       await loadWorkspaceRepos();
@@ -300,7 +312,9 @@ export async function mountWidgetView(root: HTMLElement, taro: TaroPluginSdk, gh
         inbox = await refreshPersonalInbox(taro, gh);
       }
       lastRefreshMs = Date.now();
-      render();
+      if (widgetSnapshotKey() !== before) {
+        render();
+      }
     } catch {
       // Quietly ignore transient errors on background refresh.
     }

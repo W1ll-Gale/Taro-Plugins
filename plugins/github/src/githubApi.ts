@@ -599,4 +599,69 @@ export class GitHubClient {
       items: Array.isArray(data?.items) ? data.items : [],
     };
   }
+
+  async searchCode(
+    owner: string,
+    repo: string,
+    query: string,
+    perPage = 20
+  ): Promise<{
+    totalCount: number;
+    items: Array<{
+      name: string;
+      path: string;
+      html_url: string;
+      text_matches?: Array<{ fragment: string; matches?: Array<{ text: string; indices: [number, number] }> }>;
+    }>;
+  }> {
+    const q = new URLSearchParams();
+    q.set('q', `${query.trim()} repo:${owner}/${repo}`);
+    q.set('per_page', String(Math.min(30, Math.max(1, perPage))));
+    const { data } = await this.request<{
+      total_count: number;
+      items: Array<{
+        name: string;
+        path: string;
+        html_url: string;
+        text_matches?: Array<{ fragment: string; matches?: Array<{ text: string; indices: [number, number] }> }>;
+      }>;
+    }>(`/search/code?${q.toString()}`, {
+      accept: 'application/vnd.github.text-match+json',
+      cacheTtlMs: 30_000,
+    });
+    return {
+      totalCount: Number(data?.total_count || 0),
+      items: Array.isArray(data?.items) ? data.items : [],
+    };
+  }
+
+  async searchCommits(
+    owner: string,
+    repo: string,
+    query: string,
+    perPage = 20
+  ): Promise<{ totalCount: number; items: GitHubCommit[] }> {
+    const q = new URLSearchParams();
+    q.set('q', `${query.trim()} repo:${owner}/${repo}`);
+    q.set('per_page', String(Math.min(30, Math.max(1, perPage))));
+    const { data } = await this.request<{ total_count: number; items: GitHubCommit[] }>(
+      `/search/commits?${q.toString()}`,
+      { cacheTtlMs: 30_000 }
+    );
+    return {
+      totalCount: Number(data?.total_count || 0),
+      items: Array.isArray(data?.items) ? data.items : [],
+    };
+  }
+
+  async searchRepositories(query: string, perPage = 15): Promise<GitHubRepo[]> {
+    const q = new URLSearchParams();
+    q.set('q', query.trim());
+    q.set('per_page', String(Math.min(30, Math.max(1, perPage))));
+    const { data } = await this.request<{ items: GitHubRepo[] }>(
+      `/search/repositories?${q.toString()}`,
+      { cacheTtlMs: 30_000 }
+    );
+    return Array.isArray(data?.items) ? data.items : [];
+  }
 }

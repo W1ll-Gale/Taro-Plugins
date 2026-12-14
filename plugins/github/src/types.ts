@@ -1,4 +1,4 @@
-export type RepoTabId = 'overview' | 'graph' | 'branches' | 'code' | 'issues' | 'prs' | 'actions';
+export type RepoTabId = 'overview' | 'graph' | 'branches' | 'code' | 'issues' | 'prs' | 'actions' | 'search';
 export type EmbedLensId = 'overview' | 'commits' | 'prs' | 'issues' | 'actions';
 
 /**

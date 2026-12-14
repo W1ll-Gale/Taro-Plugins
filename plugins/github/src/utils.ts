@@ -11,6 +11,49 @@ export function renderGitHubMarkSvg(size = 16, className = 'gh-mark'): string {
   return `<svg class="${className}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.475 2 2 6.48 2 12.01c0 4.425 2.87 8.175 6.85 9.5.5.09.685-.215.685-.48 0-.235-.01-.865-.015-1.7-2.785.605-3.375-1.345-3.375-1.345-.455-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1.005.07 1.535 1.035 1.535 1.035.895 1.53 2.345 1.09 2.915.835.09-.65.35-1.09.635-1.34-2.225-.255-4.565-1.115-4.565-4.955 0-1.095.39-1.99 1.03-2.69-.105-.255-.445-1.275.1-2.655 0 0 .84-.27 2.75 1.025A9.55 9.55 0 0 1 12 6.84c.85.005 1.705.115 2.505.335 1.91-1.295 2.75-1.025 2.75-1.025.545 1.38.205 2.4.1 2.655.64.7 1.03 1.595 1.03 2.69 0 3.85-2.345 4.695-4.575 4.945.36.31.68.92.68 1.855 0 1.34-.01 2.42-.01 2.75 0 .27.18.58.69.48A10.01 10.01 0 0 0 22 12.01C22 6.48 17.525 2 12 2Z"/></svg>`;
 }
 
+export type UiIconName =
+  | 'book'
+  | 'git-graph'
+  | 'git-branch'
+  | 'code'
+  | 'issue'
+  | 'pr'
+  | 'play'
+  | 'search'
+  | 'star'
+  | 'fork'
+  | 'folder'
+  | 'file'
+  | 'scale'
+  | 'link'
+  | 'lock'
+  | 'refresh'
+  | 'external';
+
+const UI_ICON_PATHS: Record<UiIconName, string> = {
+  book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+  'git-graph': '<circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M6 9v6"/><path d="M18 9c0 4.5-12 2.5-12 6"/>',
+  'git-branch': '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  issue: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/>',
+  pr: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/>',
+  play: '<circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/>',
+  search: '<circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/>',
+  star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
+  fork: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5V10a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V8.5"/><line x1="12" y1="13" x2="12" y2="15.5"/>',
+  folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
+  scale: '<path d="M12 3v18"/><path d="M5 7h14"/><path d="M3 14l2-7 2 7a2 2 0 0 1-4 0z"/><path d="M17 14l2-7 2 7a2 2 0 0 1-4 0z"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+  external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>',
+};
+
+export function uiIcon(name: UiIconName, size = 14): string {
+  return `<svg class="gh-ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${UI_ICON_PATHS[name]}</svg>`;
+}
+
 export function parseRepoSpec(input: string): { owner: string; repo: string } | null {
   let s = String(input ?? '').trim();
   if (!s) return null;

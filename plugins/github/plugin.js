@@ -455,6 +455,42 @@
         items: Array.isArray(data?.items) ? data.items : []
       };
     }
+    async searchCode(owner, repo, query, perPage = 20) {
+      const q = new URLSearchParams();
+      q.set("q", `${query.trim()} repo:${owner}/${repo}`);
+      q.set("per_page", String(Math.min(30, Math.max(1, perPage))));
+      const { data } = await this.request(`/search/code?${q.toString()}`, {
+        accept: "application/vnd.github.text-match+json",
+        cacheTtlMs: 3e4
+      });
+      return {
+        totalCount: Number(data?.total_count || 0),
+        items: Array.isArray(data?.items) ? data.items : []
+      };
+    }
+    async searchCommits(owner, repo, query, perPage = 20) {
+      const q = new URLSearchParams();
+      q.set("q", `${query.trim()} repo:${owner}/${repo}`);
+      q.set("per_page", String(Math.min(30, Math.max(1, perPage))));
+      const { data } = await this.request(
+        `/search/commits?${q.toString()}`,
+        { cacheTtlMs: 3e4 }
+      );
+      return {
+        totalCount: Number(data?.total_count || 0),
+        items: Array.isArray(data?.items) ? data.items : []
+      };
+    }
+    async searchRepositories(query, perPage = 15) {
+      const q = new URLSearchParams();
+      q.set("q", query.trim());
+      q.set("per_page", String(Math.min(30, Math.max(1, perPage))));
+      const { data } = await this.request(
+        `/search/repositories?${q.toString()}`,
+        { cacheTtlMs: 3e4 }
+      );
+      return Array.isArray(data?.items) ? data.items : [];
+    }
   };
 
   // plugins/github/src/utils.ts
@@ -463,6 +499,28 @@
   }
   function renderGitHubMarkSvg(size = 16, className = "gh-mark") {
     return `<svg class="${className}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.475 2 2 6.48 2 12.01c0 4.425 2.87 8.175 6.85 9.5.5.09.685-.215.685-.48 0-.235-.01-.865-.015-1.7-2.785.605-3.375-1.345-3.375-1.345-.455-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1.005.07 1.535 1.035 1.535 1.035.895 1.53 2.345 1.09 2.915.835.09-.65.35-1.09.635-1.34-2.225-.255-4.565-1.115-4.565-4.955 0-1.095.39-1.99 1.03-2.69-.105-.255-.445-1.275.1-2.655 0 0 .84-.27 2.75 1.025A9.55 9.55 0 0 1 12 6.84c.85.005 1.705.115 2.505.335 1.91-1.295 2.75-1.025 2.75-1.025.545 1.38.205 2.4.1 2.655.64.7 1.03 1.595 1.03 2.69 0 3.85-2.345 4.695-4.575 4.945.36.31.68.92.68 1.855 0 1.34-.01 2.42-.01 2.75 0 .27.18.58.69.48A10.01 10.01 0 0 0 22 12.01C22 6.48 17.525 2 12 2Z"/></svg>`;
+  }
+  var UI_ICON_PATHS = {
+    book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+    "git-graph": '<circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M6 9v6"/><path d="M18 9c0 4.5-12 2.5-12 6"/>',
+    "git-branch": '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+    code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+    issue: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/>',
+    pr: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/>',
+    play: '<circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/>',
+    search: '<circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/>',
+    star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
+    fork: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5V10a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V8.5"/><line x1="12" y1="13" x2="12" y2="15.5"/>',
+    folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+    file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
+    scale: '<path d="M12 3v18"/><path d="M5 7h14"/><path d="M3 14l2-7 2 7a2 2 0 0 1-4 0z"/><path d="M17 14l2-7 2 7a2 2 0 0 1-4 0z"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+    external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>'
+  };
+  function uiIcon(name, size = 14) {
+    return `<svg class="gh-ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${UI_ICON_PATHS[name]}</svg>`;
   }
   function parseRepoSpec(input) {
     let s = String(input ?? "").trim();
@@ -2465,6 +2523,7 @@ ${iss.html_url}`,
     let autoRefreshTimer = null;
     let silentRefreshing = false;
     let lastRefreshMs = Date.now();
+    const repoImgCache = /* @__PURE__ */ new Map();
     const initialData = await taro2.item.getData();
     const state = {
       config: initialData || {},
@@ -2475,7 +2534,17 @@ ${iss.html_url}`,
       configuring: !(initialData?.owner && initialData?.repo),
       pickerRepos: [],
       pickerFilter: "",
+      pickerSearchResults: [],
+      searchingPublicRepos: false,
       loadingPicker: false,
+      repoSearchQuery: "",
+      repoSearchScope: "all",
+      repoSearching: false,
+      repoSearchError: null,
+      searchCodeHits: [],
+      searchFileHits: [],
+      searchCommitHits: [],
+      searchIssueHits: [],
       repo: null,
       loadingRepo: false,
       repoError: null,
@@ -2918,6 +2987,60 @@ ${iss.html_url}`,
         render();
       }
     };
+    const runRepoSearch = async (rawQuery) => {
+      if (!state.repo) return;
+      const q = rawQuery.trim();
+      state.repoSearchQuery = q;
+      state.repoSearchError = null;
+      if (!q) {
+        state.searchCodeHits = [];
+        state.searchFileHits = [];
+        state.searchCommitHits = [];
+        state.searchIssueHits = [];
+        render();
+        return;
+      }
+      state.activeTab = "search";
+      state.repoSearching = true;
+      render();
+      const owner = state.repo.owner.login;
+      const repoName = state.repo.name;
+      const ref = state.codeRef || state.repo.default_branch;
+      try {
+        if (state.codeLoadedRef !== ref && !state.codeTree.length) {
+          try {
+            const res = await gh2.getRepoTree(owner, repoName, ref);
+            state.codeTree = res.tree;
+            state.codeTreeTruncated = res.truncated;
+            state.codeLoadedRef = ref;
+          } catch {
+          }
+        }
+        const lower = q.toLowerCase();
+        state.searchFileHits = state.codeTree.filter((e) => e.type === "blob" && e.path.toLowerCase().includes(lower)).slice(0, 40);
+        const [codeRes, commitRes, issueRes] = await Promise.allSettled([
+          gh2.searchCode(owner, repoName, q, 20),
+          gh2.searchCommits(owner, repoName, q, 20),
+          gh2.searchIssues(`repo:${owner}/${repoName} ${q}`, 20)
+        ]);
+        state.searchCodeHits = codeRes.status === "fulfilled" ? codeRes.value.items.map((hit) => ({
+          name: hit.name,
+          path: hit.path,
+          html_url: hit.html_url,
+          fragment: hit.text_matches?.[0]?.fragment || ""
+        })) : [];
+        state.searchCommitHits = commitRes.status === "fulfilled" ? commitRes.value.items : [];
+        state.searchIssueHits = issueRes.status === "fulfilled" ? issueRes.value.items : [];
+        if (codeRes.status === "rejected" && !state.signedIn) {
+          state.repoSearchError = "GitHub requires sign-in for code content search. File names, commits, issues and PRs are shown below.";
+        }
+      } catch (err) {
+        state.repoSearchError = err instanceof Error ? err.message : "Search failed.";
+      } finally {
+        state.repoSearching = false;
+        render();
+      }
+    };
     const ensureTabLoaded = async (tab) => {
       if (!state.repo) return;
       if (tab === "graph") await loadGraphData();
@@ -2953,9 +3076,23 @@ ${iss.html_url}`,
             </div>
           ` : ""}
           <form id="gh-manual-repo-form" class="gh-row-inline gh-mt-10">
-            <input id="gh-manual-repo-input" class="taro-input" placeholder="owner/repo or https://github.com/owner/repo" value="${state.config.owner && state.config.repo ? escapeHtml(repoFullName(state.config.owner, state.config.repo)) : ""}" />
-            <button type="submit" class="taro-btn taro-btn-primary">Link repo</button>
+            <input id="gh-manual-repo-input" class="taro-input" placeholder="owner/repo, GitHub URL, or search query..." value="${state.config.owner && state.config.repo ? escapeHtml(repoFullName(state.config.owner, state.config.repo)) : ""}" />
+            <button type="submit" class="taro-btn taro-btn-primary">Link or search</button>
           </form>
+          ${state.searchingPublicRepos ? '<div class="gh-empty taro-muted gh-small">Searching GitHub repositories...</div>' : ""}
+          ${state.pickerSearchResults.length ? `
+            <div class="gh-picker-list gh-mt-8">
+              ${state.pickerSearchResults.slice(0, 10).map((r) => `
+                  <div class="gh-picker-row">
+                    <div class="gh-picker-main">
+                      <div class="gh-strong">${escapeHtml(r.full_name)} ${r.private ? '<span class="gh-pill gh-pill-private">Private</span>' : ""}</div>
+                      <div class="taro-muted gh-small">${r.description ? `${escapeHtml(r.description.slice(0, 95))} · ` : ""}${r.language ? `${escapeHtml(r.language)} · ` : ""}${formatCompactNumber(r.stargazers_count)} stars</div>
+                    </div>
+                    <button type="button" class="taro-btn gh-btn-sm" data-pick-repo="${escapeHtml(r.full_name)}" data-private="${r.private ? "1" : "0"}">Select</button>
+                  </div>
+                `).join("")}
+            </div>
+          ` : ""}
         </div>
 
         ${state.signedIn ? `
@@ -3021,9 +3158,10 @@ ${iss.html_url}`,
         return `<div class="gh-empty taro-muted">${state.loadingRepo ? "Loading repository..." : escapeHtml(state.repoError || "Unavailable")}</div>`;
       }
       const latestRun = state.runs[0];
-      const ciHtml = latestRun ? ciStatusPill(latestRun.status, latestRun.conclusion) : "";
+      const latestCommit = state.graphCommits[0];
+      const ciDot = latestRun?.conclusion === "success" ? '<span class="gh-ci-dot is-ok" title="Latest CI passed"></span>' : latestRun?.conclusion === "failure" ? '<span class="gh-ci-dot is-fail" title="Latest CI failed"></span>' : latestRun ? '<span class="gh-ci-dot is-run" title="CI running"></span>' : "";
       const lenses = [
-        ["overview", "Overview"],
+        ["overview", "Summary"],
         ["commits", "Commits"],
         ["prs", "PRs"],
         ["issues", "Issues"],
@@ -3032,136 +3170,292 @@ ${iss.html_url}`,
       let body = "";
       if (state.embedLens === "overview") {
         body = `
-        <div class="gh-kpi-mini">
-          <span><strong>${formatCompactNumber(repo.stargazers_count)}</strong> stars</span>
-          <span><strong>${formatCompactNumber(repo.forks_count)}</strong> forks</span>
-          <span><strong>${repo.open_issues_count}</strong> open</span>
-          <span><strong>${state.branches.length}</strong> branches</span>
+        <div class="gh-embed-summary">
+          ${repo.description ? `<p class="gh-embed-desc">${escapeHtml(repo.description)}</p>` : ""}
+          <div class="gh-embed-stats">
+            <div class="gh-embed-stat"><span class="gh-embed-stat-v">${formatCompactNumber(repo.stargazers_count)}</span><span class="gh-embed-stat-k">Stars</span></div>
+            <div class="gh-embed-stat"><span class="gh-embed-stat-v">${formatCompactNumber(repo.forks_count)}</span><span class="gh-embed-stat-k">Forks</span></div>
+            <div class="gh-embed-stat"><span class="gh-embed-stat-v">${repo.open_issues_count}</span><span class="gh-embed-stat-k">Open</span></div>
+            <div class="gh-embed-stat"><span class="gh-embed-stat-v">${state.branches.length}</span><span class="gh-embed-stat-k">Branches</span></div>
+          </div>
+          ${renderLanguageBar(state.languages)}
+          <div class="gh-embed-pulse">${renderCommitPulseSvg(state.activityWeeks, 54)}</div>
+          ${latestCommit ? `
+            <button type="button" class="gh-embed-latest" data-ext-url="${escapeHtml(latestCommit.html_url)}">
+              <code class="gh-sha">${shortSha(latestCommit.sha)}</code>
+              <span class="gh-embed-latest-msg">${escapeHtml(firstLine(latestCommit.commit.message))}</span>
+              <span class="taro-muted gh-small">${relativeTime(latestCommit.commit.author.date)}</span>
+            </button>
+          ` : ""}
         </div>
-        ${renderLanguageBar(state.languages)}
-        <div class="gh-mt-8">${renderCommitPulseSvg(state.activityWeeks, 56)}</div>
       `;
       } else if (state.embedLens === "commits") {
-        body = `
-        <div class="gh-list">
-          ${state.graphCommits.slice(0, 5).map((c) => `
-              <div class="gh-list-row">
-                <div class="gh-list-main">
-                  <button type="button" class="gh-row-title-btn" data-ext-url="${escapeHtml(c.html_url)}">
-                    <code class="gh-sha">${shortSha(c.sha)}</code>
-                    <span>${escapeHtml(firstLine(c.commit.message))}</span>
-                  </button>
-                  <div class="gh-row-sub taro-muted">${escapeHtml(c.author?.login || c.commit.author.name)} · ${relativeTime(c.commit.author.date)}</div>
-                </div>
-              </div>
-            `).join("")}
-        </div>
-      `;
-      } else if (state.embedLens === "prs") {
-        body = state.loadingPrs ? '<div class="gh-empty taro-muted">Loading pull requests...</div>' : state.prs.length ? `<div class="gh-list">${state.prs.slice(0, 5).map((pr) => `
-                <div class="gh-list-row">
-                  <div class="gh-list-main">
-                    <button type="button" class="gh-row-title-btn" data-ext-url="${escapeHtml(pr.html_url)}">
-                      <span class="gh-num">#${pr.number}</span>
-                      <span>${escapeHtml(pr.title)}</span>
-                    </button>
-                    <div class="gh-row-sub taro-muted">${escapeHtml(pr.head.ref)} -> ${escapeHtml(pr.base.ref)} · ${relativeTime(pr.updated_at)}</div>
+        body = state.graphCommits.length ? `<div class="gh-embed-list">
+            ${state.graphCommits.slice(0, 8).map((c) => `
+                <button type="button" class="gh-embed-row" data-ext-url="${escapeHtml(c.html_url)}">
+                  <span class="gh-embed-bullet"></span>
+                  <div class="gh-embed-row-main">
+                    <div class="gh-embed-row-title">${escapeHtml(firstLine(c.commit.message))}</div>
+                    <div class="gh-embed-row-sub"><code class="gh-sha">${shortSha(c.sha)}</code><span>${escapeHtml(c.author?.login || c.commit.author.name)}</span><span>· ${relativeTime(c.commit.author.date)}</span></div>
                   </div>
-                </div>
+                </button>
+              `).join("")}
+          </div>` : '<div class="gh-empty taro-muted">No recent commits.</div>';
+      } else if (state.embedLens === "prs") {
+        body = state.loadingPrs ? '<div class="gh-empty taro-muted">Loading pull requests...</div>' : state.prs.length ? `<div class="gh-embed-list">${state.prs.slice(0, 8).map((pr) => `
+                <button type="button" class="gh-embed-row" data-ext-url="${escapeHtml(pr.html_url)}">
+                  <span class="gh-state-dot ${pr.state === "open" ? "is-open" : "is-closed"}"></span>
+                  <div class="gh-embed-row-main">
+                    <div class="gh-embed-row-title"><span class="gh-num">#${pr.number}</span> ${escapeHtml(pr.title)}</div>
+                    <div class="gh-embed-row-sub"><code>${escapeHtml(pr.head.ref)} → ${escapeHtml(pr.base.ref)}</code><span>· ${relativeTime(pr.updated_at)}</span></div>
+                  </div>
+                </button>
               `).join("")}</div>` : '<div class="gh-empty taro-muted">No open pull requests.</div>';
       } else if (state.embedLens === "issues") {
-        body = state.loadingIssues ? '<div class="gh-empty taro-muted">Loading issues...</div>' : state.issues.length ? `<div class="gh-list">${state.issues.slice(0, 5).map((iss) => `
-                <div class="gh-list-row">
-                  <div class="gh-list-main">
-                    <button type="button" class="gh-row-title-btn" data-ext-url="${escapeHtml(iss.html_url)}">
-                      <span class="gh-num">#${iss.number}</span>
-                      <span>${escapeHtml(iss.title)}</span>
-                    </button>
-                    <div class="gh-row-sub taro-muted">${iss.labels.slice(0, 3).map((l) => renderLabelPill(l.name, l.color)).join(" ")} ${relativeTime(iss.updated_at)}</div>
+        body = state.loadingIssues ? '<div class="gh-empty taro-muted">Loading issues...</div>' : state.issues.length ? `<div class="gh-embed-list">${state.issues.slice(0, 8).map((iss) => `
+                <button type="button" class="gh-embed-row" data-ext-url="${escapeHtml(iss.html_url)}">
+                  <span class="gh-state-dot ${iss.state === "open" ? "is-open" : "is-closed"}"></span>
+                  <div class="gh-embed-row-main">
+                    <div class="gh-embed-row-title"><span class="gh-num">#${iss.number}</span> ${escapeHtml(iss.title)}</div>
+                    <div class="gh-embed-row-sub">${iss.labels.slice(0, 2).map((l) => renderLabelPill(l.name, l.color)).join("")}<span>${relativeTime(iss.updated_at)}</span></div>
                   </div>
-                </div>
+                </button>
               `).join("")}</div>` : '<div class="gh-empty taro-muted">No open issues.</div>';
       } else {
-        body = state.runs.length ? `<div class="gh-list">${state.runs.slice(0, 5).map((r) => `
-              <div class="gh-list-row">
-                <div class="gh-list-main">
-                  <button type="button" class="gh-row-title-btn" data-ext-url="${escapeHtml(r.html_url)}">
-                    <span>${escapeHtml(r.display_title || r.name || "Workflow")}</span>
-                  </button>
-                  <div class="gh-row-sub taro-muted">${escapeHtml(r.head_branch || "")} · ${relativeTime(r.created_at)}</div>
+        body = state.runs.length ? `<div class="gh-embed-list">${state.runs.slice(0, 8).map((r) => `
+              <button type="button" class="gh-embed-row" data-ext-url="${escapeHtml(r.html_url)}">
+                <div class="gh-embed-row-main">
+                  <div class="gh-embed-row-title">${escapeHtml(r.display_title || r.name || "Workflow")}</div>
+                  <div class="gh-embed-row-sub"><code>${escapeHtml(r.head_branch || "")}</code><span>· ${relativeTime(r.created_at)}</span></div>
                 </div>
                 ${ciStatusPill(r.status, r.conclusion)}
-              </div>
+              </button>
             `).join("")}</div>` : '<div class="gh-empty taro-muted">No recent Actions runs.</div>';
       }
       return `
       <div class="gh-embed">
         <div class="gh-embed-head">
           <div class="gh-embed-title">
-            ${renderGitHubMarkSvg(15)}
-            <button type="button" class="gh-row-title-btn gh-strong" data-ext-url="${escapeHtml(repo.html_url)}">${escapeHtml(repo.full_name)}</button>
-            ${repo.private ? '<span class="gh-pill gh-pill-private">Private</span>' : ""}
-            ${ciHtml}
+            ${renderGitHubMarkSvg(16)}
+            <button type="button" class="gh-embed-repo-btn" data-ext-url="${escapeHtml(repo.html_url)}">
+              <span class="gh-repo-owner">${escapeHtml(repo.owner.login)}/</span><span>${escapeHtml(repo.name)}</span>
+            </button>
+            ${repo.private ? `<span class="gh-embed-lock" title="Private repository">${uiIcon("lock", 12)}</span>` : ""}
+            ${ciDot}
           </div>
-          <div class="gh-tabs gh-tabs-compact">
-            ${lenses.map(([id, label]) => `<button type="button" class="gh-tab ${state.embedLens === id ? "is-active" : ""}" data-embed-lens="${id}">${label}</button>`).join("")}
-          </div>
+          <button type="button" class="gh-icon-btn" id="gh-refresh-all" title="Refresh">${uiIcon("refresh", 13)}</button>
+        </div>
+        <div class="gh-embed-lenses">
+          ${lenses.map(([id, label]) => `<button type="button" class="gh-embed-lens ${state.embedLens === id ? "is-active" : ""}" data-embed-lens="${id}">${label}</button>`).join("")}
         </div>
         <div class="gh-embed-body">${body}</div>
+        <div class="gh-embed-foot">
+          <span class="gh-branch-chip">${escapeHtml(repo.default_branch)}</span>
+          <span class="taro-muted gh-small">Last push <span data-rel-time="${escapeHtml(repo.pushed_at)}">${relativeTime(repo.pushed_at)}</span></span>
+        </div>
       </div>
     `;
     };
     const renderOverviewTab = (repo) => {
-      const kpis = [
-        { label: "Stars", val: formatCompactNumber(repo.stargazers_count) },
-        { label: "Forks", val: formatCompactNumber(repo.forks_count) },
-        { label: "Open", val: formatCompactNumber(repo.open_issues_count) },
-        { label: "Branches", val: String(state.branches.length) },
-        { label: "Licence", val: repo.license?.spdx_id || "None" },
-        { label: "Size", val: formatKb(repo.size) }
-      ];
+      const latestCommit = state.graphCommits[0];
+      const latestRun = state.runs[0];
+      const rl = gh2.getRateLimit();
+      const rlInfo = rl ? formatRateLimitDetails(rl) : null;
       return `
-      <div class="gh-overview">
-        <div class="taro-card gh-summary-card">
-          ${repo.description ? `<p class="gh-repo-desc">${escapeHtml(repo.description)}</p>` : ""}
-          ${repo.topics?.length ? `<div class="gh-topics">${repo.topics.map((t) => `<span class="gh-topic-pill">${escapeHtml(t)}</span>`).join("")}</div>` : ""}
-          <div class="gh-kpi-strip">
-            ${kpis.map((k) => `<div class="gh-kpi-cell"><span class="gh-kpi-val">${escapeHtml(k.val)}</span><span class="gh-kpi-label">${escapeHtml(k.label)}</span></div>`).join("")}
-          </div>
-        </div>
-
-        <div class="gh-stats-grid">
-          <div class="taro-card">
-            <div class="gh-section-head">
-              <h3 class="gh-section-title">Commit activity</h3>
-              ${state.activityComputing ? `<button type="button" class="gh-link-btn" id="gh-retry-stats">Computing stats · Retry</button>` : ""}
+      <div class="gh-overview-grid">
+        <div class="gh-overview-main">
+          ${latestCommit ? `
+            <div class="taro-card gh-latest-strip">
+              <div class="gh-latest-left">
+                ${renderAvatarBadge(latestCommit.author?.login || latestCommit.commit.author.name || "user", 20)}
+                <span class="gh-strong gh-small">${escapeHtml(latestCommit.author?.login || latestCommit.commit.author.name)}</span>
+                <button type="button" class="gh-latest-msg" data-jump-commit="${escapeHtml(latestCommit.sha)}">${escapeHtml(firstLine(latestCommit.commit.message))}</button>
+              </div>
+              <div class="gh-latest-right">
+                <code class="gh-sha">${shortSha(latestCommit.sha)}</code>
+                <span class="taro-muted gh-small">${relativeTime(latestCommit.commit.author.date)}</span>
+                <button type="button" class="gh-link-btn" data-repo-tab="graph">Graph →</button>
+              </div>
             </div>
-            ${renderCommitPulseSvg(state.activityWeeks, 92)}
+          ` : ""}
+
+          <div class="taro-card gh-readme-card">
+            <div class="gh-readme-head">
+              <span class="gh-readme-label gh-row-inline">${uiIcon("book", 14)}<span>README.md</span></span>
+              <button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-readme">${state.showReadme ? "Collapse" : "Expand"}</button>
+            </div>
+            ${state.showReadme ? `<div class="gh-readme-body">${state.readmeLoaded ? state.readme ? renderMarkdown(state.readme) : '<div class="taro-muted gh-small">No README found in default branch.</div>' : '<div class="taro-muted gh-small">Loading README...</div>'}</div>` : ""}
           </div>
-          <div class="taro-card">
-            <h3 class="gh-section-title">Commits by weekday</h3>
-            ${renderWeekdayHeatmap(state.activityWeeks)}
+
+          <div class="gh-stats-grid">
+            <div class="taro-card">
+              <div class="gh-section-head">
+                <h3 class="gh-section-title">Commit activity</h3>
+                ${state.activityComputing ? `<button type="button" class="gh-link-btn" id="gh-retry-stats">Computing · Retry</button>` : ""}
+              </div>
+              ${renderCommitPulseSvg(state.activityWeeks, 86)}
+            </div>
+            <div class="taro-card">
+              <h3 class="gh-section-title">Commits by weekday</h3>
+              ${renderWeekdayHeatmap(state.activityWeeks)}
+            </div>
           </div>
         </div>
 
-        <div class="gh-stats-grid">
-          <div class="taro-card">
+        <aside class="gh-overview-side">
+          <div class="taro-card gh-side-card">
+            <h3 class="gh-section-title">About</h3>
+            ${repo.description ? `<p class="gh-repo-desc">${escapeHtml(repo.description)}</p>` : '<p class="taro-muted gh-small gh-m0">No description provided.</p>'}
+            ${repo.homepage && /^https?:\/\//i.test(repo.homepage) ? `
+              <button type="button" class="gh-side-link" data-ext-url="${escapeHtml(repo.homepage)}">
+                ${uiIcon("link", 13)}<span>${escapeHtml(repo.homepage.replace(/^https?:\/\//i, ""))}</span>
+              </button>
+            ` : ""}
+            ${repo.topics?.length ? `<div class="gh-topics">${repo.topics.map((t) => `<span class="gh-topic-pill">${escapeHtml(t)}</span>`).join("")}</div>` : ""}
+            <div class="gh-about-stats">
+              <div class="gh-about-row"><span>${uiIcon("star", 13)} Stars</span><strong>${formatCompactNumber(repo.stargazers_count)}</strong></div>
+              <div class="gh-about-row"><span>${uiIcon("fork", 13)} Forks</span><strong>${formatCompactNumber(repo.forks_count)}</strong></div>
+              <div class="gh-about-row"><span>${uiIcon("issue", 13)} Open issues &amp; PRs</span><strong>${formatCompactNumber(repo.open_issues_count)}</strong></div>
+              <div class="gh-about-row"><span>${uiIcon("git-branch", 13)} Branches</span><strong>${state.branches.length}</strong></div>
+              <div class="gh-about-row"><span>${uiIcon("scale", 13)} Licence</span><strong>${escapeHtml(repo.license?.spdx_id || "None")}</strong></div>
+              <div class="gh-about-row"><span>${uiIcon("code", 13)} Size</span><strong>${formatKb(repo.size)}</strong></div>
+            </div>
+            ${rlInfo ? `
+              <details class="gh-rl-side">
+                <summary class="gh-rl-trigger" title="${escapeHtml(rlInfo.tooltip)}">API ${escapeHtml(rlInfo.compact)} · ${escapeHtml(rlInfo.resetText)}</summary>
+                <p class="gh-small taro-muted gh-m0 gh-mt-8">
+                  GitHub allows 5,000 requests/hour signed in (60/hour signed out). Unchanged cached refreshes (<code>304</code>) cost 0 requests.
+                </p>
+              </details>
+            ` : ""}
+          </div>
+
+          <div class="taro-card gh-side-card">
             <h3 class="gh-section-title">Languages</h3>
             ${renderLanguageBar(state.languages)}
           </div>
-          <div class="taro-card">
+
+          <div class="taro-card gh-side-card">
             <h3 class="gh-section-title">Top contributors</h3>
             ${renderContributorsList(state.contributors, state.graphCommits)}
           </div>
+
+          ${latestRun ? `
+            <div class="taro-card gh-side-card">
+              <div class="gh-section-head">
+                <h3 class="gh-section-title">Latest CI run</h3>
+                ${ciStatusPill(latestRun.status, latestRun.conclusion)}
+              </div>
+              <div class="gh-small gh-strong">${escapeHtml(latestRun.display_title || latestRun.name || "Workflow")}</div>
+              <div class="taro-muted gh-small">${escapeHtml(latestRun.head_branch || "")} · ${relativeTime(latestRun.created_at)}</div>
+              <button type="button" class="gh-link-btn gh-mt-8" data-repo-tab="actions">View all runs →</button>
+            </div>
+          ` : ""}
+        </aside>
+      </div>
+    `;
+    };
+    const renderSearchTab = (repo) => {
+      const q = state.repoSearchQuery.trim();
+      const scopes = [
+        ["all", "All", state.searchCodeHits.length + state.searchFileHits.length + state.searchCommitHits.length + state.searchIssueHits.length],
+        ["files", "Files", state.searchFileHits.length],
+        ["code", "Code", state.searchCodeHits.length],
+        ["commits", "Commits", state.searchCommitHits.length],
+        ["issues", "Issues & PRs", state.searchIssueHits.length]
+      ];
+      const show = (s) => state.repoSearchScope === "all" || state.repoSearchScope === s;
+      return `
+      <div class="gh-search-page">
+        <form id="gh-search-page-form" class="gh-toolbar">
+          <input id="gh-search-page-input" class="taro-input gh-search-sm" value="${escapeHtml(state.repoSearchQuery)}" placeholder="Search code, filenames, commits, issues and PRs in ${escapeHtml(repo.full_name)}..." />
+          <button type="submit" class="taro-btn taro-btn-primary gh-btn-sm" ${state.repoSearching ? "disabled" : ""}>${state.repoSearching ? "Searching..." : "Search"}</button>
+        </form>
+
+        <div class="gh-search-scopes">
+          ${scopes.map(([id, label, count]) => `<button type="button" class="gh-scope-pill ${state.repoSearchScope === id ? "is-active" : ""}" data-search-scope="${id}"><span>${label}</span><span class="gh-tab-count">${count}</span></button>`).join("")}
         </div>
 
-        <div class="taro-card gh-readme-card">
-          <div class="gh-readme-head">
-            <span class="gh-readme-label">README.md</span>
-            <button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-readme">${state.showReadme ? "Collapse" : "Expand"}</button>
-          </div>
-          ${state.showReadme ? `<div class="gh-readme-body">${state.readmeLoaded ? state.readme ? renderMarkdown(state.readme) : '<div class="taro-muted gh-small">No README found in default branch.</div>' : '<div class="taro-muted gh-small">Loading README...</div>'}</div>` : ""}
-        </div>
+        ${state.repoSearchError ? `<div class="gh-alert gh-alert-danger">${escapeHtml(state.repoSearchError)}</div>` : ""}
+        ${!q ? '<div class="taro-card gh-empty taro-muted">Enter a search term above (or press <code>/</code> anywhere) to search files, code, commits, issues, and pull requests across this repository.</div>' : ""}
+        ${q && state.repoSearching ? '<div class="taro-card gh-empty taro-muted">Searching repository...</div>' : ""}
+
+        ${q && !state.repoSearching ? `
+          ${show("files") && state.searchFileHits.length ? `
+            <div class="taro-card">
+              <h3 class="gh-section-title">Matching files (${state.searchFileHits.length})</h3>
+              <div class="gh-list">
+                ${state.searchFileHits.slice(0, 20).map((f) => `
+                    <div class="gh-list-row" data-jump-file="${escapeHtml(f.path)}">
+                      <div class="gh-list-main gh-row-inline">
+                        ${uiIcon("file", 14)}
+                        <code class="gh-strong gh-small">${escapeHtml(f.path)}</code>
+                      </div>
+                      ${f.size ? `<span class="taro-muted gh-small">${formatBytes(f.size)}</span>` : ""}
+                    </div>
+                  `).join("")}
+              </div>
+            </div>
+          ` : ""}
+
+          ${show("code") && state.searchCodeHits.length ? `
+            <div class="taro-card">
+              <h3 class="gh-section-title">Code matches (${state.searchCodeHits.length})</h3>
+              <div class="gh-list">
+                ${state.searchCodeHits.map((hit) => `
+                    <div class="gh-list-row gh-search-code-row" data-jump-file="${escapeHtml(hit.path)}">
+                      <div class="gh-list-main">
+                        <div class="gh-row-inline">${uiIcon("code", 13)}<code class="gh-strong gh-small">${escapeHtml(hit.path)}</code></div>
+                        ${hit.fragment ? `<pre class="gh-search-snippet">${escapeHtml(hit.fragment.slice(0, 220))}</pre>` : ""}
+                      </div>
+                    </div>
+                  `).join("")}
+              </div>
+            </div>
+          ` : ""}
+
+          ${show("commits") && state.searchCommitHits.length ? `
+            <div class="taro-card">
+              <h3 class="gh-section-title">Commits (${state.searchCommitHits.length})</h3>
+              <div class="gh-list">
+                ${state.searchCommitHits.map((c) => `
+                    <div class="gh-list-row" data-jump-commit="${escapeHtml(c.sha)}">
+                      <div class="gh-list-main">
+                        <div class="gh-strong gh-small">${escapeHtml(firstLine(c.commit.message))}</div>
+                        <div class="gh-row-sub taro-muted"><code class="gh-sha">${shortSha(c.sha)}</code><span>${escapeHtml(c.author?.login || c.commit.author.name)}</span><span>· ${relativeTime(c.commit.author.date)}</span></div>
+                      </div>
+                    </div>
+                  `).join("")}
+              </div>
+            </div>
+          ` : ""}
+
+          ${show("issues") && state.searchIssueHits.length ? `
+            <div class="taro-card">
+              <h3 class="gh-section-title">Issues &amp; Pull Requests (${state.searchIssueHits.length})</h3>
+              <div class="gh-list">
+                ${state.searchIssueHits.map((it) => `
+                    <div class="gh-list-row" data-jump-issue="${it.number}" data-jump-is-pr="${it.pull_request ? "1" : "0"}">
+                      <div class="gh-list-main">
+                        <div class="gh-row-title">
+                          <span class="gh-state-dot ${it.state === "open" ? "is-open" : "is-closed"}"></span>
+                          <span class="gh-num">#${it.number}</span>
+                          <span class="gh-strong">${escapeHtml(it.title)}</span>
+                          ${it.pull_request ? '<span class="gh-pill">PR</span>' : ""}
+                        </div>
+                        <div class="gh-row-sub taro-muted">
+                          ${it.labels.slice(0, 3).map((l) => renderLabelPill(l.name, l.color)).join("")}
+                          <span>${escapeHtml(it.user?.login || "")} · ${relativeTime(it.updated_at)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  `).join("")}
+              </div>
+            </div>
+          ` : ""}
+
+          ${state.searchCodeHits.length + state.searchFileHits.length + state.searchCommitHits.length + state.searchIssueHits.length === 0 ? `<div class="taro-card gh-empty taro-muted">No matches found for "${escapeHtml(q)}" in ${escapeHtml(repo.full_name)}.</div>` : ""}
+        ` : ""}
       </div>
     `;
     };
@@ -3448,7 +3742,7 @@ ${iss.html_url}`,
             ${state.codePath && !filter ? `<button type="button" class="gh-tree-item" data-code-dir="${escapeHtml(crumbs.slice(0, -1).join("/"))}">.. (up)</button>` : ""}
             ${entries.map((e) => `
                 <button type="button" class="gh-tree-item ${state.selectedFile === e.fullPath ? "is-selected" : ""}" data-code-type="${e.type}" data-code-path="${escapeHtml(e.fullPath)}">
-                  <span class="gh-tree-kind">${e.type === "tree" ? "📁" : "📄"}</span>
+                  <span class="gh-tree-kind">${e.type === "tree" ? uiIcon("folder", 14) : uiIcon("file", 14)}</span>
                   <span class="gh-tree-name">${escapeHtml(e.name)}</span>
                   ${e.size ? `<span class="taro-muted gh-small">${formatBytes(e.size)}</span>` : ""}
                 </button>
@@ -3810,16 +4104,15 @@ ${iss.html_url}`,
         return;
       }
       const tabs = [
-        ["overview", "Overview", null],
-        ["graph", "Branch Graph", null],
-        ["branches", "Branches", state.branches.length || null],
-        ["code", "Code", null],
-        ["issues", "Issues", state.issuesLoaded ? state.issues.length : null],
-        ["prs", "Pull Requests", state.prsLoaded ? state.prs.length : null],
-        ["actions", "Actions", state.runsLoaded ? state.runs.length : null]
+        ["overview", "Overview", "book", null],
+        ["graph", "Branch Graph", "git-graph", null],
+        ["branches", "Branches", "git-branch", state.branches.length || null],
+        ["code", "Code", "code", null],
+        ["issues", "Issues", "issue", state.issuesLoaded ? state.issues.length : null],
+        ["prs", "Pull Requests", "pr", state.prsLoaded ? state.prs.length : null],
+        ["actions", "Actions", "play", state.runsLoaded ? state.runs.length : null],
+        ["search", "Search", "search", null]
       ];
-      const rl = gh2.getRateLimit();
-      const rlInfo = rl ? formatRateLimitDetails(rl) : null;
       const isSharedPrivate = repo.private && !isPersonal;
       let tabBody = "";
       if (state.activeTab === "overview") tabBody = renderOverviewTab(repo);
@@ -3828,7 +4121,8 @@ ${iss.html_url}`,
       else if (state.activeTab === "code") tabBody = renderCodeTab(repo);
       else if (state.activeTab === "issues") tabBody = renderIssuesTab(repo);
       else if (state.activeTab === "prs") tabBody = renderPrsTab();
-      else tabBody = renderActionsTab();
+      else if (state.activeTab === "actions") tabBody = renderActionsTab();
+      else tabBody = renderSearchTab(repo);
       root.innerHTML = `
       <div class="gh-shell">
         <div class="gh-chrome">
@@ -3843,32 +4137,19 @@ ${iss.html_url}`,
               </div>
               <div class="gh-row-sub taro-muted">
                 <span class="gh-branch-chip">${escapeHtml(repo.default_branch)}</span>
-                <span>Updated ${relativeTime(repo.pushed_at)}</span>
-                ${rlInfo ? `
-                  <details class="gh-rl-pop">
-                    <summary class="gh-rl-trigger" title="${escapeHtml(rlInfo.tooltip)}">· API ${escapeHtml(rlInfo.compact)}</summary>
-                    <div class="gh-rl-card">
-                      <div class="gh-strong">GitHub API rate limit</div>
-                      <p class="gh-small taro-muted gh-m0">
-                        <strong>${escapeHtml(rlInfo.short)}</strong> requests remaining for your GitHub account; ${escapeHtml(rlInfo.resetText)}.
-                      </p>
-                      <p class="gh-small taro-muted gh-m0">
-                        GitHub allows 5,000 requests/hour when signed in (60/hour signed out). Unchanged cached refreshes (<code>304</code>) do not count towards this limit.
-                      </p>
-                    </div>
-                  </details>
-                ` : ""}
+                <span>Last push <span data-rel-time="${escapeHtml(repo.pushed_at)}">${relativeTime(repo.pushed_at)}</span></span>
               </div>
             </div>
             <div class="gh-header-actions">
-              <button type="button" class="taro-btn gh-btn-sm ${autoRefreshSec > 0 ? "gh-btn-live" : ""}" id="gh-toggle-auto" title="Automatic ETag background refresh (304 unchanged checks cost 0 API requests)">
-                <span class="gh-live-dot ${autoRefreshSec > 0 ? "is-on" : ""}"></span>
-                <span>${autoRefreshSec > 0 ? `Auto ${autoRefreshSec >= 60 ? `${Math.round(autoRefreshSec / 60)}m` : `${autoRefreshSec}s`}` : "Auto off"}</span>
-              </button>
+              <form id="gh-top-search-form" class="gh-header-search">
+                ${uiIcon("search", 13)}
+                <input id="gh-top-search-input" type="search" value="${escapeHtml(state.repoSearchQuery)}" placeholder="Search repo..." aria-label="Search repository" />
+                <kbd class="gh-kbd-hint">/</kbd>
+              </form>
               <button type="button" class="taro-btn gh-btn-sm" id="gh-sync-repo-tasks">Sync tasks</button>
-              <button type="button" class="taro-btn gh-btn-sm" id="gh-refresh-all">Refresh</button>
-              <button type="button" class="taro-btn gh-btn-sm" data-ext-url="${escapeHtml(repo.html_url)}">GitHub ↗</button>
-              ${context.canEdit ? '<button type="button" class="taro-btn gh-btn-sm" id="gh-change-repo-btn">Switch repo</button>' : ""}
+              <button type="button" class="taro-btn gh-btn-sm gh-btn-icon" id="gh-refresh-all" title="Refresh from GitHub">${uiIcon("refresh", 14)}</button>
+              <button type="button" class="taro-btn gh-btn-sm" data-ext-url="${escapeHtml(repo.html_url)}">GitHub ${uiIcon("external", 12)}</button>
+              ${context.canEdit ? '<button type="button" class="taro-btn gh-btn-sm" id="gh-change-repo-btn">Switch</button>' : ""}
             </div>
           </header>
 
@@ -3885,7 +4166,7 @@ ${iss.html_url}`,
           ` : ""}
 
           <nav class="gh-tabs gh-tabs-underline" role="tablist">
-            ${tabs.map(([id, label, count]) => `<button type="button" role="tab" class="gh-tab ${state.activeTab === id ? "is-active" : ""}" data-repo-tab="${id}"><span>${label}</span>${count !== null ? `<span class="gh-tab-count">${count}</span>` : ""}</button>`).join("")}
+            ${tabs.map(([id, label, icon, count]) => `<button type="button" role="tab" class="gh-tab ${state.activeTab === id ? "is-active" : ""}" data-repo-tab="${id}">${uiIcon(icon, 14)}<span>${label}</span>${count !== null ? `<span class="gh-tab-count">${count}</span>` : ""}</button>`).join("")}
           </nav>
         </div>
 
@@ -3904,7 +4185,12 @@ ${iss.html_url}`,
       for (const slot of slots.slice(0, 12)) {
         const imgPath = slot.dataset.repoImg || "";
         if (!imgPath) continue;
-        const dataUrl = await gh2.getRepoImageDataUrl(owner, repoName, imgPath, ref);
+        const cacheKey = `${owner}/${repoName}@${ref}:${imgPath}`;
+        let dataUrl = repoImgCache.get(cacheKey);
+        if (dataUrl === void 0) {
+          dataUrl = await gh2.getRepoImageDataUrl(owner, repoName, imgPath, ref);
+          if (dataUrl) repoImgCache.set(cacheKey, dataUrl);
+        }
         if (unmounted || !slot.isConnected) return;
         if (dataUrl) {
           const img = document.createElement("img");
@@ -3948,12 +4234,27 @@ ${iss.html_url}`,
       }
       root.querySelector("#gh-manual-repo-form")?.addEventListener("submit", async (ev) => {
         ev.preventDefault();
-        const raw = root.querySelector("#gh-manual-repo-input")?.value || "";
+        const raw = (root.querySelector("#gh-manual-repo-input")?.value || "").trim();
+        if (!raw) return;
         const spec = parseRepoSpec(raw);
         if (!spec) {
-          await taro2.ui.toast("Enter a repository in owner/repo format or a GitHub URL.", "error");
+          state.searchingPublicRepos = true;
+          state.pickerSearchResults = [];
+          render();
+          try {
+            state.pickerSearchResults = await gh2.searchRepositories(raw, 10);
+            if (!state.pickerSearchResults.length) {
+              await taro2.ui.toast(`No GitHub repositories found for "${raw}".`, "info");
+            }
+          } catch (err) {
+            await taro2.ui.toast(err instanceof Error ? err.message : "Repository search failed.", "error");
+          } finally {
+            state.searchingPublicRepos = false;
+            render();
+          }
           return;
         }
+        state.pickerSearchResults = [];
         state.config = { ...state.config, owner: spec.owner, repo: spec.repo, publicSnapshot: null };
         if (context.canEdit) {
           await taro2.item.setData({ owner: spec.owner, repo: spec.repo, publicSnapshot: null });
@@ -3999,6 +4300,71 @@ ${iss.html_url}`,
           await loadRepoCore(true);
         });
       });
+      root.querySelector("#gh-top-search-form")?.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        const q = root.querySelector("#gh-top-search-input")?.value || "";
+        void runRepoSearch(q);
+      });
+      root.querySelector("#gh-search-page-form")?.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        const q = root.querySelector("#gh-search-page-input")?.value || "";
+        void runRepoSearch(q);
+      });
+      root.querySelectorAll("[data-search-scope]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const scope = btn.dataset.searchScope;
+          if (scope) {
+            state.repoSearchScope = scope;
+            render();
+          }
+        });
+      });
+      root.querySelectorAll("[data-jump-file]").forEach((el) => {
+        el.addEventListener("click", async () => {
+          const filePath = el.dataset.jumpFile;
+          if (!filePath || !state.repo) return;
+          const ref = state.codeRef || state.repo.default_branch;
+          state.activeTab = "code";
+          const parts = filePath.split("/");
+          parts.pop();
+          state.codePath = parts.join("/");
+          render();
+          if (state.codeLoadedRef !== ref) {
+            await loadCodeTree(ref);
+          }
+          await loadCodeFile(filePath);
+        });
+      });
+      root.querySelectorAll("[data-jump-commit]").forEach((el) => {
+        el.addEventListener("click", async () => {
+          const sha = el.dataset.jumpCommit;
+          if (!sha) return;
+          state.activeTab = "graph";
+          render();
+          if (!state.graphCommits.length) {
+            await loadGraphData();
+          }
+          await loadCommitDetail(sha);
+        });
+      });
+      root.querySelectorAll("[data-jump-issue]").forEach((el) => {
+        el.addEventListener("click", async () => {
+          const num = Number(el.dataset.jumpIssue);
+          const isPr = el.dataset.jumpIsPr === "1";
+          if (!num) return;
+          if (isPr) {
+            state.activeTab = "prs";
+            render();
+            if (!state.prsLoaded) await loadPrs();
+            await loadPrDetail(num);
+          } else {
+            state.activeTab = "issues";
+            render();
+            if (!state.issuesLoaded) await loadIssues();
+            await loadIssueDetail(num);
+          }
+        });
+      });
       root.querySelector("#gh-retry-access")?.addEventListener("click", () => {
         gh2.clearCache();
         void loadRepoCore(true);
@@ -4007,15 +4373,6 @@ ${iss.html_url}`,
         state.configuring = true;
         render();
         if (state.signedIn && !state.pickerRepos.length) void loadPickerRepos();
-      });
-      root.querySelector("#gh-toggle-auto")?.addEventListener("click", async () => {
-        const next = autoRefreshSec > 0 ? 0 : 60;
-        autoRefreshSec = next;
-        restartAutoRefreshTimer();
-        await taro2.config.setUser({ auto_refresh_sec: next }).catch(() => {
-        });
-        await taro2.ui.toast(next > 0 ? `Auto-refresh enabled (every ${next}s).` : "Auto-refresh paused.", "info");
-        render();
       });
       root.querySelector("#gh-refresh-all")?.addEventListener("click", () => {
         gh2.clearCache();
@@ -4481,14 +4838,14 @@ ${iss.body || ""}`
     taro2.item.onDataChange((next) => {
       const incoming = next || {};
       const repoChanged = incoming.owner !== state.config.owner || incoming.repo !== state.config.repo;
+      const lensChanged = Boolean(incoming.embedLens && incoming.embedLens !== state.embedLens);
+      const privSyncChanged = Boolean(incoming.allowPrivateWorkspaceSync) !== Boolean(state.config.allowPrivateWorkspaceSync);
       state.config = incoming;
       if (incoming.embedLens) state.embedLens = incoming.embedLens;
       if (repoChanged) {
         resetRepoTransientState();
         void loadRepoCore(false);
-      } else if (state.repo && canPersistRepoContentInItemDoc(state.repo, isPersonal)) {
-        render();
-      } else {
+      } else if (lensChanged || privSyncChanged) {
         render();
       }
     });
@@ -4497,8 +4854,46 @@ ${iss.body || ""}`
       if (activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.tagName === "SELECT")) {
         return true;
       }
-      if (root.querySelector(".gh-rl-pop[open]")) return true;
+      if (root.querySelector(".gh-rl-pop[open], .gh-rl-side[open]")) return true;
       return false;
+    };
+    const buildSilentSnapshotKey = () => {
+      const r = state.repo;
+      const latestRun = state.runs[0];
+      const latestCommit = state.graphCommits[0];
+      const latestIssue = state.issues[0];
+      const latestPr = state.prs[0];
+      return JSON.stringify([
+        r?.pushed_at,
+        r?.stargazers_count,
+        r?.forks_count,
+        r?.open_issues_count,
+        r?.description,
+        r?.default_branch,
+        state.branches.length,
+        state.branches[0]?.commit?.sha,
+        state.runs.length,
+        latestRun?.id,
+        latestRun?.status,
+        latestRun?.conclusion,
+        state.graphCommits.length,
+        latestCommit?.sha,
+        state.issues.length,
+        latestIssue?.number,
+        latestIssue?.updated_at,
+        state.prs.length,
+        latestPr?.number,
+        latestPr?.updated_at
+      ]);
+    };
+    const refreshRelativeTimestampsInPlace = () => {
+      root.querySelectorAll("[data-rel-time]").forEach((el) => {
+        const iso = el.dataset.relTime;
+        if (iso) {
+          const nextText = relativeTime(iso);
+          if (el.textContent !== nextText) el.textContent = nextText;
+        }
+      });
     };
     const silentRefresh = async () => {
       if (unmounted || silentRefreshing || state.loadingRepo || state.configuring || state.noAccess || !state.repo) return;
@@ -4507,6 +4902,7 @@ ${iss.body || ""}`
       silentRefreshing = true;
       const owner = state.repo.owner.login;
       const repoName = state.repo.name;
+      const beforeKey = buildSilentSnapshotKey();
       try {
         gh2.expireTtl();
         const [repo, runs] = await Promise.all([
@@ -4559,14 +4955,31 @@ ${iss.body || ""}`
           }
         }
         lastRefreshMs = Date.now();
+        const afterKey = buildSilentSnapshotKey();
         if (!unmounted && !isUserTypingOrInspectingPopover()) {
-          render();
+          if (afterKey !== beforeKey) {
+            render();
+          } else {
+            refreshRelativeTimestampsInPlace();
+          }
         }
       } catch {
       } finally {
         silentRefreshing = false;
       }
     };
+    document.addEventListener("keydown", (ev) => {
+      if (isEmbedded || state.configuring || !state.repo) return;
+      if (ev.key !== "/" || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      const active = document.activeElement;
+      if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT")) return;
+      const input = root.querySelector("#gh-top-search-input, #gh-search-page-input");
+      if (input) {
+        ev.preventDefault();
+        input.focus();
+        input.select();
+      }
+    });
     const restartAutoRefreshTimer = () => {
       if (autoRefreshTimer) {
         clearInterval(autoRefreshTimer);
@@ -4607,8 +5020,6 @@ ${iss.body || ""}`
           } else {
             await loadRepoCore(true);
           }
-        } else {
-          render();
         }
       }
     });
@@ -5169,8 +5580,18 @@ ${iss.body || ""}`
         render();
       }
     });
+    const widgetSnapshotKey = () => JSON.stringify([
+      wsRepos.map((r) => [r.entry.itemId, r.live?.pushed_at, r.live?.stargazers_count, r.live?.open_issues_count, r.latestCi, r.noAccess]),
+      inbox?.reviews?.length ?? 0,
+      inbox?.reviews?.[0]?.updated_at ?? "",
+      inbox?.assigned?.length ?? 0,
+      inbox?.assigned?.[0]?.updated_at ?? "",
+      inbox?.myPrs?.length ?? 0,
+      inbox?.myPrs?.[0]?.updated_at ?? ""
+    ]);
     const silentRefreshWidget = async () => {
       if (loading || document.visibilityState !== "visible") return;
+      const before = widgetSnapshotKey();
       gh2.expireTtl();
       try {
         await loadWorkspaceRepos();
@@ -5178,7 +5599,9 @@ ${iss.body || ""}`
           inbox = await refreshPersonalInbox(taro2, gh2);
         }
         lastRefreshMs = Date.now();
-        render();
+        if (widgetSnapshotKey() !== before) {
+          render();
+        }
       } catch {
       }
     };
