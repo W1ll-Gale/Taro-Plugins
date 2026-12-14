@@ -1,6 +1,6 @@
 # SDK reference (`window.taro`)
 
-Taro injects a frozen `window.taro` object before your `plugin.js` executes. Every method except `context`, `theme.get()`, `theme.onChange()`, `ui.setHeight()`, and `register.*` returns a `Promise`.
+Taro injects a frozen `window.taro` object before your `plugin.js` executes. Every method except `context`, `theme.get()`, `theme.onChange()`, `config.onChange()`, `storage.onChange()`, `item.onDataChange()`, `ui.setHeight()`, and `register.*` returns a `Promise`.
 
 Full TypeScript declarations live in [`sdk/index.d.ts`](../sdk/index.d.ts).
 
@@ -37,12 +37,12 @@ Register handlers at top level when `plugin.js` loads:
 
 ## `taro.ui`
 
-- `taro.ui.toast(message, tone?)`: show a Taro notification (`'info' | 'success' | 'error'`).
-- `taro.ui.confirm(message)`: ask for confirmation (`Promise<boolean>`).
+- `taro.ui.toast(message, tone?)`: show a Taro notification (`'info' | 'success' | 'error'`, message truncated to 240 chars).
+- `taro.ui.confirm(message)`: ask for confirmation (`Promise<boolean>`, message truncated to 500 chars).
 - `taro.ui.openItem(itemId)`: navigate the user to an item in the current workspace.
 - `taro.ui.openExternal(url)`: open an HTTPS URL in a new browser tab (`noopener,noreferrer`). Required because the sandbox iframe omits `allow-popups`.
-- `taro.ui.copyText(text)`: copy plain text to the clipboard from the host window (sandboxed iframes block raw `navigator.clipboard`).
-- `taro.ui.setHeight(heightPx)`: resize the iframe height in `widget` or `settings` mode (80 to 2400 px).
+- `taro.ui.copyText(text)`: copy plain text to the clipboard from the host window (max 16,384 chars; sandboxed iframes block raw `navigator.clipboard`).
+- `taro.ui.setHeight(heightPx)`: resize the iframe height in `widget` or `settings` mode (clamped to 80..2400 px).
 
 ## `taro.theme`
 
@@ -79,7 +79,7 @@ Encrypted key-value storage (JSON-serialisable values):
   });
   // res = { status, statusText, ok, url, contentType, headers, body }
   ```
-  - `headers` exposes safe response headers including `content-type`, `link` (for RFC 5988 pagination), `etag`, `last-modified`, `retry-after`, and `x-rate-limit-*` / `x-ratelimit-*`.
+  - `headers` exposes up to 15 safe response headers through the relay: `content-type`, `link` (RFC 5988 pagination), `etag`, `last-modified`, `retry-after`, `cache-control`, `x-rate-limit-remaining`, `x-rate-limit-limit`, `x-rate-limit-reset`, `x-ratelimit-remaining`, `x-ratelimit-limit`, `x-ratelimit-reset`, `x-request-cost`, `x-total-count`, and `x-next-page`.
 
 ## `taro.auth` (OAuth Device Flow)
 
@@ -108,7 +108,7 @@ All workspace operations respect the plugin's manifest permissions, the current 
 - **Calendars (`taro.workspace.calendar`)**:
   - `listCalendars(calendarId)`
   - `addCalendar(calendarId, { name, colour? })`
-  - `listEvents(calendarId, { from?, to? })` (when `from` & `to` ISO strings are passed, recurring events are expanded)
+  - `listEvents(calendarId, { from?, to? })` (pass both `from` and `to` ISO strings to expand recurring events within that window; omitting either returns raw stored event records)
   - `addEvent(calendarId, { title, start, end?, allDay?, location?, notes?, calendarId?, colour?, timeZone? })`
   - `updateEvent(calendarId, eventId, patch)`
   - `removeEvent(calendarId, eventId)`
@@ -118,8 +118,8 @@ All workspace operations respect the plugin's manifest permissions, the current 
   - `replaceText(noteId, markdown)`
 - **Spreadsheets (`taro.workspace.sheets`)**:
   - `listSheets(sheetId)`
-  - `readRange(sheetId, sheetNameOrId?, range?)` (A1 notation, e.g. `'A1:F30'`, max 200x50 per call)
-  - `setCell(sheetId, sheetNameOrId, row, col, value)` (0-indexed row & col)
+  - `readRange(sheetId, sheetNameOrId?, range?)` (A1 notation, defaults to `'A1:Z50'`, capped at 10,000 cells within rows `0..5000` and cols `0..200`)
+  - `setCell(sheetId, sheetNameOrId, row, col, value)` (0-indexed row `0..5000` and col `0..200`)
 - **Boards (`taro.workspace.boards`)**:
   - `listElements(boardId)`
   - `addNote(boardId, { text, x?, y?, w?, h?, color? })`

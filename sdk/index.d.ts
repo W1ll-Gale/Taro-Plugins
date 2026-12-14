@@ -158,6 +158,10 @@ export interface PluginDirectoryEntry {
   iconUrl?: string;
   homepage?: string;
   manifestUrl: string;
+  /** Optional HTTPS URL to the prebuilt `.taro-plugin.json` bundle. */
+  bundleUrl?: string;
+  /** Optional canonical SHA-256 hex digest of the plugin bundle for integrity verification. */
+  sha256?: string;
   tags?: string[];
   official?: boolean;
 }
@@ -215,7 +219,7 @@ export interface PluginOAuthDeviceStartOptions {
   scope?: string;
   /** Optional extra form parameters. */
   extraParams?: Record<string, string>;
-  /** Fetch mode ('auto' | 'direct' | 'relay', default 'auto'). */
+  /** Fetch mode ('auto' | 'direct' | 'relay'). Defaults to 'relay' when `net:relay` or a personal proxy is available, otherwise 'auto'. */
   mode?: 'auto' | 'direct' | 'relay';
 }
 
@@ -246,7 +250,7 @@ export interface PluginOAuthDevicePollOptions {
   secretKey: string;
   /** Optional second secret key for a returned refresh_token. */
   refreshSecretKey?: string;
-  /** Fetch mode ('auto' | 'direct' | 'relay', default 'auto'). */
+  /** Fetch mode ('auto' | 'direct' | 'relay'). Defaults to 'relay' when `net:relay` or a personal proxy is available, otherwise 'auto'. */
   mode?: 'auto' | 'direct' | 'relay';
 }
 
@@ -320,7 +324,9 @@ export interface WorkspaceCalendarSource {
 }
 
 export interface WorkspaceCalendarEvent {
+  /** Present on stored event records; listEvents() returns expanded occurrences with `eventId`. */
   id?: string;
+  /** Present on expanded occurrences returned by calendar.listEvents(). */
   eventId?: string;
   calendarId: string;
   title: string;
@@ -330,6 +336,7 @@ export interface WorkspaceCalendarEvent {
   location?: string;
   notes?: string;
   colour?: string;
+  color?: string;
   timeZone?: string;
 }
 
@@ -365,7 +372,7 @@ export interface TaroPluginSdk {
     /** Open an HTTPS URL in a new browser tab (host-mediated; sandbox blocks raw popups). */
     openExternal(url: string): Promise<{ ok: true; url: string }>;
     /** Copy plain text to the user's clipboard via the host window (sandbox blocks raw clipboard API). */
-    copyText?(text: string): Promise<{ ok: boolean }>;
+    copyText(text: string): Promise<{ ok: boolean }>;
     /** Resize the iframe height in pixels (for widget and settings views). */
     setHeight(heightPx: number): void;
   };
@@ -445,7 +452,7 @@ export interface TaroPluginSdk {
           due_date?: string | null;
           dueTime?: string | null;
           due_time?: string | null;
-          priority?: string;
+          priority?: 'none' | 'low' | 'medium' | 'high' | 'urgent';
           sectionId?: string | null;
           labels?: Array<{ name: string; color?: string }>;
         }

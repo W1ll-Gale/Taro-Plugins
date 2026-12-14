@@ -30,16 +30,18 @@ taro.register.onRender(async ({ root, context }) => {
 
   const btn = root.querySelector('#starter-inc');
   const countEl = root.querySelector('#starter-count');
+  let current = count;
   if (btn && countEl) {
-    let current = count;
     btn.addEventListener('click', async () => {
       current += 1;
       countEl.textContent = String(current);
       await taro.item.setData({ count: current });
       await taro.item.setSummary(`Counter: ${current}`);
     });
+  }
+  if (context.mode === 'item' && countEl) {
     taro.item.onDataChange((next) => {
-      current = Number(next.count || 0);
+      current = Number((next && next.count) || 0);
       countEl.textContent = String(current);
     });
   }

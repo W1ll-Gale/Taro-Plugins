@@ -4,7 +4,7 @@ This guide takes you from zero to a working Taro plugin in five minutes.
 
 ## Prerequisites
 
-- **Node.js 20 or later** (no `npm install` is needed for the built-in CLI and simulator).
+- **Node.js 20 or later** (no `npm install` is needed for plain JavaScript plugins or the built-in CLI and simulator; run `npm install` once to install `esbuild` if you build TypeScript plugins).
 - Any editor (VS Code gets automatic `manifest.json` validation and autocomplete via the `$schema` link).
 - Optional: a Taro workspace (`v0.235.0+`) for live testing.
 

@@ -14,11 +14,12 @@ Every plugin starts with a `manifest.json` file. Add `"$schema": "../../sdk/sche
 | `author` | No | `string` | Author or organisation name (max 80 chars). |
 | `homepage` | No | `string` | HTTPS URL for documentation or source repo. |
 | `icon` | No | `string` | Short emoji or glyph (max 16 chars). |
+| `iconUrl` | No | `string` | Optional relative SVG/PNG/WebP path (e.g. `"icon.svg"`), HTTPS URL, or base64 data URL (max 16 KB). Relative SVGs are sanitised and inlined when packed or published. |
 | `entry` | No | `string` | Relative path or URL to JS bundle (defaults to `"plugin.js"`). |
 | `styles` | No | `string` | Optional relative path or URL to a CSS stylesheet. |
 | `permissions` | Yes | `string[]` | List of required capabilities (see below). |
 | `netDomains` | No | `string[]` | Up to 32 allowed outbound URL/origin patterns or `{{setting:key}}` templates. |
-| `settings` | No | `Setting[]` | Declarative Workspace/User settings and personal secrets rendered natively by Taro. |
+| `settings` | No | `Setting[]` | Up to 50 declarative Workspace/User settings and personal secrets rendered natively by Taro. |
 | `itemKinds` | No | `ItemKind[]` | Custom workspace item kinds (max 12). |
 | `commands` | No | `Command[]` | Command Palette (`Cmd/Ctrl+K`) actions (max 32). |
 | `itemActions` | No | `ItemAction[]` | Item `...` menu actions (max 24). |
@@ -33,10 +34,10 @@ Every plugin starts with a `manifest.json` file. Add `"$schema": "../../sdk/sche
 | Permission | Grants |
 | --- | --- |
 | `workspace:tree` | `taro.workspace.listItems()` and `getItem()` (excluding Drive and Study items). |
-| `tasks:read` | Read tasks in Task Lists (`workspace.tasks.list`). |
-| `tasks:write` | Create, update, complete, and remove tasks; create new Task Lists (also grants `tasks:read`). |
-| `calendar:read` | Read calendar events (`workspace.calendar.listEvents`). |
-| `calendar:write` | Add, update, and remove calendar events; create new Calendars (also grants `calendar:read`). |
+| `tasks:read` | Read tasks and sections in Task Lists (`workspace.tasks.list`, `listSections`). |
+| `tasks:write` | Create, update, complete, and remove tasks; add sections (`addSection`); create new Task Lists (also grants `tasks:read`). |
+| `calendar:read` | Read calendars and events (`workspace.calendar.listCalendars`, `listEvents`). |
+| `calendar:write` | Add calendars (`addCalendar`), add/update/remove events, and create new Calendars (also grants `calendar:read`). |
 | `notes:read` | Read note Markdown (`workspace.notes.readText`). |
 | `notes:write` | Append or replace note Markdown; create new Notes (also grants `notes:read`). |
 | `boards:read` | List board elements (`workspace.boards.listElements`). |
@@ -48,7 +49,7 @@ Every plugin starts with a `manifest.json` file. Add `"$schema": "../../sdk/sche
 | `storage:workspace` | Encrypted key-value storage shared with workspace members (`taro.storage.workspace`). |
 | `storage:user` | Encrypted private key-value storage synced across the user's devices (`taro.storage.user`). |
 | `secrets:read` | **Sensitive.** Read raw personal secret values in JS (`taro.config.readSecret`). Avoid when `{{secret:key}}` header injection suffices. |
-| `net` | Make outbound HTTPS requests via `taro.net.fetch` to origins listed in `netDomains`. |
+| `net` | Make outbound HTTPS requests via `taro.net.fetch` and host-mediated OAuth Device Flow (`taro.auth.startDeviceFlow`, `pollDeviceFlow`) to origins listed in `netDomains`. |
 | `net:relay` | **Sensitive.** Route CORS-blocked requests through Taro's stateless `/api/plugins/fetch` relay. |
 
 ## `netDomains` patterns

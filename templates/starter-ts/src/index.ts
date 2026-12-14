@@ -1,4 +1,4 @@
-/// <reference path="../../sdk/index.d.ts" />
+/// <reference path="__SDK_DTS_PATH__" />
 import { escapeHtml } from './util';
 
 const taro = window.taro;
@@ -9,30 +9,43 @@ taro.register.onCommand('run', async () => {
   return { count: items.length };
 });
 
-taro.register.onRender(async ({ root }) => {
-  let data = await taro.item.getData();
-
-  const render = () => {
-    const note = String(data.note ?? '');
+taro.register.onRender(async ({ root, context }) => {
+  if (context.mode !== 'item') {
     root.innerHTML = `
       <div class="starter-wrap">
         <div class="taro-card starter-card">
           <h3>__PLUGIN_NAME__</h3>
-          <p class="taro-muted">TypeScript plugin bundled with esbuild into plugin.js.</p>
-          <input id="note-input" class="taro-input" value="${escapeHtml(note)}" placeholder="Type something..." />
+          <p class="taro-muted">Create an item of this kind in your workspace to use this plugin.</p>
         </div>
       </div>
     `;
-    const input = root.querySelector<HTMLInputElement>('#note-input');
-    input?.addEventListener('input', () => {
-      data = { ...data, note: input.value };
+    return;
+  }
+
+  const data = await taro.item.getData();
+  const initialNote = String(data.note ?? '');
+
+  root.innerHTML = `
+    <div class="starter-wrap">
+      <div class="taro-card starter-card">
+        <h3>__PLUGIN_NAME__</h3>
+        <p class="taro-muted">TypeScript plugin bundled with esbuild into plugin.js.</p>
+        <input id="note-input" class="taro-input" value="${escapeHtml(initialNote)}" placeholder="Type something..."${context.canEdit ? '' : ' disabled'} />
+      </div>
+    </div>
+  `;
+
+  const input = root.querySelector<HTMLInputElement>('#note-input');
+  if (input && context.canEdit) {
+    input.addEventListener('input', () => {
       void taro.item.setData({ note: input.value });
     });
-  };
+  }
 
-  render();
   taro.item.onDataChange((next) => {
-    data = next || {};
-    render();
+    const updated = String((next || {}).note ?? '');
+    if (input && document.activeElement !== input && input.value !== updated) {
+      input.value = updated;
+    }
   });
 });

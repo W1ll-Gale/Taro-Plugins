@@ -27,8 +27,10 @@
           "author": { "type": "string", "maxLength": 80 },
           "icon": { "type": "string", "maxLength": 16 },
           "iconUrl": { "type": "string", "pattern": "^https://" },
-          "localDir": { "type": "string", "description": "Optional repository-relative directory used when building GitHub Pages." },
+          "localDir": { "type": "string", "description": "Optional repository-relative directory used when building Cloudflare Pages." },
           "manifestUrl": { "type": "string", "pattern": "^https://" },
+          "bundleUrl": { "type": "string", "pattern": "^https://", "description": "Optional HTTPS URL to the prebuilt .taro-plugin.json bundle." },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Canonical SHA-256 hex digest of the published plugin bundle." },
           "homepage": { "type": "string", "pattern": "^https://" },
           "tags": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 32 } },
           "official": { "type": "boolean" }

@@ -342,6 +342,9 @@ function rewriteDocLink(href) {
     const clean = rawPath.slice('../plugins/'.length).replace(/\/?$/, '');
     return `/plugins/${clean}/${suffix}`;
   }
+  if (rawPath === '../registry.json') {
+    return `/registry.json${suffix}`;
+  }
   if (rawPath === '../CONTRIBUTING.md' || rawPath === '../README.md') {
     return `${REPO_URL}/blob/main/${rawPath.slice(3)}${suffix}`;
   }
@@ -396,6 +399,7 @@ function renderInlineEmphasis(s) {
 function renderMarkdown(md) {
   const lines = md.replace(/\r\n/g, '\n').split('\n');
   const html = [];
+  const usedSlugs = new Map();
   let i = 0;
 
   while (i < lines.length) {
@@ -429,12 +433,15 @@ function renderMarkdown(md) {
       continue;
     }
 
-    // Heading
-    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+    // Heading (H1-H6, deduplicated IDs)
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       const level = heading[1].length;
       const text = heading[2].trim();
-      const id = slugify(text);
+      const baseSlug = slugify(text) || 'section';
+      const count = usedSlugs.get(baseSlug) || 0;
+      usedSlugs.set(baseSlug, count + 1);
+      const id = count === 0 ? baseSlug : `${baseSlug}-${count + 1}`;
       html.push(`<h${level} id="${esc(id)}">${renderInline(text)}</h${level}>`);
       i++;
       continue;
@@ -457,13 +464,26 @@ function renderMarkdown(md) {
       i + 1 < lines.length &&
       /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
     ) {
-      const splitRow = (row) =>
-        row
-          .trim()
-          .replace(/^\|/, '')
-          .replace(/\|$/, '')
-          .split('|')
-          .map((cell) => cell.trim());
+      const splitRow = (row) => {
+        const trimmed = row.trim().replace(/^\|/, '').replace(/\|$/, '');
+        const cells = [];
+        let cur = '';
+        let inCode = false;
+        for (let k = 0; k < trimmed.length; k++) {
+          const ch = trimmed[k];
+          if (ch === '`') {
+            inCode = !inCode;
+            cur += ch;
+          } else if (ch === '|' && !inCode && trimmed[k - 1] !== '\\') {
+            cells.push(cur.trim());
+            cur = '';
+          } else {
+            cur += ch;
+          }
+        }
+        cells.push(cur.trim());
+        return cells;
+      };
 
       const headers = splitRow(line);
       i += 2;
@@ -588,8 +608,9 @@ function renderHomePage({ registryName, baseUrl, plugins }) {
       const tags = Array.isArray(entry.tags) ? entry.tags : [];
       const searchBlob = [entry.name, entry.id, entry.description, entry.author || '', ...tags, ...caps].join(' ');
       const sizeKb = byteSize ? `${(byteSize / 1024).toFixed(1)} KB` : null;
-      const iconHtml = iconHref
-        ? `<img src="${esc(iconHref)}" alt="" style="width:100%;height:100%;object-fit:contain;border-radius:inherit;display:block" />`
+      const iconSrc = iconHref || (typeof entry.iconUrl === 'string' && /^https:\/\//i.test(entry.iconUrl) ? entry.iconUrl : null);
+      const iconHtml = iconSrc
+        ? `<img src="${esc(iconSrc)}" alt="" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:contain;border-radius:inherit;display:block" />`
         : esc(entry.icon || '🧩');
 
       return `<article class="plugin-card" data-plugin-card data-search="${esc(searchBlob)}" data-tags="${esc(tags.join(','))}" data-official="${entry.official ? 'true' : 'false'}">
@@ -793,7 +814,7 @@ function renderPluginDetailPage({ entry, manifest, sha256, byteSize, bundleFileN
           (k) => `<li class="contrib-item">
             <strong>${esc(k.icon ? `${k.icon} ` : '')}${esc(k.label)}</strong>
             <span class="perm-code" style="margin-left:6px">plugin:${esc(manifest.id)}:${esc(k.id)}</span>
-            ${k.embeddable ? `<span class="badge badge-purple" style="margin-left:6px">Board embeddable</span>` : ''}
+            ${k.embeddable !== false ? `<span class="badge badge-purple" style="margin-left:6px">Board embeddable</span>` : ''}
             <p>${esc(k.description)}</p>
           </li>`
         )

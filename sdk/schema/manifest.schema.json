@@ -22,7 +22,14 @@
     "author": { "type": "string", "maxLength": 80 },
     "homepage": { "type": "string", "pattern": "^https://", "maxLength": 300 },
     "icon": { "type": "string", "maxLength": 16, "description": "Short emoji or glyph shown in plugin lists." },
-    "iconUrl": { "type": "string", "maxLength": 16384, "description": "Optional relative SVG/PNG path (e.g. icon.svg), HTTPS URL, or base64 data URL for the plugin logo." },
+    "iconUrl": {
+      "description": "Optional relative SVG/PNG/WebP path (e.g. icon.svg), HTTPS URL, or base64 data URL for the plugin logo.",
+      "oneOf": [
+        { "type": "string", "maxLength": 256, "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+\\.(svg|png|webp)$" },
+        { "type": "string", "maxLength": 300, "pattern": "^https://" },
+        { "type": "string", "maxLength": 16384, "pattern": "^data:image/(svg\\+xml|png|webp);base64,[A-Za-z0-9+/=]+$" }
+      ]
+    },
     "entry": { "type": "string", "default": "plugin.js", "maxLength": 256 },
     "styles": { "type": "string", "maxLength": 256 },
     "permissions": {
@@ -64,7 +71,15 @@
       "maxItems": 50,
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["key", "label", "type", "scope"],
+        "if": {
+          "properties": { "type": { "const": "secret" } },
+          "required": ["type"]
+        },
+        "then": {
+          "properties": { "scope": { "const": "user" } }
+        },
         "properties": {
           "key": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },
           "label": { "type": "string", "minLength": 1, "maxLength": 80 },
@@ -78,6 +93,7 @@
             "type": "array",
             "items": {
               "type": "object",
+              "additionalProperties": false,
               "required": ["label", "value"],
               "properties": {
                 "label": { "type": "string", "maxLength": 64 },
@@ -98,6 +114,7 @@
       "maxItems": 12,
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["id", "label", "description"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },
@@ -113,6 +130,7 @@
       "maxItems": 32,
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["id", "title"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },
@@ -127,6 +145,7 @@
       "maxItems": 24,
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["id", "label"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },
@@ -140,6 +159,7 @@
       "maxItems": 8,
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["id", "title"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },
@@ -170,6 +190,7 @@
       "maxItems": 8,
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["id", "label", "intervalMinutes"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },
@@ -184,6 +205,7 @@
       "maxItems": 16,
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["name", "description", "parameters"],
         "properties": {
           "name": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },

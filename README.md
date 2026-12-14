@@ -45,7 +45,7 @@ Personal tokens (like `api_token` above) stay encrypted in each user's personal 
 
 ## Try it locally
 
-Requires Node.js 20+. No dependencies to install.
+Requires Node.js 20+. Plain JavaScript plugins and the built-in CLI need no dependencies; run `npm install` once if you are building TypeScript plugins (uses `esbuild`).
 
 ```bash
 git clone https://github.com/W1ll-Gale/Taro-Plugins.git
@@ -89,6 +89,7 @@ https://plugins.taro.gay/registry.json
 
 Currently included:
 
+- [`org.taro.github`](./plugins/github/README.md) - official GitHub integration covering OAuth Device Flow, synced Issues/PRs/Milestones/Releases, custom Repo Dashboard item, Board embeds, Home widget, and Workspace Theme Studio support.
 - [`org.taro.hello`](./plugins/hello-taro/README.md) - minimal reference plugin covering custom items, Board embeds, Home widgets, commands, item actions, events, schedules, and Sprout tools.
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) if you want to submit a plugin or improve the SDK.

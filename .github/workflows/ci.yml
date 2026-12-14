@@ -18,6 +18,8 @@ jobs:
         run: npm ci
       - name: Validate plugins and registry
         run: npm run validate
+      - name: Ensure committed plugin bundles are up to date
+        run: git diff --exit-code plugins/
       - name: Run CLI and schema tests
         run: npm test
       - name: Verify Cloudflare Pages build output

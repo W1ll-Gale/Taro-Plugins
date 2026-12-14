@@ -4,7 +4,7 @@ Taro is a **zero-knowledge end-to-end encrypted** workspace application. User co
 
 ## 1. Null-origin sandbox
 
-Every plugin runs inside `<iframe sandbox="allow-scripts">` rendered via `srcdoc` with a locked-down Content Security Policy:
+Every plugin runs inside a double-isolated null-origin iframe stack: an outer guard frame (`/plugin-frame-guard.html`) that prevents top-level or nested navigation, hosting an inner `<iframe sandbox="allow-scripts">` loaded from `/plugin-sandbox.html` and initialised via a one-time `host_init` `postMessage` handshake (no inline `srcdoc` script injection). The inner sandbox enforces a locked-down Content Security Policy:
 
 ```http
 default-src 'none';
@@ -19,7 +19,7 @@ base-uri 'none'
 
 Consequences:
 - Plugins cannot read Taro's DOM, `localStorage`, IndexedDB, cookies, or unlocked encryption keys.
-- `connect-src 'none'` prevents plugins from calling raw `fetch()`, `XMLHttpRequest`, or `WebSocket`. Every outbound request must go through `taro.net.fetch`, which enforces the user-approved domain allowlist.
+- `connect-src 'none'` prevents plugins from calling raw `fetch()`, `XMLHttpRequest`, or `WebSocket`. Every outbound request must go through `taro.net.fetch`, which enforces the user-approved domain allowlist and blocks Taro's own origin.
 - Every `postMessage` frame between Taro and the iframe carries a random per-mount channel token.
 
 ## 2. Encrypted bundle pinning (offline & tamper-evident)
@@ -27,7 +27,7 @@ Consequences:
 When a workspace Owner installs a plugin from a URL or file upload:
 
 1. Taro fetches and validates the manifest and entry files.
-2. Taro computes a canonical **SHA-256 hash** of `{ manifest, code, styles }`.
+2. Taro computes a canonical **SHA-256 hash** over sorted-key JSON of `{ manifest, code, styles }` (matching `tools/cli.mjs` byte-for-byte, and verifying the directory entry's `sha256` digest when installed from a registry).
 3. Taro encrypts the bundle as a workspace asset and records `{ manifest, bundleAssetId, bundleHash }` inside the workspace's encrypted index document.
 
 Because the bundle is pinned and encrypted:
@@ -76,8 +76,8 @@ When a plugin calls `taro.net.fetch(url, opts)`:
 Because Taro is zero-knowledge, the server cannot decrypt workspace docs or run background sync while your browser is closed. All plugin code runs client-side while a workspace is open:
 
 - Static manifest metadata registers UI contributions with zero iframes booted on startup.
-- Background iframes boot lazily on demand and sleep after 60 seconds of inactivity.
-- RPC calls and handler invocations are time-bounded (30 seconds) so a hung plugin cannot block Taro.
+- Background iframes boot lazily on demand (with a 12-second boot timeout) and sleep after 60 seconds of inactivity.
+- Background handler invocations (`onCommand`, `onItemAction`, `onEvent`, `onSchedule`, `onSproutTool`) are time-bounded (30 seconds) so a hung plugin cannot block Taro.
 
 ## 7. Uninstall and fallback safety
 

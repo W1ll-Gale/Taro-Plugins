@@ -16,13 +16,20 @@ Taro supports three installation paths for end users:
    npm test
    npm run build:pages
    ```
-4. Push to `main`. Cloudflare Pages builds `dist/` via `npm run build:pages` (with CORS `_headers` included) and deploys every plugin's `manifest.json`, `plugin.js`, `styles.css`, packed `.taro-plugin.json`, and `registry.json` to `https://plugins.taro.gay`.
+4. Push to `main`. Cloudflare Pages builds `dist/` via `npm run build:pages` (with CORS and CSP `_headers` included) and deploys every plugin's `manifest.json`, `plugin.js`, `styles.css`, packed `.taro-plugin.json`, and `registry.json` (with canonical `sha256` digests and `bundleUrl` links) to `https://plugins.taro.gay`.
 
 Taro's default directory points at:
 
 ```text
 https://plugins.taro.gay/registry.json
 ```
+
+### Registry mirrors & integrity verification
+
+`registry.json` supports an optional top-level `mirrors` array of HTTPS fallback origins (for example a `*.pages.dev` backup host):
+
+- If the primary directory host is unreachable, Taro automatically fails over to each listed mirror and rewrites each plugin's `manifestUrl`, `bundleUrl`, and `iconUrl` onto the working mirror origin.
+- During `npm run build:pages`, the CLI publishes each local plugin's canonical `sha256` digest and `bundleUrl` into `dist/registry.json`. When a user installs from the Browse tab, Taro verifies the fetched bundle's canonical SHA-256 against the directory entry before installing.
 
 ### Cloudflare Pages settings for this repo
 
@@ -42,5 +49,5 @@ Host `manifest.json`, `plugin.js`, and optional `styles.css` on any static HTTPS
 
 - Bump `version` in `manifest.json` using semantic versioning (`1.0.1`, `1.1.0`, etc.) for every change.
 - Because Taro pins the **SHA-256 hash** of the installed bundle, existing users never receive silent code changes.
-- When a workspace Owner clicks **Check updates**, Taro fetches your updated `manifest.json`, calculates the new hash, and highlights any newly added permissions or domains before applying the update.
+- When a workspace Owner clicks **Check updates**, Taro fetches your updated `manifest.json`, calculates the new canonical hash, flags version downgrades, and highlights any newly added permissions or domains before applying the update.
 - In shared workspaces, other members will be prompted to re-approve the updated hash before the new version runs on their device.
