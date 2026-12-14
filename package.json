@@ -1,0 +1,19 @@
+{
+  "name": "taro-plugins",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Open-source SDK, documentation, local simulator, tooling, and official third-party plugins for Taro.",
+  "scripts": {
+    "validate": "node tools/cli.mjs validate-all",
+    "pack": "node tools/cli.mjs pack",
+    "dev": "node tools/cli.mjs dev",
+    "new": "node tools/cli.mjs new",
+    "build:pages": "node tools/cli.mjs build-registry",
+    "test": "node tools/test-cli.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT"
+}

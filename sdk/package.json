@@ -1,0 +1,17 @@
+{
+  "name": "@taro/plugin-sdk",
+  "version": "1.0.0",
+  "description": "TypeScript declarations, JSON schemas, and lightweight helpers for building Taro workspace plugins (API v1).",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./schema/manifest.json": "./schema/manifest.schema.json",
+    "./schema/registry.json": "./schema/registry.schema.json"
+  },
+  "license": "MIT"
+}

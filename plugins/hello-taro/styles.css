@@ -1,0 +1,69 @@
+.hello-wrap {
+  padding: 20px;
+  max-width: 720px;
+  margin: 0 auto;
+}
+.hello-compact {
+  padding: 8px;
+  max-width: none;
+}
+.hello-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.hello-widget {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 2px;
+}
+.hello-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.hello-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.hello-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+.hello-counter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.hello-count {
+  min-width: 28px;
+  text-align: center;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.hello-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hello-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--taro-muted);
+}
+.hello-textarea {
+  resize: vertical;
+}
+.hello-meta {
+  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: calc(var(--taro-radius) * 0.75);
+  background: var(--taro-surface-2);
+}
+.hello-time {
+  font-size: 11px;
+}

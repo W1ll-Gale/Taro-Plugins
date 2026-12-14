@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Taro Plugin Playground (Local Sandbox Simulator)</title>
+<style>
+  :root {
+    --bg: #020617;
+    --panel: #0f172a;
+    --panel2: #1e293b;
+    --border: #1e293b;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #10b981;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); font-size: 13px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--panel); }
+  header h1 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .pill { font-family: ui-monospace, monospace; font-size: 11px; padding: 2px 7px; border-radius: 6px; background: var(--panel2); color: #38bdf8; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  select, button, input { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid #334155; border-radius: 8px; padding: 5px 10px; }
+  button { cursor: pointer; font-weight: 600; }
+  button.primary { background: var(--accent); border-color: transparent; color: #022c22; }
+  main { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px; padding: 14px; min-height: calc(100vh - 58px); }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; }
+  .card-head { padding: 10px 14px; border-bottom: 1px solid var(--border); font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .card-body { padding: 14px; flex: 1; overflow: auto; }
+  iframe { width: 100%; min-height: 360px; border: 0; border-radius: 10px; background: transparent; }
+  .section { margin-bottom: 16px; }
+  .section h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  pre.log { margin: 0; font-family: ui-monospace, monospace; font-size: 11px; white-space: pre-wrap; word-break: break-word; background: #020617; border: 1px solid var(--border); border-radius: 10px; padding: 10px; max-height: 260px; overflow: auto; }
+  .toast-bar { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 6px; z-index: 50; }
+  .toast { padding: 8px 12px; border-radius: 10px; background: #1e293b; border: 1px solid #334155; font-size: 12px; }
+  .toast.success { border-color: #10b981; color: #6ee7b7; }
+  .toast.error { border-color: #f43f5e; color: #fda4af; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>🧩</span> <span id="pluginTitle">Taro Plugin Playground</span> <span id="pluginVersion" class="pill">loading</span></h1>
+  <div class="controls">
+    <label>Mode
+      <select id="modeSelect">
+        <option value="item">Custom Item (full)</option>
+        <option value="item-embedded">Custom Item (Board embed)</option>
+        <option value="widget">Home Widget</option>
+        <option value="settings">Settings Panel</option>
+        <option value="background">Background Worker</option>
+      </select>
+    </label>
+    <label>Theme
+      <select id="themeSelect">
+        <option value="dark">Dark</option>
+        <option value="light">Light</option>
+      </select>
+    </label>
+    <label>Accent <input id="accentInput" type="color" value="#10b981" style="padding:2px;height:30px;width:42px" /></label>
+    <button id="reloadBtn" class="primary">Reload bundle</button>
+  </div>
+</header>
+<main>
+  <section class="card">
+    <div class="card-head">
+      <span id="stageLabel">Sandboxed iframe (sandbox="allow-scripts", connect-src 'none')</span>
+      <span id="hashLabel" class="pill">sha256</span>
+    </div>
+    <div class="card-body" id="stageContainer"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <span>Mock Taro Host &amp; RPC Inspector</span>
+      <button id="clearLogBtn">Clear log</button>
+    </div>
+    <div class="card-body">
+      <div class="section">
+        <h3>Invoke plugin handlers</h3>
+        <div id="triggerButtons" class="btn-row"></div>
+      </div>
+      <div class="section">
+        <h3>Mock personal secrets (for {{secret:key}} injection)</h3>
+        <div style="display:flex;gap:6px;margin-bottom:6px">
+          <input id="secretKey" placeholder="secret key (e.g. api_token)" style="flex:1" />
+          <input id="secretVal" placeholder="secret value" style="flex:1" />
+          <button id="saveSecretBtn">Set</button>
+        </div>
+        <div id="secretSummary" style="color:var(--muted);font-size:11px"></div>
+      </div>
+      <div class="section">
+        <h3>Mock workspace snapshot</h3>
+        <pre id="stateDump" class="log" style="max-height:150px"></pre>
+      </div>
+      <div class="section">
+        <h3>RPC &amp; lifecycle log</h3>
+        <pre id="rpcLog" class="log"></pre>
+      </div>
+    </div>
+  </section>
+</main>
+<div id="toasts" class="toast-bar"></div>
+
+<script>
+(function () {
+  const mockState = {
+    workspaceConfig: {},
+    userConfig: {},
+    secrets: {},
+    workspaceStorage: {},
+    userStorage: {},
+    itemData: {},
+    itemMeta: { searchText: '', summary: '' },
+    items: [
+      { id: 'list-1', kind: 'tasklist', title: 'University Tasks', icon: '📋', parentId: null, pinned: true, createdAt: new Date().toISOString() },
+      { id: 'cal-1', kind: 'calendar', title: 'Semester Calendar', icon: '📅', parentId: null, pinned: false, createdAt: new Date().toISOString() },
+      { id: 'note-1', kind: 'note', title: 'Course Notes', icon: '📝', parentId: null, pinned: false, createdAt: new Date().toISOString() },
+      { id: 'sheet-1', kind: 'sheet', title: 'Grades Tracker', icon: '📊', parentId: null, pinned: false, createdAt: new Date().toISOString() },
+      { id: 'board-1', kind: 'board', title: 'Study Board', icon: '🎨', parentId: null, pinned: false, createdAt: new Date().toISOString() },
+    ],
+    tasks: {
+      'list-1': [
+        { id: 't1', title: 'Read Week 4 lecture slides', description: '', status: 'todo', priority: 'medium', due_date: '2026-12-16', labels: [] },
+        { id: 't2', title: 'Submit lab worksheet', description: 'Upload PDF', status: 'done', priority: 'high', due_date: '2026-12-13', labels: [{ id: 'l1', name: 'COMP2041', color: '#0ea5e9' }] },
+      ],
+    },
+    events: {
+      'cal-1': [
+        { id: 'e1', calendarId: 'default', title: 'Tutorial', start: '2026-12-15T10:00:00.000Z', end: '2026-12-15T11:00:00.000Z', allDay: false },
+      ],
+    },
+    notes: { 'note-1': '# Course Notes\n\nInitial note content.' },
+    sheets: { 'sheet-1': [{ id: 's1', name: 'Sheet 1', rows: [['Course', 'Mark'], ['COMP2041', '88']] }] },
+    boards: { 'board-1': [{ id: 'b1', type: 'note', x: 80, y: 80, w: 220, h: 140, text: 'Exam revision checklist' }] },
+  };
+
+  let currentBundle = null;
+  let currentIframe = null;
+  let currentToken = '';
+  let nextInvokeId = 1;
+  const logLines = [];
+
+  function log(line) {
+    logLines.push('[' + new Date().toLocaleTimeString() + '] ' + line);
+    if (logLines.length > 200) logLines.shift();
+    document.getElementById('rpcLog').textContent = logLines.join('\n');
+    document.getElementById('stateDump').textContent = JSON.stringify({
+      tasksCount: (mockState.tasks['list-1'] || []).length,
+      eventsCount: (mockState.events['cal-1'] || []).length,
+      itemData: mockState.itemData,
+      itemMeta: mockState.itemMeta,
+      workspaceStorage: mockState.workspaceStorage,
+      userStorage: mockState.userStorage,
+    }, null, 2);
+  }
+
+  function showToast(message, tone) {
+    const el = document.createElement('div');
+    el.className = 'toast ' + (tone || 'info');
+    el.textContent = message;
+    document.getElementById('toasts').appendChild(el);
+    setTimeout(() => el.remove(), 3500);
+  }
+
+  function getThemeTokens() {
+    const mode = document.getElementById('themeSelect').value === 'light' ? 'light' : 'dark';
+    const accent = document.getElementById('accentInput').value || '#10b981';
+    if (mode === 'light') {
+      return { mode, bg: '#f8fafc', surface: '#ffffff', surface2: '#f1f5f9', text: '#0f172a', muted: '#64748b', border: '#e2e8f0', accent, danger: '#e11d48', radiusPx: 12, fontSans: 'system-ui, sans-serif', fontMono: 'ui-monospace, monospace' };
+    }
+    return { mode, bg: '#020617', surface: '#0f172a', surface2: '#1e293b', text: '#f1f5f9', muted: '#94a3b8', border: '#1e293b', accent, danger: '#f43f5e', radiusPx: 12, fontSans: 'system-ui, sans-serif', fontMono: 'ui-monospace, monospace' };
+  }
+
+  function escapeClose(src, tag) {
+    return src.replace(new RegExp('</' + tag, 'gi'), '<\\/' + tag);
+  }
+
+  function buildSrcdoc(bundle, token, context) {
+    const t = context.theme;
+    const initJson = escapeClose(JSON.stringify({ token, context }), 'script');
+    const safeCode = escapeClose(bundle.code, 'script');
+    const safeStyles = bundle.styles ? escapeClose(bundle.styles, 'style') : '';
+    const sdk = `
+(function(){
+  var INIT=${initJson}, TOKEN=INIT.token, ctx=INIT.context, theme=ctx.theme, reqId=1, pending=new Map();
+  var themeListeners=new Set(), itemListeners=new Set(), cmds=new Map(), actions=new Map(), events=new Map(), scheds=new Map(), tools=new Map(), renderFn=null, rendered=false;
+  function post(m){ window.parent.postMessage(Object.assign({__taroPlugin:1,token:TOKEN},m),'*'); }
+  function rpc(method, params){ return new Promise(function(res,rej){ var id='r'+(reqId++); pending.set(id,{res:res,rej:rej}); post({kind:'rpc_req',id:id,method:method,params:params||{}}); }); }
+  function applyTheme(nt){ theme=nt; ctx.theme=nt; var r=document.documentElement; r.style.colorScheme=nt.mode; r.style.setProperty('--taro-bg',nt.bg); r.style.setProperty('--taro-surface',nt.surface); r.style.setProperty('--taro-surface-2',nt.surface2); r.style.setProperty('--taro-text',nt.text); r.style.setProperty('--taro-muted',nt.muted); r.style.setProperty('--taro-border',nt.border); r.style.setProperty('--taro-accent',nt.accent); r.style.setProperty('--taro-danger',nt.danger); r.style.setProperty('--taro-radius',nt.radiusPx+'px'); themeListeners.forEach(function(fn){ try{fn(nt);}catch(e){} }); }
+  function runRender(){ if(rendered||!renderFn||ctx.mode==='background') return; var el=document.getElementById('taro-plugin-root'); if(!el) return; rendered=true; Promise.resolve(renderFn({root:el,context:ctx})).catch(function(e){ post({kind:'runtime_error',message:e&&e.message?e.message:String(e)}); }); }
+  window.addEventListener('message', function(ev){
+    var d=ev.data; if(!d||d.__taroPlugin!==1||d.token!==TOKEN) return;
+    if(d.kind==='rpc_res'){ var p=pending.get(d.id); if(!p)return; pending.delete(d.id); d.ok?p.res(d.result):p.rej(new Error(d.error||'RPC failed')); }
+    else if(d.kind==='host_theme'){ applyTheme(d.theme); }
+    else if(d.kind==='host_item_data'){ itemListeners.forEach(function(fn){ try{fn(d.data);}catch(e){} }); }
+    else if(d.kind==='host_invoke'){
+      var h = d.target==='command'?cmds.get(d.name):d.target==='itemAction'?actions.get(d.name):d.target==='event'?events.get(d.name):d.target==='schedule'?scheds.get(d.name):tools.get(d.name);
+      if(!h){ post({kind:'invoke_res',id:d.id,ok:false,error:'No handler registered for '+d.target+':'+d.name}); return; }
+      Promise.resolve().then(function(){ return h(d.payload); }).then(function(r){ post({kind:'invoke_res',id:d.id,ok:true,result:r}); }, function(e){ post({kind:'invoke_res',id:d.id,ok:false,error:e&&e.message?e.message:String(e)}); });
+    }
+  });
+  window.taro = Object.freeze({
+    apiVersion: 1, context: ctx,
+    ui: { toast: (m,tone)=>rpc('ui.toast',{message:m,tone:tone||'info'}), confirm:(m)=>rpc('ui.confirm',{message:m}), openItem:(id)=>rpc('ui.openItem',{itemId:id}), setHeight:(h)=>post({kind:'ui_height',height:Number(h)||0}) },
+    theme: { get:()=>Object.assign({},theme), onChange:(fn)=>{ themeListeners.add(fn); return ()=>themeListeners.delete(fn); } },
+    config: { getWorkspace:()=>rpc('config.getWorkspace'), getUser:()=>rpc('config.getUser'), setWorkspace:(p)=>rpc('config.setWorkspace',{patch:p}), setUser:(p)=>rpc('config.setUser',{patch:p}), hasSecret:(k)=>rpc('config.hasSecret',{key:k}), readSecret:(k)=>rpc('config.readSecret',{key:k}) },
+    storage: {
+      workspace: { get:(k)=>rpc('storage.workspace.get',{key:k}), set:(k,v)=>rpc('storage.workspace.set',{key:k,value:v}), delete:(k)=>rpc('storage.workspace.delete',{key:k}), list:()=>rpc('storage.workspace.list') },
+      user: { get:(k)=>rpc('storage.user.get',{key:k}), set:(k,v)=>rpc('storage.user.set',{key:k,value:v}), delete:(k)=>rpc('storage.user.delete',{key:k}), list:()=>rpc('storage.user.list') },
+    },
+    net: { fetch:(url,o)=>rpc('net.fetch',Object.assign({url:url},o||{})) },
+    workspace: {
+      listItems:(f)=>rpc('workspace.listItems',f||{}), getItem:(id)=>rpc('workspace.getItem',{itemId:id}), createItem:(i)=>rpc('workspace.createItem',i),
+      tasks: { list:(l)=>rpc('workspace.tasks.list',{listId:l}), add:(l,i)=>rpc('workspace.tasks.add',{listId:l,input:i}), update:(l,t,p)=>rpc('workspace.tasks.update',{listId:l,taskId:t,patch:p}), complete:(l,t,d)=>rpc('workspace.tasks.complete',{listId:l,taskId:t,done:d}), remove:(l,t)=>rpc('workspace.tasks.remove',{listId:l,taskId:t}) },
+      calendar: { listEvents:(c,r)=>rpc('workspace.calendar.listEvents',Object.assign({calendarId:c},r||{})), addEvent:(c,i)=>rpc('workspace.calendar.addEvent',{calendarId:c,input:i}), updateEvent:(c,e,p)=>rpc('workspace.calendar.updateEvent',{calendarId:c,eventId:e,patch:p}), removeEvent:(c,e)=>rpc('workspace.calendar.removeEvent',{calendarId:c,eventId:e}) },
+      notes: { readText:(n)=>rpc('workspace.notes.readText',{noteId:n}), appendText:(n,t)=>rpc('workspace.notes.appendText',{noteId:n,text:t}), replaceText:(n,m)=>rpc('workspace.notes.replaceText',{noteId:n,markdown:m}) },
+      sheets: { listSheets:(s)=>rpc('workspace.sheets.listSheets',{sheetId:s}), readRange:(s,n,r)=>rpc('workspace.sheets.readRange',{sheetId:s,sheetNameOrId:n,range:r}), setCell:(s,n,r,c,v)=>rpc('workspace.sheets.setCell',{sheetId:s,sheetNameOrId:n,row:r,col:c,value:v}) },
+      boards: { listElements:(b)=>rpc('workspace.boards.listElements',{boardId:b}), addNote:(b,i)=>rpc('workspace.boards.addNote',{boardId:b,input:i}) },
+    },
+    item: { getData:()=>rpc('item.getData'), setData:(p)=>rpc('item.setData',{patch:p}), setSearchText:(t)=>rpc('item.setSearchText',{text:t}), setSummary:(s)=>rpc('item.setSummary',{summary:s}), onDataChange:(fn)=>{ itemListeners.add(fn); return ()=>itemListeners.delete(fn); } },
+    register: { onCommand:(id,fn)=>cmds.set(id,fn), onItemAction:(id,fn)=>actions.set(id,fn), onEvent:(n,fn)=>events.set(n,fn), onSchedule:(id,fn)=>scheds.set(id,fn), onSproutTool:(n,fn)=>tools.set(n,fn), onRender:(fn)=>{ renderFn=fn; runRender(); } },
+  });
+  window.__taroSignalReady=function(){ runRender(); post({kind:'ready'}); };
+})();`;
+    return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'"><style>:root{color-scheme:${t.mode};--taro-bg:${t.bg};--taro-surface:${t.surface};--taro-surface-2:${t.surface2};--taro-text:${t.text};--taro-muted:${t.muted};--taro-border:${t.border};--taro-accent:${t.accent};--taro-danger:${t.danger};--taro-radius:${t.radiusPx}px;--taro-font:${t.fontSans};--taro-font-mono:${t.fontMono};}*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent;color:var(--taro-text);font-family:var(--taro-font);font-size:14px;line-height:1.5}#taro-plugin-root{min-height:100%}button,input,select,textarea{font:inherit;color:inherit}.taro-btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:calc(var(--taro-radius)*0.75);border:1px solid var(--taro-border);background:var(--taro-surface-2);color:var(--taro-text);cursor:pointer;font-weight:600;font-size:13px}.taro-btn-primary{background:var(--taro-accent);border-color:transparent;color:#fff}.taro-card{background:var(--taro-surface);border:1px solid var(--taro-border);border-radius:var(--taro-radius);padding:12px}.taro-input{width:100%;padding:8px 10px;border-radius:calc(var(--taro-radius)*0.75);border:1px solid var(--taro-border);background:var(--taro-bg);color:var(--taro-text);font-size:16px}@media(min-width:640px){.taro-input{font-size:13px}}.taro-muted{color:var(--taro-muted)}${safeStyles}</style></head><body><div id="taro-plugin-root"></div><script>${sdk}<\/script><script>try{${safeCode}}catch(e){window.parent.postMessage({__taroPlugin:1,token:${JSON.stringify(token)},kind:'runtime_error',message:e&&e.message?e.message:String(e)},'*');}finally{window.__taroSignalReady();}<\/script></body></html>`;
+  }
+
+  async function handleRpc(method, params) {
+    log('RPC -> ' + method + ' ' + JSON.stringify(params));
+    if (method === 'ui.toast') { showToast(params.message, params.tone); return { ok: true }; }
+    if (method === 'ui.confirm') return window.confirm(params.message);
+    if (method === 'ui.openItem') { showToast('Open item: ' + params.itemId, 'info'); return { ok: true }; }
+    if (method === 'config.getWorkspace') return { ...mockState.workspaceConfig };
+    if (method === 'config.getUser') return { ...mockState.userConfig };
+    if (method === 'config.setWorkspace') { Object.assign(mockState.workspaceConfig, params.patch); return { ok: true }; }
+    if (method === 'config.setUser') { Object.assign(mockState.userConfig, params.patch); return { ok: true }; }
+    if (method === 'config.hasSecret') return Boolean(mockState.secrets[params.key]);
+    if (method === 'config.readSecret') return mockState.secrets[params.key] ?? null;
+    if (method === 'storage.workspace.get') return mockState.workspaceStorage[params.key] ?? null;
+    if (method === 'storage.workspace.set') { mockState.workspaceStorage[params.key] = params.value; return { ok: true }; }
+    if (method === 'storage.workspace.delete') { delete mockState.workspaceStorage[params.key]; return { ok: true }; }
+    if (method === 'storage.workspace.list') return Object.keys(mockState.workspaceStorage);
+    if (method === 'storage.user.get') return mockState.userStorage[params.key] ?? null;
+    if (method === 'storage.user.set') { mockState.userStorage[params.key] = params.value; return { ok: true }; }
+    if (method === 'storage.user.delete') { delete mockState.userStorage[params.key]; return { ok: true }; }
+    if (method === 'storage.user.list') return Object.keys(mockState.userStorage);
+    if (method === 'item.getData') return { ...mockState.itemData };
+    if (method === 'item.setData') {
+      Object.assign(mockState.itemData, params.patch);
+      currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_item_data', data: { ...mockState.itemData } }, '*');
+      return { ok: true };
+    }
+    if (method === 'item.setSearchText') { mockState.itemMeta.searchText = params.text; return { ok: true }; }
+    if (method === 'item.setSummary') { mockState.itemMeta.summary = params.summary; return { ok: true }; }
+    if (method === 'workspace.listItems') return mockState.items.filter((i) => !params.kind || i.kind === params.kind);
+    if (method === 'workspace.getItem') return mockState.items.find((i) => i.id === params.itemId) || null;
+    if (method === 'workspace.createItem') {
+      const id = 'item-' + Math.random().toString(36).slice(2, 8);
+      mockState.items.push({ id, kind: params.kind, title: params.title, icon: null, parentId: params.parentId || null, pinned: false, createdAt: new Date().toISOString() });
+      return { id, kind: params.kind, title: params.title };
+    }
+    if (method === 'workspace.tasks.list') return mockState.tasks[params.listId] || [];
+    if (method === 'workspace.tasks.add') {
+      const id = 't-' + Math.random().toString(36).slice(2, 7);
+      mockState.tasks[params.listId] = mockState.tasks[params.listId] || [];
+      mockState.tasks[params.listId].push({ id, status: 'todo', priority: 'none', labels: [], ...params.input });
+      return { id };
+    }
+    if (method === 'workspace.tasks.complete') {
+      const t = (mockState.tasks[params.listId] || []).find((x) => x.id === params.taskId);
+      if (t) t.status = params.done === false ? 'todo' : 'done';
+      return { ok: true, done: t?.status === 'done' };
+    }
+    if (method === 'workspace.calendar.listEvents') return mockState.events[params.calendarId] || [];
+    if (method === 'workspace.calendar.addEvent') {
+      const id = 'e-' + Math.random().toString(36).slice(2, 7);
+      mockState.events[params.calendarId] = mockState.events[params.calendarId] || [];
+      mockState.events[params.calendarId].push({ id, calendarId: 'default', ...params.input });
+      return { id };
+    }
+    if (method === 'workspace.notes.readText') return mockState.notes[params.noteId] || '';
+    if (method === 'workspace.notes.appendText') { mockState.notes[params.noteId] = (mockState.notes[params.noteId] || '') + '\n' + params.text; return { ok: true }; }
+    if (method === 'workspace.notes.replaceText') { mockState.notes[params.noteId] = params.markdown; return { ok: true }; }
+    if (method === 'workspace.sheets.listSheets') return (mockState.sheets[params.sheetId] || []).map((s) => ({ id: s.id, name: s.name, rowCount: s.rows.length, colCount: (s.rows[0] || []).length }));
+    if (method === 'workspace.boards.listElements') return mockState.boards[params.boardId] || [];
+    if (method === 'net.fetch') {
+      const headers = {};
+      for (const [k, v] of Object.entries(params.headers || {})) {
+        headers[k] = String(v).replace(/\{\{secret:([a-zA-Z0-9_-]+)\}\}/g, (_, key) => mockState.secrets[key] || '');
+      }
+      const res = await fetch(params.url, { method: params.method || 'GET', headers, body: params.body });
+      return { status: res.status, statusText: res.statusText, ok: res.ok, url: res.url, contentType: res.headers.get('content-type') || '', headers: {}, body: await res.text() };
+    }
+    throw new Error('Mock host does not implement ' + method);
+  }
+
+  window.addEventListener('message', (ev) => {
+    if (!currentIframe || ev.source !== currentIframe.contentWindow) return;
+    const msg = ev.data;
+    if (!msg || msg.__taroPlugin !== 1 || msg.token !== currentToken) return;
+    if (msg.kind === 'ready') log('LIFECYCLE: plugin ready');
+    else if (msg.kind === 'runtime_error') { log('ERROR: ' + msg.message); showToast(msg.message, 'error'); }
+    else if (msg.kind === 'ui_height' && msg.height) currentIframe.style.height = msg.height + 'px';
+    else if (msg.kind === 'invoke_res') log('INVOKE RESULT (' + msg.id + '): ' + JSON.stringify(msg.ok ? msg.result : { error: msg.error }));
+    else if (msg.kind === 'rpc_req') {
+      handleRpc(msg.method, msg.params).then(
+        (result) => currentIframe.contentWindow.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'rpc_res', id: msg.id, ok: true, result }, '*'),
+        (err) => currentIframe.contentWindow.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'rpc_res', id: msg.id, ok: false, error: err.message }, '*')
+      );
+    }
+  });
+
+  function invoke(target, name, payload) {
+    if (!currentIframe?.contentWindow) return;
+    const id = 'inv' + (nextInvokeId++);
+    log('INVOKE -> ' + target + ':' + name + ' ' + JSON.stringify(payload || {}));
+    currentIframe.contentWindow.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_invoke', id, target, name, payload: payload || {} }, '*');
+  }
+
+  function renderTriggers(manifest) {
+    const box = document.getElementById('triggerButtons');
+    box.innerHTML = '';
+    const addBtn = (label, fn) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.onclick = fn;
+      box.appendChild(b);
+    };
+    (manifest.commands || []).forEach((c) => addBtn('Cmd: ' + c.title, () => invoke('command', c.id, {})));
+    (manifest.itemActions || []).forEach((a) => addBtn('Action: ' + a.label, () => invoke('itemAction', a.id, { itemId: 'list-1', itemKind: 'tasklist' })));
+    (manifest.schedules || []).forEach((s) => addBtn('Schedule: ' + s.label, () => invoke('schedule', s.id, { reason: 'manual', triggeredAt: new Date().toISOString() })));
+    (manifest.events || []).forEach((e) => addBtn('Event: ' + e, () => invoke('event', e, { listId: 'list-1', taskId: 't1', title: 'Read Week 4 lecture slides' })));
+    (manifest.sproutTools || []).forEach((t) => addBtn('Sprout: ' + t.name, () => invoke('sproutTool', t.name, {})));
+  }
+
+  function mountSandbox() {
+    if (!currentBundle) return;
+    const rawMode = document.getElementById('modeSelect').value;
+    const embedded = rawMode === 'item-embedded';
+    const mode = embedded ? 'item' : rawMode;
+    const manifest = currentBundle.manifest;
+    currentToken = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const context = {
+      pluginId: manifest.id,
+      pluginVersion: manifest.version,
+      workspaceId: 'ws-playground',
+      mode,
+      canEdit: true,
+      itemId: mode === 'item' ? 'custom-item-1' : undefined,
+      kindId: mode === 'item' ? manifest.itemKinds?.[0]?.id : undefined,
+      widgetId: mode === 'widget' ? manifest.widgets?.[0]?.id : undefined,
+      embedded,
+      theme: getThemeTokens(),
+    };
+    const stage = document.getElementById('stageContainer');
+    stage.innerHTML = '';
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('sandbox', 'allow-scripts');
+    iframe.srcdoc = buildSrcdoc(currentBundle, currentToken, context);
+    stage.appendChild(iframe);
+    currentIframe = iframe;
+    log('MOUNTED ' + manifest.id + ' in mode=' + rawMode);
+  }
+
+  async function loadBundle() {
+    const res = await fetch('/__bundle.json');
+    const data = await res.json();
+    if (data.error) { showToast(data.error, 'error'); log('LOAD ERROR: ' + data.error); return; }
+    currentBundle = data.bundle;
+    document.getElementById('pluginTitle').textContent = (data.bundle.manifest.icon ? data.bundle.manifest.icon + ' ' : '') + data.bundle.manifest.name;
+    document.getElementById('pluginVersion').textContent = data.bundle.manifest.id + '@' + data.bundle.manifest.version;
+    document.getElementById('hashLabel').textContent = 'sha256: ' + data.sha256.slice(0, 12) + '...';
+    renderTriggers(data.bundle.manifest);
+    mountSandbox();
+  }
+
+  document.getElementById('reloadBtn').onclick = () => loadBundle();
+  document.getElementById('modeSelect').onchange = () => mountSandbox();
+  document.getElementById('themeSelect').onchange = () => currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_theme', theme: getThemeTokens() }, '*');
+  document.getElementById('accentInput').oninput = () => currentIframe?.contentWindow?.postMessage({ __taroPlugin: 1, token: currentToken, kind: 'host_theme', theme: getThemeTokens() }, '*');
+  document.getElementById('clearLogBtn').onclick = () => { logLines.length = 0; document.getElementById('rpcLog').textContent = ''; };
+  document.getElementById('saveSecretBtn').onclick = () => {
+    const k = document.getElementById('secretKey').value.trim();
+    const v = document.getElementById('secretVal').value;
+    if (!k) return;
+    mockState.secrets[k] = v;
+    document.getElementById('secretVal').value = '';
+    document.getElementById('secretSummary').textContent = 'Configured secrets: ' + Object.keys(mockState.secrets).join(', ');
+    showToast('Saved mock secret: ' + k, 'success');
+  };
+
+  loadBundle();
+})();
+</script>
+</body>
+</html>

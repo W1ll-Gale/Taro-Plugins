@@ -1,0 +1,79 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { hashBundle, readPluginDir, validateManifest } from './cli.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(__dirname, '..');
+
+function runCli(args) {
+  return execFileSync(process.execPath, [path.join(__dirname, 'cli.mjs'), ...args], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+}
+
+// 1. Validate reference plugin and registry
+const valOut = runCli(['validate-all']);
+assert.ok(valOut.includes('org.taro.hello@1.0.0'));
+assert.ok(valOut.includes('registry.json'));
+console.log('  ok  validate-all passes on hello-taro and registry.json');
+
+// 2. Reject invalid manifests
+assert.equal(validateManifest({ apiVersion: 1, id: 'BAD', name: 'x', version: '1.0.0', description: 'x', permissions: [] }).ok, false);
+assert.equal(
+  validateManifest({
+    apiVersion: 1,
+    id: 'org.test.secret',
+    name: 'Test',
+    version: '1.0.0',
+    description: 'Test',
+    permissions: [],
+    settings: [{ key: 'tok', label: 'Token', type: 'secret', scope: 'workspace' }],
+  }).ok,
+  false,
+  'workspace-scoped secret should be rejected'
+);
+console.log('  ok  manifest validator rejects malformed ids and workspace-scoped secrets');
+
+// 3. Pack and verify SHA-256 hash determinism
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'taro-plugins-test-'));
+try {
+  const packedFile = path.join(tmp, 'hello.taro-plugin.json');
+  runCli(['pack', 'plugins/hello-taro', '--out', packedFile]);
+  const packed = JSON.parse(fs.readFileSync(packedFile, 'utf8'));
+  assert.equal(packed.format, 'taro-plugin-bundle-v1');
+  assert.equal(packed.manifest.id, 'org.taro.hello');
+  assert.equal(packed.manifest.$schema, undefined, '$schema should be stripped from packed manifest');
+  const loaded = readPluginDir(path.join(root, 'plugins/hello-taro'));
+  assert.equal(hashBundle(packed), loaded.sha256);
+  console.log('  ok  pack produces deterministic taro-plugin-bundle-v1 with matching SHA-256');
+
+  // 4. Scaffold new plugin and validate it
+  const scaffoldDir = path.join(tmp, 'my-plugin');
+  runCli(['new', 'com.example.demo-widget', '--dir', scaffoldDir]);
+  const newCheck = runCli(['validate', scaffoldDir]);
+  assert.ok(newCheck.includes('com.example.demo-widget@0.1.0'));
+  console.log('  ok  new scaffolds a valid plugin from templates/starter');
+
+  // 5. Build GitHub Pages registry output
+  const distDir = path.join(tmp, 'dist');
+  runCli(['build-registry', '--out', distDir, '--base-url', 'https://example.github.io/Taro-Plugins']);
+  const builtReg = JSON.parse(fs.readFileSync(path.join(distDir, 'registry.json'), 'utf8'));
+  assert.equal(builtReg.version, 1);
+  assert.equal(builtReg.plugins[0].manifestUrl, 'https://example.github.io/Taro-Plugins/plugins/hello-taro/manifest.json');
+  assert.equal(builtReg.plugins[0].localDir, undefined, 'localDir stripped from published registry');
+  assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/manifest.json')));
+  assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/plugin.js')));
+  assert.ok(fs.existsSync(path.join(distDir, 'plugins/hello-taro/org.taro.hello-1.0.0.taro-plugin.json')));
+  assert.ok(fs.existsSync(path.join(distDir, 'sdk/schema/manifest.schema.json')));
+  console.log('  ok  build-registry emits complete static directory and plugin bundles');
+} finally {
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+console.log('All Taro-Plugins tests passed.');

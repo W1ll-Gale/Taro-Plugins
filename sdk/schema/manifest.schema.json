@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://w1ll-gale.github.io/Taro-Plugins/sdk/schema/manifest.schema.json",
+  "title": "Taro Plugin Manifest (API v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "id", "name", "version", "description", "permissions"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "apiVersion": { "const": 1 },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$",
+      "description": "Unique lowercase reverse-DNS plugin identifier (e.g. org.taro.canvas)."
+    },
+    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\\+[a-zA-Z0-9.-]+)?$"
+    },
+    "description": { "type": "string", "minLength": 1, "maxLength": 240 },
+    "author": { "type": "string", "maxLength": 80 },
+    "homepage": { "type": "string", "pattern": "^https://", "maxLength": 300 },
+    "icon": { "type": "string", "maxLength": 16, "description": "Short emoji or glyph shown in plugin lists." },
+    "entry": { "type": "string", "default": "plugin.js", "maxLength": 256 },
+    "styles": { "type": "string", "maxLength": 256 },
+    "permissions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "workspace:tree",
+          "tasks:read",
+          "tasks:write",
+          "calendar:read",
+          "calendar:write",
+          "notes:read",
+          "notes:write",
+          "boards:read",
+          "boards:write",
+          "sheets:read",
+          "sheets:write",
+          "events:subscribe",
+          "sprout:tools",
+          "storage:workspace",
+          "storage:user",
+          "secrets:read",
+          "net",
+          "net:relay"
+        ]
+      }
+    },
+    "netDomains": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 256 },
+      "description": "Allowed HTTPS origins, wildcards (https://*.instructure.com), or {{setting:key}} references."
+    },
+    "settings": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "required": ["key", "label", "type", "scope"],
+        "properties": {
+          "key": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "description": { "type": "string", "maxLength": 240 },
+          "type": { "type": "string", "enum": ["text", "url", "number", "boolean", "select", "item", "secret"] },
+          "scope": { "type": "string", "enum": ["workspace", "user"] },
+          "required": { "type": "boolean" },
+          "default": { "type": ["string", "number", "boolean"] },
+          "placeholder": { "type": "string", "maxLength": 120 },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["label", "value"],
+              "properties": {
+                "label": { "type": "string", "maxLength": 64 },
+                "value": { "type": "string", "maxLength": 64 }
+              }
+            }
+          },
+          "itemKinds": {
+            "type": "array",
+            "maxItems": 12,
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "itemKinds": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "description"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 48 },
+          "description": { "type": "string", "minLength": 1, "maxLength": 160 },
+          "icon": { "type": "string", "maxLength": 16 },
+          "embeddable": { "type": "boolean", "default": true }
+        }
+      }
+    },
+    "commands": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "required": ["id", "title"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },
+          "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "description": { "type": "string", "maxLength": 160 },
+          "keywords": { "type": "array", "maxItems": 12, "items": { "type": "string", "maxLength": 32 } }
+        }
+      }
+    },
+    "itemActions": {
+      "type": "array",
+      "maxItems": 24,
+      "items": {
+        "type": "object",
+        "required": ["id", "label"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "kinds": { "type": "array", "maxItems": 16, "items": { "type": "string" } }
+        }
+      }
+    },
+    "widgets": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": ["id", "title"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },
+          "title": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "description": { "type": "string", "maxLength": 160 },
+          "minHeight": { "type": "integer", "minimum": 120, "maximum": 640 }
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "item.created",
+          "item.updated",
+          "item.deleted",
+          "task.created",
+          "task.updated",
+          "task.completed",
+          "task.deleted"
+        ]
+      }
+    },
+    "schedules": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "intervalMinutes"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "intervalMinutes": { "type": "integer", "minimum": 1, "maximum": 1440 },
+          "runOnOpen": { "type": "boolean" }
+        }
+      }
+    },
+    "sproutTools": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "required": ["name", "description", "parameters"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$" },
+          "description": { "type": "string", "minLength": 1, "maxLength": 320 },
+          "parameters": { "type": "object" },
+          "readOnly": { "type": "boolean" }
+        }
+      }
+    },
+    "hasCustomSettings": { "type": "boolean" }
+  }
+}

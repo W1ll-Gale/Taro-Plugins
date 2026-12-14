@@ -1,0 +1,15 @@
+.starter-wrap {
+  padding: 16px;
+}
+.starter-title {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.starter-row {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}

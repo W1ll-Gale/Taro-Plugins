@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://w1ll-gale.github.io/Taro-Plugins/sdk/schema/registry.schema.json",
+  "title": "Taro Plugin Directory Registry (v1)",
+  "type": "object",
+  "required": ["version", "plugins"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "name": { "type": "string", "maxLength": 80 },
+    "plugins": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "version", "description", "manifestUrl"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\\+[a-zA-Z0-9.-]+)?$" },
+          "description": { "type": "string", "minLength": 1, "maxLength": 240 },
+          "author": { "type": "string", "maxLength": 80 },
+          "icon": { "type": "string", "maxLength": 16 },
+          "localDir": { "type": "string", "description": "Optional repository-relative directory used when building GitHub Pages." },
+          "manifestUrl": { "type": "string", "pattern": "^https://" },
+          "homepage": { "type": "string", "pattern": "^https://" },
+          "tags": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 32 } },
+          "official": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

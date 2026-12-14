@@ -1,0 +1,28 @@
+{
+  "$schema": "../../sdk/schema/manifest.schema.json",
+  "apiVersion": 1,
+  "id": "__PLUGIN_ID__",
+  "name": "__PLUGIN_NAME__",
+  "version": "0.1.0",
+  "description": "A Taro workspace plugin.",
+  "author": "Your Name",
+  "icon": "🧩",
+  "entry": "plugin.js",
+  "styles": "styles.css",
+  "permissions": ["workspace:tree", "storage:user"],
+  "commands": [
+    {
+      "id": "ping",
+      "title": "Say hello",
+      "description": "Show a quick confirmation toast."
+    }
+  ],
+  "itemKinds": [
+    {
+      "id": "panel",
+      "label": "__PLUGIN_NAME__",
+      "description": "Custom view provided by __PLUGIN_NAME__.",
+      "embeddable": true
+    }
+  ]
+}

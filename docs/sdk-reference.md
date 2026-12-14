@@ -1,0 +1,118 @@
+# SDK reference (`window.taro`)
+
+Taro injects a frozen `window.taro` object before your `plugin.js` executes. Every method except `context`, `theme.get()`, `theme.onChange()`, `ui.setHeight()`, and `register.*` returns a `Promise`.
+
+Full TypeScript declarations live in [`sdk/index.d.ts`](../sdk/index.d.ts).
+
+## `taro.context`
+
+Read-only metadata describing the current sandbox mount:
+
+```ts
+{
+  pluginId: string;
+  pluginVersion: string;
+  workspaceId: string;
+  mode: 'background' | 'item' | 'widget' | 'settings';
+  canEdit: boolean;
+  itemId?: string;    // present in mode === 'item'
+  kindId?: string;    // local itemKind id in mode === 'item'
+  widgetId?: string;  // present in mode === 'widget'
+  embedded?: boolean; // true when a custom item is embedded on a Board
+  theme: PluginThemeTokens;
+}
+```
+
+## `taro.register`
+
+Register handlers at top level when `plugin.js` loads:
+
+- `taro.register.onCommand(commandId, async () => result)`
+- `taro.register.onItemAction(actionId, async ({ itemId, itemKind }) => result)`
+- `taro.register.onEvent(eventName, async (payload) => void)`
+- `taro.register.onSchedule(scheduleId, async ({ reason, triggeredAt }) => result)`
+- `taro.register.onSproutTool(toolName, async (args) => result)`
+- `taro.register.onRender(async ({ root, context }) => void)`
+
+## `taro.ui`
+
+- `taro.ui.toast(message, tone?)`: show a Taro notification (`'info' | 'success' | 'error'`).
+- `taro.ui.confirm(message)`: ask for confirmation (`Promise<boolean>`).
+- `taro.ui.openItem(itemId)`: navigate the user to an item in the current workspace.
+- `taro.ui.setHeight(heightPx)`: resize the iframe height in `widget` or `settings` mode (80 to 2400 px).
+
+## `taro.theme`
+
+- `taro.theme.get()`: returns the current `PluginThemeTokens`.
+- `taro.theme.onChange(cb)`: subscribe to live light/dark or Workspace Theme Studio changes; returns an unsubscribe function.
+
+## `taro.config`
+
+- `taro.config.getWorkspace()` / `setWorkspace(patch)`: read or update shared workspace plugin config (requires edit access for writes).
+- `taro.config.getUser()` / `setUser(patch)`: read or update encrypted per-user settings stored in the user's personal workspace.
+- `taro.config.hasSecret(key)`: returns `Promise<boolean>` indicating whether the user has configured that personal secret (requires no extra permission).
+- `taro.config.readSecret(key)`: returns the raw secret string (requires `"secrets:read"`). Prefer `{{secret:key}}` substitution inside `taro.net.fetch`.
+
+## `taro.storage`
+
+Encrypted key-value storage (JSON-serialisable values):
+
+- `taro.storage.workspace`: `get(key)`, `set(key, value)`, `delete(key)`, `list()` (requires `"storage:workspace"`, stored in a dedicated encrypted workspace Yjs doc).
+- `taro.storage.user`: `get(key)`, `set(key, value)`, `delete(key)`, `list()` (requires `"storage:user"`, stored encrypted in the user's personal workspace and synced across their devices).
+
+## `taro.net`
+
+- `taro.net.fetch(url, options?)`:
+  ```ts
+  const res = await taro.net.fetch('https://uni.instructure.com/api/v1/courses', {
+    method: 'GET',
+    headers: {
+      Authorization: 'Bearer {{secret:canvas_token}}',
+      Accept: 'application/json',
+    },
+    mode: 'auto', // 'auto' | 'direct' | 'relay'
+  });
+  // res = { status, statusText, ok, url, contentType, headers, body }
+  ```
+  - `headers` exposes safe response headers including `content-type`, `link` (for RFC 5988 pagination), `etag`, `last-modified`, `retry-after`, and `x-rate-limit-*`.
+
+## `taro.workspace`
+
+All workspace operations respect the plugin's manifest permissions, the current user's workspace/item role, and any optional per-item/folder scope restrictions the user configured.
+
+- **Tree**:
+  - `listItems({ kind?, parentId? })`
+  - `getItem(itemId)`
+  - `createItem({ kind, title, parentId? })` (accepts native kinds like `'tasklist'`, `'calendar'`, `'note'`, `'board'`, `'sheet'`, or one of your plugin's own `itemKinds` local IDs)
+- **Tasks (`taro.workspace.tasks`)**:
+  - `list(listId)`
+  - `add(listId, { title, description?, dueDate?, priority?, sectionId?, labels? })`
+  - `update(listId, taskId, patch)`
+  - `complete(listId, taskId, done?)`
+  - `remove(listId, taskId)`
+- **Calendars (`taro.workspace.calendar`)**:
+  - `listEvents(calendarId, { from?, to? })` (when `from` & `to` ISO strings are passed, recurring events are expanded)
+  - `addEvent(calendarId, { title, start, end?, allDay?, location?, notes?, calendarId? })`
+  - `updateEvent(calendarId, eventId, patch)`
+  - `removeEvent(calendarId, eventId)`
+- **Notes (`taro.workspace.notes`)**:
+  - `readText(noteId)` (returns Markdown)
+  - `appendText(noteId, text)`
+  - `replaceText(noteId, markdown)`
+- **Spreadsheets (`taro.workspace.sheets`)**:
+  - `listSheets(sheetId)`
+  - `readRange(sheetId, sheetNameOrId?, range?)` (A1 notation, e.g. `'A1:F30'`, max 200x50 per call)
+  - `setCell(sheetId, sheetNameOrId, row, col, value)` (0-indexed row & col)
+- **Boards (`taro.workspace.boards`)**:
+  - `listElements(boardId)`
+  - `addNote(boardId, { text, x?, y?, w?, h?, color? })`
+
+## `taro.item` (custom item kinds only)
+
+Available when `context.mode === 'item'`:
+
+- `getData()`: returns the item's encrypted Yjs `data` map as a plain object.
+- `setData(patch)`: merges keys into the item's `data` map (set a key to `undefined` to delete it).
+- `setSearchText(text)`: updates plain text indexed by Taro's on-device Search Everything (`Cmd/Ctrl+K`, max 40,000 chars).
+- `setSummary(summary)`: sets the short 1-2 line summary shown on collapsed Board embeds (max 240 chars).
+- `onDataChange(cb)`: fires live whenever another collaborator (or another tab) updates this item's `data` map.

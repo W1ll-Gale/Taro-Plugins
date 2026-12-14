@@ -1,0 +1,20 @@
+{
+  "$schema": "./sdk/schema/registry.schema.json",
+  "version": 1,
+  "name": "Taro Official Third-Party Plugins",
+  "plugins": [
+    {
+      "id": "org.taro.hello",
+      "name": "Hello Taro",
+      "version": "1.0.0",
+      "description": "Minimal reference plugin exercising custom item kinds, Home widgets, commands, item actions, workspace events, schedules, and Sprout tools.",
+      "author": "Taro Contributors",
+      "icon": "🧩",
+      "localDir": "plugins/hello-taro",
+      "manifestUrl": "https://w1ll-gale.github.io/Taro-Plugins/plugins/hello-taro/manifest.json",
+      "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/hello-taro",
+      "tags": ["example", "reference", "starter"],
+      "official": true
+    }
+  ]
+}

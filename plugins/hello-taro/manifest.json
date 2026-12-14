@@ -1,0 +1,91 @@
+{
+  "$schema": "../../sdk/schema/manifest.schema.json",
+  "apiVersion": 1,
+  "id": "org.taro.hello",
+  "name": "Hello Taro",
+  "version": "1.0.0",
+  "description": "Minimal reference plugin exercising custom item kinds, Home widgets, commands, item actions, workspace events, schedules, and Sprout tools.",
+  "author": "Taro Contributors",
+  "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/hello-taro",
+  "icon": "🧩",
+  "entry": "plugin.js",
+  "styles": "styles.css",
+  "permissions": [
+    "workspace:tree",
+    "tasks:read",
+    "events:subscribe",
+    "sprout:tools",
+    "storage:user"
+  ],
+  "settings": [
+    {
+      "key": "greeting",
+      "label": "Greeting banner",
+      "description": "Shown at the top of Hello Taro items and widgets (shared with this workspace).",
+      "type": "text",
+      "scope": "workspace",
+      "default": "Welcome to Hello Taro",
+      "placeholder": "Welcome to Hello Taro"
+    },
+    {
+      "key": "show_timestamps",
+      "label": "Show timestamps",
+      "description": "Personal display preference synced across your devices.",
+      "type": "boolean",
+      "scope": "user",
+      "default": true
+    }
+  ],
+  "itemKinds": [
+    {
+      "id": "scratchpad",
+      "label": "Hello Scratchpad",
+      "description": "Collaborative counter and quick scratchpad demonstrating custom plugin items.",
+      "icon": "🧩",
+      "embeddable": true
+    }
+  ],
+  "commands": [
+    {
+      "id": "check_in",
+      "title": "Record check-in",
+      "description": "Counts workspace items and saves a personal check-in timestamp.",
+      "keywords": ["hello", "checkin", "status"]
+    }
+  ],
+  "itemActions": [
+    {
+      "id": "log_item",
+      "label": "Remember this item in Hello Taro",
+      "kinds": ["note", "tasklist"]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "summary",
+      "title": "Hello Taro summary",
+      "description": "Shows workspace counts and your last check-in.",
+      "minHeight": 160
+    }
+  ],
+  "events": ["task.completed"],
+  "schedules": [
+    {
+      "id": "heartbeat",
+      "label": "Refresh check-in summary",
+      "intervalMinutes": 30,
+      "runOnOpen": true
+    }
+  ],
+  "sproutTools": [
+    {
+      "name": "workspace_overview",
+      "description": "Returns item counts in the active workspace plus the user's latest Hello Taro check-in stats.",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "readOnly": true
+    }
+  ]
+}
