@@ -1,50 +1,196 @@
 import { highlightCodeLine } from './diffHighlight';
 import { escapeHtml, isSafeHttpsUrl } from './utils';
 
+const ALLOWED_HTML_TAGS = new Set([
+  'a', 'b', 'blockquote', 'br', 'center', 'code', 'dd', 'del', 'details', 'div', 'dl', 'dt',
+  'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'img', 'kbd', 'li', 'ol', 'p', 'picture',
+  'pre', 's', 'small', 'span', 'strong', 'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'th',
+  'thead', 'tr', 'u', 'ul',
+]);
+
+const VOID_TAGS = new Set(['br', 'hr', 'img']);
+const STRIP_CONTENT_TAGS = new Set(['script', 'style', 'iframe', 'object', 'embed', 'svg', 'noscript']);
+
+function parseHtmlAttrs(rawAttrs: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const re = /([a-zA-Z][a-zA-Z0-9:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(rawAttrs)) !== null) {
+    const key = m[1].toLowerCase();
+    const val = m[2] ?? m[3] ?? m[4] ?? '';
+    attrs[key] = val;
+  }
+  return attrs;
+}
+
+function isRelativeRepoImage(src: string): boolean {
+  const s = src.trim();
+  if (!s || /^(?:https?:|data:|javascript:|mailto:|#)/i.test(s)) return false;
+  return /\.(?:png|jpe?g|gif|webp|svg)(?:[?#].*)?$/i.test(s);
+}
+
+function renderImageToken(srcRaw: string, altRaw: string, widthRaw?: string, heightRaw?: string): string {
+  const src = srcRaw.trim();
+  const alt = altRaw.trim() || 'Image';
+  const wNum = widthRaw ? Number(String(widthRaw).replace(/px$/i, '')) : NaN;
+  const hNum = heightRaw ? Number(String(heightRaw).replace(/px$/i, '')) : NaN;
+  const wAttr = Number.isFinite(wNum) && wNum > 0 && wNum <= 1200 ? ` data-img-width="${Math.round(wNum)}"` : '';
+  const hAttr = Number.isFinite(hNum) && hNum > 0 && hNum <= 1200 ? ` data-img-height="${Math.round(hNum)}"` : '';
+
+  if (isRelativeRepoImage(src)) {
+    const cleanPath = src.replace(/^\.?\//, '');
+    return `<span class="gh-repo-img-slot" data-repo-img="${escapeHtml(cleanPath)}" data-img-alt="${escapeHtml(alt)}"${wAttr}${hAttr}>${escapeHtml(alt)}</span>`;
+  }
+  if (isSafeHttpsUrl(src)) {
+    return `<a href="#" class="gh-ext-link gh-img-badge" data-ext-url="${escapeHtml(src)}">[img: ${escapeHtml(alt)}]</a>`;
+  }
+  return `<span class="gh-img-badge">[img: ${escapeHtml(alt)}]</span>`;
+}
+
+function renderSanitisedHtmlTag(rawTag: string): string {
+  // Strip HTML comments
+  if (rawTag.startsWith('<!--')) return '';
+
+  const m = /^<\s*(\/)?\s*([a-zA-Z0-9]+)([\s\S]*?)(\/)?\s*>$/.exec(rawTag);
+  if (!m) return escapeHtml(rawTag);
+
+  const isClose = Boolean(m[1]);
+  const tag = m[2].toLowerCase();
+  const attrStr = m[3] || '';
+
+  // Drop <source> inside <picture> cleanly
+  if (tag === 'source') return '';
+
+  if (!ALLOWED_HTML_TAGS.has(tag)) {
+    return '';
+  }
+
+  if (isClose) {
+    if (VOID_TAGS.has(tag)) return '';
+    return `</${tag === 'center' ? 'div' : tag}>`;
+  }
+
+  const attrs = parseHtmlAttrs(attrStr);
+
+  if (tag === 'img') {
+    return renderImageToken(attrs.src || '', attrs.alt || attrs.title || '', attrs.width, attrs.height);
+  }
+
+  if (tag === 'a') {
+    const href = (attrs.href || '').trim();
+    if (isSafeHttpsUrl(href)) {
+      return `<a href="#" class="gh-ext-link" data-ext-url="${escapeHtml(href)}">`;
+    }
+    return '<span class="gh-dead-link">';
+  }
+
+  if (tag === 'center') {
+    return '<div class="gh-align-center">';
+  }
+
+  const outAttrs: string[] = [];
+  const align = (attrs.align || '').toLowerCase();
+  if (align === 'center' || align === 'left' || align === 'right') {
+    outAttrs.push(`class="gh-align-${align}"`);
+  } else if (tag === 'hr') {
+    outAttrs.push('class="gh-md-hr"');
+  } else if (tag === 'table') {
+    outAttrs.push('class="gh-md-table"');
+  } else if (tag === 'blockquote') {
+    outAttrs.push('class="gh-md-quote"');
+  } else if (tag === 'details') {
+    outAttrs.push('class="gh-md-details"');
+    if ('open' in attrs) outAttrs.push('open');
+  } else if (tag === 'kbd') {
+    outAttrs.push('class="gh-md-kbd"');
+  }
+
+  if (tag === 'td' || tag === 'th') {
+    const cs = Number(attrs.colspan);
+    const rs = Number(attrs.rowspan);
+    if (Number.isFinite(cs) && cs > 1 && cs <= 12) outAttrs.push(`colspan="${Math.round(cs)}"`);
+    if (Number.isFinite(rs) && rs > 1 && rs <= 12) outAttrs.push(`rowspan="${Math.round(rs)}"`);
+  }
+
+  const attrPart = outAttrs.length ? ` ${outAttrs.join(' ')}` : '';
+  if (VOID_TAGS.has(tag)) return `<${tag}${attrPart} />`;
+  return `<${tag}${attrPart}>`;
+}
+
+function stripDangerousHtmlBlocks(raw: string): string {
+  let s = raw.replace(/<!--[\s\S]*?-->/g, '');
+  for (const bad of STRIP_CONTENT_TAGS) {
+    const re = new RegExp(`<\\s*${bad}\\b[^>]*>[\\s\\S]*?<\\s*\\/\\s*${bad}\\s*>`, 'gi');
+    s = s.replace(re, '');
+    const selfRe = new RegExp(`<\\s*${bad}\\b[^>]*\\/?>`, 'gi');
+    s = s.replace(selfRe, '');
+  }
+  return s;
+}
+
+function renderMarkdownInlineText(seg: string): string {
+  let s = escapeHtml(seg);
+  // Markdown images (supports relative repo images and external badges)
+  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (_m, alt, url) => {
+    return renderImageToken(url, alt);
+  });
+  // Markdown links
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, text, url) => {
+    if (isSafeHttpsUrl(url)) {
+      return `<a href="#" class="gh-ext-link" data-ext-url="${escapeHtml(url)}">${text}</a>`;
+    }
+    return text;
+  });
+  // Bold, italic, strikethrough
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+  s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  s = s.replace(/(^|[\s(])\*([^*]+)\*(?=[\s).,!?:;]|$)/g, '$1<em>$2</em>');
+  // Bare HTTPS links
+  s = s.replace(/(^|[\s(>])(https:\/\/[^\s<)]+)/g, (_m, pre, url) => {
+    return `${pre}<a href="#" class="gh-ext-link" data-ext-url="${url}">${url}</a>`;
+  });
+  return s;
+}
+
 function renderInline(raw: string): string {
-  // Split inline code spans first so markdown syntax inside backticks is untouched.
-  const segments = raw.split(/(`[^`]+`)/g);
-  return segments
+  // 1. Split inline code spans first so HTML/Markdown inside backticks stays literal.
+  const codeSegments = raw.split(/(`[^`]+`)/g);
+  return codeSegments
     .map((seg) => {
       if (seg.startsWith('`') && seg.endsWith('`') && seg.length >= 2) {
         return `<code class="gh-inline-code">${escapeHtml(seg.slice(1, -1))}</code>`;
       }
-      let s = escapeHtml(seg);
-      // Images: CSP blocks remote img-src, so render as a clean clickable link badge.
-      s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (_m, alt, url) => {
-        const label = alt || 'Image';
-        if (isSafeHttpsUrl(url)) {
-          return `<a href="#" class="gh-ext-link gh-img-badge" data-ext-url="${escapeHtml(url)}">[img: ${label}]</a>`;
+      // 2. Tokenise safe HTML tags within non-code text.
+      const cleaned = stripDangerousHtmlBlocks(seg);
+      const htmlRe = /<!--[\s\S]*?-->|<\/?[a-zA-Z][a-zA-Z0-9]*(?:\s[^<>]*)?\/?>/g;
+      let out = '';
+      let lastIdx = 0;
+      let m: RegExpExecArray | null;
+      while ((m = htmlRe.exec(cleaned)) !== null) {
+        if (m.index > lastIdx) {
+          out += renderMarkdownInlineText(cleaned.slice(lastIdx, m.index));
         }
-        return `<span class="gh-img-badge">[img: ${label}]</span>`;
-      });
-      // Links
-      s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, text, url) => {
-        if (isSafeHttpsUrl(url)) {
-          return `<a href="#" class="gh-ext-link" data-ext-url="${escapeHtml(url)}">${text}</a>`;
-        }
-        return text;
-      });
-      // Bold, italic, strikethrough
-      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-      s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
-      s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-      s = s.replace(/(^|[\s(])\*([^*]+)\*(?=[\s).,!?:;]|$)/g, '$1<em>$2</em>');
-      // Bare HTTPS links
-      s = s.replace(/(^|[\s(>])(https:\/\/[^\s<)]+)/g, (_m, pre, url) => {
-        return `${pre}<a href="#" class="gh-ext-link" data-ext-url="${url}">${url}</a>`;
-      });
-      return s;
+        out += renderSanitisedHtmlTag(m[0]);
+        lastIdx = htmlRe.lastIndex;
+      }
+      if (lastIdx < cleaned.length) {
+        out += renderMarkdownInlineText(cleaned.slice(lastIdx));
+      }
+      return out;
     })
     .join('');
 }
 
+const BLOCK_HTML_START_RE = /^\s*<(?:p|div|center|h[1-6]|details|summary|table|thead|tbody|tr|ul|ol|blockquote|hr|picture|br)\b/i;
+
 /**
- * Clean, offline, XSS-safe Markdown renderer tailored for GitHub READMEs,
- * issues, pull requests, and release notes inside Taro's CSP sandbox.
+ * Clean, offline, XSS-safe GitHub-Flavoured Markdown + safe HTML renderer
+ * tailored for READMEs, issues, pull requests, and release notes inside Taro's
+ * CSP sandbox (with relative repository image placeholders hydrated via API).
  */
 export function renderMarkdown(markdown: string | null | undefined): string {
-  const src = String(markdown ?? '').replace(/\r\n/g, '\n').trim();
+  const src = stripDangerousHtmlBlocks(String(markdown ?? '').replace(/\r\n/g, '\n')).trim();
   if (!src) return '<p class="taro-muted">No description provided.</p>';
 
   const lines = src.split('\n');
@@ -92,14 +238,30 @@ export function renderMarkdown(markdown: string | null | undefined): string {
       continue;
     }
 
-    // Blockquote
+    // Block HTML line/group (e.g. <p align="center"><img ...></p>, <h1 align="center">Taro</h1>, <details>...)
+    if (BLOCK_HTML_START_RE.test(line) || /^\s*<\/(?:p|div|center|h[1-6]|details|summary|table|thead|tbody|tr|ul|ol|blockquote|picture)\s*>\s*$/i.test(line)) {
+      out.push(renderInline(line));
+      i++;
+      continue;
+    }
+
+    // Blockquote & GitHub Alerts (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION])
     if (line.trim().startsWith('>')) {
       const quoteLines: string[] = [];
       while (i < lines.length && lines[i].trim().startsWith('>')) {
         quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
         i++;
       }
-      out.push(`<blockquote class="gh-md-quote">${renderInline(quoteLines.join(' '))}</blockquote>`);
+      const alertMatch = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i.exec(quoteLines[0] || '');
+      if (alertMatch) {
+        const kind = alertMatch[1].toLowerCase();
+        const bodyText = quoteLines.slice(1).join(' ');
+        out.push(
+          `<div class="gh-md-alert gh-md-alert-${kind}"><div class="gh-md-alert-title">${alertMatch[1].toUpperCase()}</div><div>${renderInline(bodyText)}</div></div>`
+        );
+      } else {
+        out.push(`<blockquote class="gh-md-quote">${renderInline(quoteLines.join(' '))}</blockquote>`);
+      }
       continue;
     }
 
@@ -159,6 +321,7 @@ export function renderMarkdown(markdown: string | null | undefined): string {
       lines[i].trim() &&
       !/^```/.test(lines[i].trim()) &&
       !/^#{1,6}\s+/.test(lines[i]) &&
+      !BLOCK_HTML_START_RE.test(lines[i]) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i]) &&
       !lines[i].trim().startsWith('>')

@@ -266,6 +266,32 @@
       );
       return data;
     }
+    /**
+     * Fetches a relative image file from the repository as a CSP-safe data URL
+     * (`data:image/...;base64,...`) so README/Markdown images render inside Taro's
+     * `img-src data: blob:` sandbox.
+     */
+    async getRepoImageDataUrl(owner, repo, filePath, ref) {
+      const clean = filePath.replace(/^\.?\//, "").split(/[?#]/)[0];
+      if (!clean || clean.includes("..")) return null;
+      const ext = (clean.split(".").pop() || "").toLowerCase();
+      const mime = ext === "png" ? "image/png" : ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "gif" ? "image/gif" : ext === "webp" ? "image/webp" : ext === "svg" ? "image/svg+xml" : null;
+      if (!mime) return null;
+      try {
+        const encodedPath = clean.split("/").map(encodeURIComponent).join("/");
+        const qs = ref ? `?ref=${encodeURIComponent(ref)}` : "";
+        const { data } = await this.request(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}${qs}`,
+          { cacheTtlMs: 3e5 }
+        );
+        if (!data || data.encoding !== "base64" || !data.content || data.size && data.size > 1e6) {
+          return null;
+        }
+        return `data:${mime};base64,${data.content.replace(/\s+/g, "")}`;
+      } catch {
+        return null;
+      }
+    }
     // ---- Issues, PRs, Comments, Labels, Milestones, Releases ----
     async listIssues(owner, repo, opts = {}) {
       const q = new URLSearchParams();
@@ -1369,38 +1395,197 @@
   }
 
   // plugins/github/src/markdown.ts
+  var ALLOWED_HTML_TAGS = /* @__PURE__ */ new Set([
+    "a",
+    "b",
+    "blockquote",
+    "br",
+    "center",
+    "code",
+    "dd",
+    "del",
+    "details",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "i",
+    "img",
+    "kbd",
+    "li",
+    "ol",
+    "p",
+    "picture",
+    "pre",
+    "s",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "summary",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "th",
+    "thead",
+    "tr",
+    "u",
+    "ul"
+  ]);
+  var VOID_TAGS = /* @__PURE__ */ new Set(["br", "hr", "img"]);
+  var STRIP_CONTENT_TAGS = /* @__PURE__ */ new Set(["script", "style", "iframe", "object", "embed", "svg", "noscript"]);
+  function parseHtmlAttrs(rawAttrs) {
+    const attrs = {};
+    const re = /([a-zA-Z][a-zA-Z0-9:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    let m;
+    while ((m = re.exec(rawAttrs)) !== null) {
+      const key = m[1].toLowerCase();
+      const val = m[2] ?? m[3] ?? m[4] ?? "";
+      attrs[key] = val;
+    }
+    return attrs;
+  }
+  function isRelativeRepoImage(src) {
+    const s = src.trim();
+    if (!s || /^(?:https?:|data:|javascript:|mailto:|#)/i.test(s)) return false;
+    return /\.(?:png|jpe?g|gif|webp|svg)(?:[?#].*)?$/i.test(s);
+  }
+  function renderImageToken(srcRaw, altRaw, widthRaw, heightRaw) {
+    const src = srcRaw.trim();
+    const alt = altRaw.trim() || "Image";
+    const wNum = widthRaw ? Number(String(widthRaw).replace(/px$/i, "")) : NaN;
+    const hNum = heightRaw ? Number(String(heightRaw).replace(/px$/i, "")) : NaN;
+    const wAttr = Number.isFinite(wNum) && wNum > 0 && wNum <= 1200 ? ` data-img-width="${Math.round(wNum)}"` : "";
+    const hAttr = Number.isFinite(hNum) && hNum > 0 && hNum <= 1200 ? ` data-img-height="${Math.round(hNum)}"` : "";
+    if (isRelativeRepoImage(src)) {
+      const cleanPath = src.replace(/^\.?\//, "");
+      return `<span class="gh-repo-img-slot" data-repo-img="${escapeHtml(cleanPath)}" data-img-alt="${escapeHtml(alt)}"${wAttr}${hAttr}>${escapeHtml(alt)}</span>`;
+    }
+    if (isSafeHttpsUrl(src)) {
+      return `<a href="#" class="gh-ext-link gh-img-badge" data-ext-url="${escapeHtml(src)}">[img: ${escapeHtml(alt)}]</a>`;
+    }
+    return `<span class="gh-img-badge">[img: ${escapeHtml(alt)}]</span>`;
+  }
+  function renderSanitisedHtmlTag(rawTag) {
+    if (rawTag.startsWith("<!--")) return "";
+    const m = /^<\s*(\/)?\s*([a-zA-Z0-9]+)([\s\S]*?)(\/)?\s*>$/.exec(rawTag);
+    if (!m) return escapeHtml(rawTag);
+    const isClose = Boolean(m[1]);
+    const tag = m[2].toLowerCase();
+    const attrStr = m[3] || "";
+    if (tag === "source") return "";
+    if (!ALLOWED_HTML_TAGS.has(tag)) {
+      return "";
+    }
+    if (isClose) {
+      if (VOID_TAGS.has(tag)) return "";
+      return `</${tag === "center" ? "div" : tag}>`;
+    }
+    const attrs = parseHtmlAttrs(attrStr);
+    if (tag === "img") {
+      return renderImageToken(attrs.src || "", attrs.alt || attrs.title || "", attrs.width, attrs.height);
+    }
+    if (tag === "a") {
+      const href = (attrs.href || "").trim();
+      if (isSafeHttpsUrl(href)) {
+        return `<a href="#" class="gh-ext-link" data-ext-url="${escapeHtml(href)}">`;
+      }
+      return '<span class="gh-dead-link">';
+    }
+    if (tag === "center") {
+      return '<div class="gh-align-center">';
+    }
+    const outAttrs = [];
+    const align = (attrs.align || "").toLowerCase();
+    if (align === "center" || align === "left" || align === "right") {
+      outAttrs.push(`class="gh-align-${align}"`);
+    } else if (tag === "hr") {
+      outAttrs.push('class="gh-md-hr"');
+    } else if (tag === "table") {
+      outAttrs.push('class="gh-md-table"');
+    } else if (tag === "blockquote") {
+      outAttrs.push('class="gh-md-quote"');
+    } else if (tag === "details") {
+      outAttrs.push('class="gh-md-details"');
+      if ("open" in attrs) outAttrs.push("open");
+    } else if (tag === "kbd") {
+      outAttrs.push('class="gh-md-kbd"');
+    }
+    if (tag === "td" || tag === "th") {
+      const cs = Number(attrs.colspan);
+      const rs = Number(attrs.rowspan);
+      if (Number.isFinite(cs) && cs > 1 && cs <= 12) outAttrs.push(`colspan="${Math.round(cs)}"`);
+      if (Number.isFinite(rs) && rs > 1 && rs <= 12) outAttrs.push(`rowspan="${Math.round(rs)}"`);
+    }
+    const attrPart = outAttrs.length ? ` ${outAttrs.join(" ")}` : "";
+    if (VOID_TAGS.has(tag)) return `<${tag}${attrPart} />`;
+    return `<${tag}${attrPart}>`;
+  }
+  function stripDangerousHtmlBlocks(raw) {
+    let s = raw.replace(/<!--[\s\S]*?-->/g, "");
+    for (const bad of STRIP_CONTENT_TAGS) {
+      const re = new RegExp(`<\\s*${bad}\\b[^>]*>[\\s\\S]*?<\\s*\\/\\s*${bad}\\s*>`, "gi");
+      s = s.replace(re, "");
+      const selfRe = new RegExp(`<\\s*${bad}\\b[^>]*\\/?>`, "gi");
+      s = s.replace(selfRe, "");
+    }
+    return s;
+  }
+  function renderMarkdownInlineText(seg) {
+    let s = escapeHtml(seg);
+    s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (_m, alt, url) => {
+      return renderImageToken(url, alt);
+    });
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, text, url) => {
+      if (isSafeHttpsUrl(url)) {
+        return `<a href="#" class="gh-ext-link" data-ext-url="${escapeHtml(url)}">${text}</a>`;
+      }
+      return text;
+    });
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+    s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+    s = s.replace(/(^|[\s(])\*([^*]+)\*(?=[\s).,!?:;]|$)/g, "$1<em>$2</em>");
+    s = s.replace(/(^|[\s(>])(https:\/\/[^\s<)]+)/g, (_m, pre, url) => {
+      return `${pre}<a href="#" class="gh-ext-link" data-ext-url="${url}">${url}</a>`;
+    });
+    return s;
+  }
   function renderInline(raw) {
-    const segments = raw.split(/(`[^`]+`)/g);
-    return segments.map((seg) => {
+    const codeSegments = raw.split(/(`[^`]+`)/g);
+    return codeSegments.map((seg) => {
       if (seg.startsWith("`") && seg.endsWith("`") && seg.length >= 2) {
         return `<code class="gh-inline-code">${escapeHtml(seg.slice(1, -1))}</code>`;
       }
-      let s = escapeHtml(seg);
-      s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (_m, alt, url) => {
-        const label = alt || "Image";
-        if (isSafeHttpsUrl(url)) {
-          return `<a href="#" class="gh-ext-link gh-img-badge" data-ext-url="${escapeHtml(url)}">[img: ${label}]</a>`;
+      const cleaned = stripDangerousHtmlBlocks(seg);
+      const htmlRe = /<!--[\s\S]*?-->|<\/?[a-zA-Z][a-zA-Z0-9]*(?:\s[^<>]*)?\/?>/g;
+      let out = "";
+      let lastIdx = 0;
+      let m;
+      while ((m = htmlRe.exec(cleaned)) !== null) {
+        if (m.index > lastIdx) {
+          out += renderMarkdownInlineText(cleaned.slice(lastIdx, m.index));
         }
-        return `<span class="gh-img-badge">[img: ${label}]</span>`;
-      });
-      s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, text, url) => {
-        if (isSafeHttpsUrl(url)) {
-          return `<a href="#" class="gh-ext-link" data-ext-url="${escapeHtml(url)}">${text}</a>`;
-        }
-        return text;
-      });
-      s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-      s = s.replace(/__([^_]+)__/g, "<strong>$1</strong>");
-      s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
-      s = s.replace(/(^|[\s(])\*([^*]+)\*(?=[\s).,!?:;]|$)/g, "$1<em>$2</em>");
-      s = s.replace(/(^|[\s(>])(https:\/\/[^\s<)]+)/g, (_m, pre, url) => {
-        return `${pre}<a href="#" class="gh-ext-link" data-ext-url="${url}">${url}</a>`;
-      });
-      return s;
+        out += renderSanitisedHtmlTag(m[0]);
+        lastIdx = htmlRe.lastIndex;
+      }
+      if (lastIdx < cleaned.length) {
+        out += renderMarkdownInlineText(cleaned.slice(lastIdx));
+      }
+      return out;
     }).join("");
   }
+  var BLOCK_HTML_START_RE = /^\s*<(?:p|div|center|h[1-6]|details|summary|table|thead|tbody|tr|ul|ol|blockquote|hr|picture|br)\b/i;
   function renderMarkdown(markdown) {
-    const src = String(markdown ?? "").replace(/\r\n/g, "\n").trim();
+    const src = stripDangerousHtmlBlocks(String(markdown ?? "").replace(/\r\n/g, "\n")).trim();
     if (!src) return '<p class="taro-muted">No description provided.</p>';
     const lines = src.split("\n");
     const out = [];
@@ -1437,13 +1622,27 @@
         i++;
         continue;
       }
+      if (BLOCK_HTML_START_RE.test(line) || /^\s*<\/(?:p|div|center|h[1-6]|details|summary|table|thead|tbody|tr|ul|ol|blockquote|picture)\s*>\s*$/i.test(line)) {
+        out.push(renderInline(line));
+        i++;
+        continue;
+      }
       if (line.trim().startsWith(">")) {
         const quoteLines = [];
         while (i < lines.length && lines[i].trim().startsWith(">")) {
           quoteLines.push(lines[i].trim().replace(/^>\s?/, ""));
           i++;
         }
-        out.push(`<blockquote class="gh-md-quote">${renderInline(quoteLines.join(" "))}</blockquote>`);
+        const alertMatch = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i.exec(quoteLines[0] || "");
+        if (alertMatch) {
+          const kind = alertMatch[1].toLowerCase();
+          const bodyText = quoteLines.slice(1).join(" ");
+          out.push(
+            `<div class="gh-md-alert gh-md-alert-${kind}"><div class="gh-md-alert-title">${alertMatch[1].toUpperCase()}</div><div>${renderInline(bodyText)}</div></div>`
+          );
+        } else {
+          out.push(`<blockquote class="gh-md-quote">${renderInline(quoteLines.join(" "))}</blockquote>`);
+        }
         continue;
       }
       if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
@@ -1487,7 +1686,7 @@
         continue;
       }
       const para = [];
-      while (i < lines.length && lines[i].trim() && !/^```/.test(lines[i].trim()) && !/^#{1,6}\s+/.test(lines[i]) && !/^\s*[-*+]\s+/.test(lines[i]) && !/^\s*\d+\.\s+/.test(lines[i]) && !lines[i].trim().startsWith(">")) {
+      while (i < lines.length && lines[i].trim() && !/^```/.test(lines[i].trim()) && !/^#{1,6}\s+/.test(lines[i]) && !BLOCK_HTML_START_RE.test(lines[i]) && !/^\s*[-*+]\s+/.test(lines[i]) && !/^\s*\d+\.\s+/.test(lines[i]) && !lines[i].trim().startsWith(">")) {
         para.push(lines[i].trim());
         i++;
       }
@@ -2866,25 +3065,26 @@ ${iss.html_url}`,
       const kpis = [
         { label: "Stars", val: formatCompactNumber(repo.stargazers_count) },
         { label: "Forks", val: formatCompactNumber(repo.forks_count) },
-        { label: "Open issues & PRs", val: formatCompactNumber(repo.open_issues_count) },
+        { label: "Open", val: formatCompactNumber(repo.open_issues_count) },
         { label: "Branches", val: String(state.branches.length) },
         { label: "Licence", val: repo.license?.spdx_id || "None" },
         { label: "Size", val: formatKb(repo.size) }
       ];
       return `
       <div class="gh-overview">
-        ${repo.description ? `<p class="gh-repo-desc">${escapeHtml(repo.description)}</p>` : ""}
-        ${repo.topics?.length ? `<div class="gh-topics">${repo.topics.map((t) => `<span class="gh-pill">${escapeHtml(t)}</span>`).join("")}</div>` : ""}
-
-        <div class="gh-kpi-grid">
-          ${kpis.map((k) => `<div class="taro-card gh-kpi-card"><div class="gh-kpi-val">${escapeHtml(k.val)}</div><div class="taro-muted gh-small">${escapeHtml(k.label)}</div></div>`).join("")}
+        <div class="taro-card gh-summary-card">
+          ${repo.description ? `<p class="gh-repo-desc">${escapeHtml(repo.description)}</p>` : ""}
+          ${repo.topics?.length ? `<div class="gh-topics">${repo.topics.map((t) => `<span class="gh-topic-pill">${escapeHtml(t)}</span>`).join("")}</div>` : ""}
+          <div class="gh-kpi-strip">
+            ${kpis.map((k) => `<div class="gh-kpi-cell"><span class="gh-kpi-val">${escapeHtml(k.val)}</span><span class="gh-kpi-label">${escapeHtml(k.label)}</span></div>`).join("")}
+          </div>
         </div>
 
         <div class="gh-stats-grid">
           <div class="taro-card">
             <div class="gh-section-head">
               <h3 class="gh-section-title">Commit activity</h3>
-              ${state.activityComputing ? `<button type="button" class="gh-link-btn" id="gh-retry-stats">GitHub computing stats · Retry</button>` : ""}
+              ${state.activityComputing ? `<button type="button" class="gh-link-btn" id="gh-retry-stats">Computing stats · Retry</button>` : ""}
             </div>
             ${renderCommitPulseSvg(state.activityWeeks, 92)}
           </div>
@@ -2905,12 +3105,12 @@ ${iss.html_url}`,
           </div>
         </div>
 
-        <div class="taro-card">
-          <div class="gh-section-head">
-            <h3 class="gh-section-title">README</h3>
+        <div class="taro-card gh-readme-card">
+          <div class="gh-readme-head">
+            <span class="gh-readme-label">README.md</span>
             <button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-readme">${state.showReadme ? "Collapse" : "Expand"}</button>
           </div>
-          ${state.showReadme ? state.readmeLoaded ? state.readme ? renderMarkdown(state.readme) : '<div class="taro-muted gh-small">No README found in default branch.</div>' : '<div class="taro-muted gh-small">Loading README...</div>' : ""}
+          ${state.showReadme ? `<div class="gh-readme-body">${state.readmeLoaded ? state.readme ? renderMarkdown(state.readme) : '<div class="taro-muted gh-small">No README found in default branch.</div>' : '<div class="taro-muted gh-small">Loading README...</div>'}</div>` : ""}
         </div>
       </div>
     `;
@@ -3560,13 +3760,13 @@ ${iss.html_url}`,
         return;
       }
       const tabs = [
-        ["overview", "Overview & Stats"],
-        ["graph", "Branch Graph"],
-        ["branches", "Branches & Compare"],
-        ["code", "Code"],
-        ["issues", "Issues"],
-        ["prs", "Pull Requests"],
-        ["actions", "Actions CI"]
+        ["overview", "Overview", null],
+        ["graph", "Branch Graph", null],
+        ["branches", "Branches", state.branches.length || null],
+        ["code", "Code", null],
+        ["issues", "Issues", state.issuesLoaded ? state.issues.length : null],
+        ["prs", "Pull Requests", state.prsLoaded ? state.prs.length : null],
+        ["actions", "Actions", state.runsLoaded ? state.runs.length : null]
       ];
       const rl = gh2.getRateLimit();
       const isSharedPrivate = repo.private && !isPersonal;
@@ -3580,49 +3780,76 @@ ${iss.html_url}`,
       else tabBody = renderActionsTab();
       root.innerHTML = `
       <div class="gh-shell">
-        <header class="gh-header">
-          <div class="gh-header-left">
-            <div class="gh-title-row">
-              ${renderGitHubMarkSvg(20)}
-              <h1 class="gh-repo-title">${escapeHtml(repo.full_name)}</h1>
-              ${repo.private ? '<span class="gh-pill gh-pill-private">Private</span>' : '<span class="gh-pill">Public</span>'}
-              ${repo.archived ? '<span class="gh-pill">Archived</span>' : ""}
-              ${state.runs[0] ? ciStatusPill(state.runs[0].status, state.runs[0].conclusion) : ""}
+        <div class="gh-chrome">
+          <header class="gh-header">
+            <div class="gh-header-left">
+              <div class="gh-title-row">
+                ${renderGitHubMarkSvg(20)}
+                <h1 class="gh-repo-title"><span class="gh-repo-owner">${escapeHtml(repo.owner.login)}</span><span class="gh-repo-slash">/</span><span>${escapeHtml(repo.name)}</span></h1>
+                ${repo.private ? '<span class="gh-pill gh-pill-private">Private</span>' : '<span class="gh-pill">Public</span>'}
+                ${repo.archived ? '<span class="gh-pill">Archived</span>' : ""}
+                ${state.runs[0] ? ciStatusPill(state.runs[0].status, state.runs[0].conclusion) : ""}
+              </div>
+              <div class="gh-row-sub taro-muted">
+                <span class="gh-branch-chip">${escapeHtml(repo.default_branch)}</span>
+                <span>Updated ${relativeTime(repo.pushed_at)}</span>
+                ${rl ? `<span>· API ${rl.remaining}/${rl.limit}</span>` : ""}
+              </div>
             </div>
-            <div class="gh-row-sub taro-muted">
-              <span>Default: <code>${escapeHtml(repo.default_branch)}</code></span>
-              <span>· updated ${relativeTime(repo.pushed_at)}</span>
-              ${rl ? `<span>· API ${rl.remaining}/${rl.limit}</span>` : ""}
+            <div class="gh-header-actions">
+              <button type="button" class="taro-btn gh-btn-sm" id="gh-sync-repo-tasks">Sync tasks</button>
+              <button type="button" class="taro-btn gh-btn-sm" id="gh-refresh-all">Refresh</button>
+              <button type="button" class="taro-btn gh-btn-sm" data-ext-url="${escapeHtml(repo.html_url)}">GitHub ↗</button>
+              ${context.canEdit ? '<button type="button" class="taro-btn gh-btn-sm" id="gh-change-repo-btn">Switch repo</button>' : ""}
             </div>
-          </div>
-          <div class="gh-header-actions">
-            <button type="button" class="taro-btn gh-btn-sm" id="gh-sync-repo-tasks">Sync Tasks</button>
-            <button type="button" class="taro-btn gh-btn-sm" id="gh-refresh-all">Refresh</button>
-            <button type="button" class="taro-btn gh-btn-sm" data-ext-url="${escapeHtml(repo.html_url)}">GitHub ↗</button>
-            ${context.canEdit ? '<button type="button" class="taro-btn gh-btn-sm" id="gh-change-repo-btn">Change</button>' : ""}
-          </div>
-        </header>
+          </header>
 
-        ${isSharedPrivate ? `
-          <div class="gh-privacy-bar">
-            <span><strong>Private repository (live per-member view):</strong> content is fetched with your own GitHub sign-in and is not cached in shared workspace storage.</span>
-            ${context.canEdit ? `
-              <label class="gh-privacy-toggle">
-                <input type="checkbox" id="gh-allow-priv-sync" ${state.config.allowPrivateWorkspaceSync ? "checked" : ""} />
-                <span>Allow syncing issues into shared Task List/Calendar</span>
-              </label>
-            ` : ""}
-          </div>
-        ` : ""}
+          ${isSharedPrivate ? `
+            <div class="gh-privacy-bar">
+              <span><strong>Private repository (live per-member view):</strong> content is fetched with your own GitHub sign-in and is not cached in shared workspace storage.</span>
+              ${context.canEdit ? `
+                <label class="gh-privacy-toggle">
+                  <input type="checkbox" id="gh-allow-priv-sync" ${state.config.allowPrivateWorkspaceSync ? "checked" : ""} />
+                  <span>Allow syncing issues into shared Task List/Calendar</span>
+                </label>
+              ` : ""}
+            </div>
+          ` : ""}
 
-        <nav class="gh-tabs" role="tablist">
-          ${tabs.map(([id, label]) => `<button type="button" role="tab" class="gh-tab ${state.activeTab === id ? "is-active" : ""}" data-repo-tab="${id}">${label}</button>`).join("")}
-        </nav>
+          <nav class="gh-tabs gh-tabs-underline" role="tablist">
+            ${tabs.map(([id, label, count]) => `<button type="button" role="tab" class="gh-tab ${state.activeTab === id ? "is-active" : ""}" data-repo-tab="${id}"><span>${label}</span>${count !== null ? `<span class="gh-tab-count">${count}</span>` : ""}</button>`).join("")}
+          </nav>
+        </div>
 
         <main class="gh-main">${tabBody}</main>
       </div>
     `;
       bindEvents();
+      void hydrateRepoImages();
+    };
+    const hydrateRepoImages = async () => {
+      if (!state.repo) return;
+      const owner = state.repo.owner.login;
+      const repoName = state.repo.name;
+      const ref = state.activeTab === "code" ? state.codeRef || state.repo.default_branch : state.repo.default_branch;
+      const slots = Array.from(root.querySelectorAll("[data-repo-img]"));
+      for (const slot of slots.slice(0, 12)) {
+        const imgPath = slot.dataset.repoImg || "";
+        if (!imgPath) continue;
+        const dataUrl = await gh2.getRepoImageDataUrl(owner, repoName, imgPath, ref);
+        if (unmounted || !slot.isConnected) return;
+        if (dataUrl) {
+          const img = document.createElement("img");
+          img.src = dataUrl;
+          img.alt = slot.dataset.imgAlt || "";
+          img.className = "gh-md-img";
+          const w = Number(slot.dataset.imgWidth);
+          const h = Number(slot.dataset.imgHeight);
+          if (Number.isFinite(w) && w > 0) img.style.width = `${w}px`;
+          if (Number.isFinite(h) && h > 0) img.style.height = `${h}px`;
+          slot.replaceWith(img);
+        }
+      }
     };
     const bindEvents = () => {
       root.querySelectorAll("[data-ext-url]").forEach((el) => {

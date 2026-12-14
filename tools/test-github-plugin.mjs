@@ -143,12 +143,15 @@ try {
   assert.equal(parsedPatch[3].kind, 'add');
   assert.equal(parsedPatch[4].newLine, 12);
 
-  const mdHtml = mod.renderMarkdown('# Title\n\n<script>alert(1)</script>\n\n- [x] Done\n- [ ] Todo\n\n![Logo](https://example.com/logo.png)\n\n[Bad](javascript:alert(2))');
-  assert.ok(!mdHtml.includes('<script>'), 'raw script tags must be escaped');
-  assert.ok(!mdHtml.includes('<img'), 'remote img tags must not be emitted under CSP');
+  const mdHtml = mod.renderMarkdown('<p align="center"><img src="public/pwa-192x192.png" width="96" alt="Taro"></p>\n<h1 align="center">Taro</h1>\n\n<script>alert(1)</script>\n\n- [x] Done\n- [ ] Todo\n\n![Logo](https://example.com/logo.png)\n\n[Bad](javascript:alert(2))');
+  assert.ok(!mdHtml.includes('<script>'), 'raw script tags must be escaped/stripped');
+  assert.ok(!mdHtml.includes('<img'), 'remote/raw img tags must not be emitted directly under CSP');
   assert.ok(!mdHtml.includes('javascript:alert'), 'javascript: URLs must be stripped');
+  assert.ok(mdHtml.includes('class="gh-align-center"'), 'HTML align="center" should render cleanly');
+  assert.ok(mdHtml.includes('data-repo-img="public/pwa-192x192.png"'), 'relative repo images should emit hydration placeholder');
+  assert.ok(mdHtml.includes('data-img-width="96"'), 'HTML img width attribute should be preserved');
   assert.ok(mdHtml.includes('[img: Logo]') && mdHtml.includes('is-done'));
-  console.log('  ok  unified diff parser and CSP/XSS-safe Markdown renderer');
+  console.log('  ok  unified diff parser and CSP/XSS-safe Markdown + HTML renderer');
 
   // 5. ETag caching, idempotent task sync, private-repo confirmation guard, and close-on-complete
   const wsStorage = {};

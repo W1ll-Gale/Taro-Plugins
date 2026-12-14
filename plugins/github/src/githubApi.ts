@@ -371,6 +371,39 @@ export class GitHubClient {
     return data;
   }
 
+  /**
+   * Fetches a relative image file from the repository as a CSP-safe data URL
+   * (`data:image/...;base64,...`) so README/Markdown images render inside Taro's
+   * `img-src data: blob:` sandbox.
+   */
+  async getRepoImageDataUrl(owner: string, repo: string, filePath: string, ref?: string): Promise<string | null> {
+    const clean = filePath.replace(/^\.?\//, '').split(/[?#]/)[0];
+    if (!clean || clean.includes('..')) return null;
+    const ext = (clean.split('.').pop() || '').toLowerCase();
+    const mime =
+      ext === 'png' ? 'image/png'
+        : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg'
+          : ext === 'gif' ? 'image/gif'
+            : ext === 'webp' ? 'image/webp'
+              : ext === 'svg' ? 'image/svg+xml'
+                : null;
+    if (!mime) return null;
+    try {
+      const encodedPath = clean.split('/').map(encodeURIComponent).join('/');
+      const qs = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+      const { data } = await this.request<{ content?: string; encoding?: string; size?: number }>(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}${qs}`,
+        { cacheTtlMs: 300_000 }
+      );
+      if (!data || data.encoding !== 'base64' || !data.content || (data.size && data.size > 1_000_000)) {
+        return null;
+      }
+      return `data:${mime};base64,${data.content.replace(/\s+/g, '')}`;
+    } catch {
+      return null;
+    }
+  }
+
   // ---- Issues, PRs, Comments, Labels, Milestones, Releases ----
 
   async listIssues(

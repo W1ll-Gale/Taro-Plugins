@@ -898,25 +898,26 @@ export async function mountRepoView(
     const kpis = [
       { label: 'Stars', val: formatCompactNumber(repo.stargazers_count) },
       { label: 'Forks', val: formatCompactNumber(repo.forks_count) },
-      { label: 'Open issues & PRs', val: formatCompactNumber(repo.open_issues_count) },
+      { label: 'Open', val: formatCompactNumber(repo.open_issues_count) },
       { label: 'Branches', val: String(state.branches.length) },
       { label: 'Licence', val: repo.license?.spdx_id || 'None' },
       { label: 'Size', val: formatKb(repo.size) },
     ];
     return `
       <div class="gh-overview">
-        ${repo.description ? `<p class="gh-repo-desc">${escapeHtml(repo.description)}</p>` : ''}
-        ${repo.topics?.length ? `<div class="gh-topics">${repo.topics.map((t) => `<span class="gh-pill">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
-
-        <div class="gh-kpi-grid">
-          ${kpis.map((k) => `<div class="taro-card gh-kpi-card"><div class="gh-kpi-val">${escapeHtml(k.val)}</div><div class="taro-muted gh-small">${escapeHtml(k.label)}</div></div>`).join('')}
+        <div class="taro-card gh-summary-card">
+          ${repo.description ? `<p class="gh-repo-desc">${escapeHtml(repo.description)}</p>` : ''}
+          ${repo.topics?.length ? `<div class="gh-topics">${repo.topics.map((t) => `<span class="gh-topic-pill">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
+          <div class="gh-kpi-strip">
+            ${kpis.map((k) => `<div class="gh-kpi-cell"><span class="gh-kpi-val">${escapeHtml(k.val)}</span><span class="gh-kpi-label">${escapeHtml(k.label)}</span></div>`).join('')}
+          </div>
         </div>
 
         <div class="gh-stats-grid">
           <div class="taro-card">
             <div class="gh-section-head">
               <h3 class="gh-section-title">Commit activity</h3>
-              ${state.activityComputing ? `<button type="button" class="gh-link-btn" id="gh-retry-stats">GitHub computing stats · Retry</button>` : ''}
+              ${state.activityComputing ? `<button type="button" class="gh-link-btn" id="gh-retry-stats">Computing stats · Retry</button>` : ''}
             </div>
             ${renderCommitPulseSvg(state.activityWeeks, 92)}
           </div>
@@ -937,15 +938,17 @@ export async function mountRepoView(
           </div>
         </div>
 
-        <div class="taro-card">
-          <div class="gh-section-head">
-            <h3 class="gh-section-title">README</h3>
+        <div class="taro-card gh-readme-card">
+          <div class="gh-readme-head">
+            <span class="gh-readme-label">README.md</span>
             <button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-readme">${state.showReadme ? 'Collapse' : 'Expand'}</button>
           </div>
           ${state.showReadme
-            ? (state.readmeLoaded
-              ? (state.readme ? renderMarkdown(state.readme) : '<div class="taro-muted gh-small">No README found in default branch.</div>')
-              : '<div class="taro-muted gh-small">Loading README...</div>')
+            ? `<div class="gh-readme-body">${
+                state.readmeLoaded
+                  ? (state.readme ? renderMarkdown(state.readme) : '<div class="taro-muted gh-small">No README found in default branch.</div>')
+                  : '<div class="taro-muted gh-small">Loading README...</div>'
+              }</div>`
             : ''}
         </div>
       </div>
@@ -1684,14 +1687,14 @@ export async function mountRepoView(
       return;
     }
 
-    const tabs: Array<[RepoTabId, string]> = [
-      ['overview', 'Overview & Stats'],
-      ['graph', 'Branch Graph'],
-      ['branches', 'Branches & Compare'],
-      ['code', 'Code'],
-      ['issues', 'Issues'],
-      ['prs', 'Pull Requests'],
-      ['actions', 'Actions CI'],
+    const tabs: Array<[RepoTabId, string, number | null]> = [
+      ['overview', 'Overview', null],
+      ['graph', 'Branch Graph', null],
+      ['branches', 'Branches', state.branches.length || null],
+      ['code', 'Code', null],
+      ['issues', 'Issues', state.issuesLoaded ? state.issues.length : null],
+      ['prs', 'Pull Requests', state.prsLoaded ? state.prs.length : null],
+      ['actions', 'Actions', state.runsLoaded ? state.runs.length : null],
     ];
 
     const rl = gh.getRateLimit();
@@ -1708,52 +1711,81 @@ export async function mountRepoView(
 
     root.innerHTML = `
       <div class="gh-shell">
-        <header class="gh-header">
-          <div class="gh-header-left">
-            <div class="gh-title-row">
-              ${renderGitHubMarkSvg(20)}
-              <h1 class="gh-repo-title">${escapeHtml(repo.full_name)}</h1>
-              ${repo.private ? '<span class="gh-pill gh-pill-private">Private</span>' : '<span class="gh-pill">Public</span>'}
-              ${repo.archived ? '<span class="gh-pill">Archived</span>' : ''}
-              ${state.runs[0] ? ciStatusPill(state.runs[0].status, state.runs[0].conclusion) : ''}
+        <div class="gh-chrome">
+          <header class="gh-header">
+            <div class="gh-header-left">
+              <div class="gh-title-row">
+                ${renderGitHubMarkSvg(20)}
+                <h1 class="gh-repo-title"><span class="gh-repo-owner">${escapeHtml(repo.owner.login)}</span><span class="gh-repo-slash">/</span><span>${escapeHtml(repo.name)}</span></h1>
+                ${repo.private ? '<span class="gh-pill gh-pill-private">Private</span>' : '<span class="gh-pill">Public</span>'}
+                ${repo.archived ? '<span class="gh-pill">Archived</span>' : ''}
+                ${state.runs[0] ? ciStatusPill(state.runs[0].status, state.runs[0].conclusion) : ''}
+              </div>
+              <div class="gh-row-sub taro-muted">
+                <span class="gh-branch-chip">${escapeHtml(repo.default_branch)}</span>
+                <span>Updated ${relativeTime(repo.pushed_at)}</span>
+                ${rl ? `<span>· API ${rl.remaining}/${rl.limit}</span>` : ''}
+              </div>
             </div>
-            <div class="gh-row-sub taro-muted">
-              <span>Default: <code>${escapeHtml(repo.default_branch)}</code></span>
-              <span>· updated ${relativeTime(repo.pushed_at)}</span>
-              ${rl ? `<span>· API ${rl.remaining}/${rl.limit}</span>` : ''}
+            <div class="gh-header-actions">
+              <button type="button" class="taro-btn gh-btn-sm" id="gh-sync-repo-tasks">Sync tasks</button>
+              <button type="button" class="taro-btn gh-btn-sm" id="gh-refresh-all">Refresh</button>
+              <button type="button" class="taro-btn gh-btn-sm" data-ext-url="${escapeHtml(repo.html_url)}">GitHub ↗</button>
+              ${context.canEdit ? '<button type="button" class="taro-btn gh-btn-sm" id="gh-change-repo-btn">Switch repo</button>' : ''}
             </div>
-          </div>
-          <div class="gh-header-actions">
-            <button type="button" class="taro-btn gh-btn-sm" id="gh-sync-repo-tasks">Sync Tasks</button>
-            <button type="button" class="taro-btn gh-btn-sm" id="gh-refresh-all">Refresh</button>
-            <button type="button" class="taro-btn gh-btn-sm" data-ext-url="${escapeHtml(repo.html_url)}">GitHub ↗</button>
-            ${context.canEdit ? '<button type="button" class="taro-btn gh-btn-sm" id="gh-change-repo-btn">Change</button>' : ''}
-          </div>
-        </header>
+          </header>
 
-        ${isSharedPrivate ? `
-          <div class="gh-privacy-bar">
-            <span><strong>Private repository (live per-member view):</strong> content is fetched with your own GitHub sign-in and is not cached in shared workspace storage.</span>
-            ${context.canEdit ? `
-              <label class="gh-privacy-toggle">
-                <input type="checkbox" id="gh-allow-priv-sync" ${state.config.allowPrivateWorkspaceSync ? 'checked' : ''} />
-                <span>Allow syncing issues into shared Task List/Calendar</span>
-              </label>
-            ` : ''}
-          </div>
-        ` : ''}
+          ${isSharedPrivate ? `
+            <div class="gh-privacy-bar">
+              <span><strong>Private repository (live per-member view):</strong> content is fetched with your own GitHub sign-in and is not cached in shared workspace storage.</span>
+              ${context.canEdit ? `
+                <label class="gh-privacy-toggle">
+                  <input type="checkbox" id="gh-allow-priv-sync" ${state.config.allowPrivateWorkspaceSync ? 'checked' : ''} />
+                  <span>Allow syncing issues into shared Task List/Calendar</span>
+                </label>
+              ` : ''}
+            </div>
+          ` : ''}
 
-        <nav class="gh-tabs" role="tablist">
-          ${tabs
-            .map(([id, label]) => `<button type="button" role="tab" class="gh-tab ${state.activeTab === id ? 'is-active' : ''}" data-repo-tab="${id}">${label}</button>`)
-            .join('')}
-        </nav>
+          <nav class="gh-tabs gh-tabs-underline" role="tablist">
+            ${tabs
+              .map(([id, label, count]) => `<button type="button" role="tab" class="gh-tab ${state.activeTab === id ? 'is-active' : ''}" data-repo-tab="${id}"><span>${label}</span>${count !== null ? `<span class="gh-tab-count">${count}</span>` : ''}</button>`)
+              .join('')}
+          </nav>
+        </div>
 
         <main class="gh-main">${tabBody}</main>
       </div>
     `;
 
     bindEvents();
+    void hydrateRepoImages();
+  };
+
+  // Lazily fetch relative repository images (e.g. README logos) as CSP-safe data URLs.
+  const hydrateRepoImages = async () => {
+    if (!state.repo) return;
+    const owner = state.repo.owner.login;
+    const repoName = state.repo.name;
+    const ref = state.activeTab === 'code' ? (state.codeRef || state.repo.default_branch) : state.repo.default_branch;
+    const slots = Array.from(root.querySelectorAll<HTMLElement>('[data-repo-img]'));
+    for (const slot of slots.slice(0, 12)) {
+      const imgPath = slot.dataset.repoImg || '';
+      if (!imgPath) continue;
+      const dataUrl = await gh.getRepoImageDataUrl(owner, repoName, imgPath, ref);
+      if (unmounted || !slot.isConnected) return;
+      if (dataUrl) {
+        const img = document.createElement('img');
+        img.src = dataUrl;
+        img.alt = slot.dataset.imgAlt || '';
+        img.className = 'gh-md-img';
+        const w = Number(slot.dataset.imgWidth);
+        const h = Number(slot.dataset.imgHeight);
+        if (Number.isFinite(w) && w > 0) img.style.width = `${w}px`;
+        if (Number.isFinite(h) && h > 0) img.style.height = `${h}px`;
+        slot.replaceWith(img);
+      }
+    }
   };
 
   // ---- Event Wiring ----
