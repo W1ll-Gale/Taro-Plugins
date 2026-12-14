@@ -505,6 +505,18 @@
     if (Number.isNaN(d.getTime())) return "";
     return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
   }
+  function formatRateLimitDetails(rl, nowMs = Date.now()) {
+    const short = `${rl.remaining.toLocaleString()} / ${rl.limit.toLocaleString()}`;
+    let resetText = "hourly window";
+    if (rl.reset > 0) {
+      const resetMs = rl.reset * 1e3;
+      const diffMin = Math.max(1, Math.ceil((resetMs - nowMs) / 6e4));
+      const clock = new Date(resetMs).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+      resetText = `resets in ${diffMin}m (${clock})`;
+    }
+    const tooltip = `GitHub API rate limit: ${short} requests remaining (${resetText}). Unchanged cached reads (304) cost 0 requests. Signed-in accounts get 5,000/hr; signed-out gets 60/hr.`;
+    return { short, resetText, tooltip };
+  }
   function formatDurationMs(startIso, endIso) {
     if (!startIso || !endIso) return "";
     const ms = Date.parse(endIso) - Date.parse(startIso);
@@ -3769,6 +3781,7 @@ ${iss.html_url}`,
         ["actions", "Actions", state.runsLoaded ? state.runs.length : null]
       ];
       const rl = gh2.getRateLimit();
+      const rlInfo = rl ? formatRateLimitDetails(rl) : null;
       const isSharedPrivate = repo.private && !isPersonal;
       let tabBody = "";
       if (state.activeTab === "overview") tabBody = renderOverviewTab(repo);
@@ -3793,7 +3806,20 @@ ${iss.html_url}`,
               <div class="gh-row-sub taro-muted">
                 <span class="gh-branch-chip">${escapeHtml(repo.default_branch)}</span>
                 <span>Updated ${relativeTime(repo.pushed_at)}</span>
-                ${rl ? `<span>· API ${rl.remaining}/${rl.limit}</span>` : ""}
+                ${rlInfo ? `
+                  <details class="gh-rl-pop">
+                    <summary class="gh-rl-trigger" title="${escapeHtml(rlInfo.tooltip)}">· API ${escapeHtml(rlInfo.short)} (${escapeHtml(rlInfo.resetText)})</summary>
+                    <div class="gh-rl-card">
+                      <div class="gh-strong">GitHub API rate limit</div>
+                      <p class="gh-small taro-muted gh-m0">
+                        <strong>${escapeHtml(rlInfo.short)}</strong> requests remaining for your GitHub account; ${escapeHtml(rlInfo.resetText)}.
+                      </p>
+                      <p class="gh-small taro-muted gh-m0">
+                        GitHub allows 5,000 requests/hour when signed in (60/hour signed out). Unchanged cached refreshes (<code>304</code>) do not count towards this limit.
+                      </p>
+                    </div>
+                  </details>
+                ` : ""}
               </div>
             </div>
             <div class="gh-header-actions">
@@ -4493,7 +4519,8 @@ ${iss.body || ""}`
       cleanupAuth?.();
       cleanupAuth = null;
       const rl = gh2.getRateLimit();
-      const rlText = rl ? `${rl.remaining.toLocaleString()} / ${rl.limit.toLocaleString()} API left` : "";
+      const rlInfo = rl ? formatRateLimitDetails(rl) : null;
+      const rlText = rlInfo ? `${rlInfo.short} GitHub API requests left · ${rlInfo.resetText}` : "";
       const existingSlugs = new Set(wsRepos.map((r) => r.fullName.toLowerCase()));
       const filteredRepos = userRepos.filter((r) => {
         if (!repoSearch.trim()) return true;

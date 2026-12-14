@@ -69,6 +69,25 @@ export function formatShortDate(iso?: string | null): string {
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+export function formatRateLimitDetails(rl: { remaining: number; limit: number; reset: number }, nowMs = Date.now()): {
+  short: string;
+  resetText: string;
+  tooltip: string;
+} {
+  const short = `${rl.remaining.toLocaleString()} / ${rl.limit.toLocaleString()}`;
+  let resetText = 'hourly window';
+  if (rl.reset > 0) {
+    const resetMs = rl.reset * 1000;
+    const diffMin = Math.max(1, Math.ceil((resetMs - nowMs) / 60_000));
+    const clock = new Date(resetMs).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    resetText = `resets in ${diffMin}m (${clock})`;
+  }
+  const tooltip =
+    `GitHub API rate limit: ${short} requests remaining (${resetText}). ` +
+    `Unchanged cached reads (304) cost 0 requests. Signed-in accounts get 5,000/hr; signed-out gets 60/hr.`;
+  return { short, resetText, tooltip };
+}
+
 export function formatDurationMs(startIso?: string | null, endIso?: string | null): string {
   if (!startIso || !endIso) return '';
   const ms = Date.parse(endIso) - Date.parse(startIso);

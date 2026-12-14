@@ -59,6 +59,7 @@ import {
   formatCompactNumber,
   formatDurationMs,
   formatKb,
+  formatRateLimitDetails,
   formatShortDate,
   parseRepoSpec,
   relativeTime,
@@ -1698,6 +1699,7 @@ export async function mountRepoView(
     ];
 
     const rl = gh.getRateLimit();
+    const rlInfo = rl ? formatRateLimitDetails(rl) : null;
     const isSharedPrivate = repo.private && !isPersonal;
 
     let tabBody = '';
@@ -1724,7 +1726,20 @@ export async function mountRepoView(
               <div class="gh-row-sub taro-muted">
                 <span class="gh-branch-chip">${escapeHtml(repo.default_branch)}</span>
                 <span>Updated ${relativeTime(repo.pushed_at)}</span>
-                ${rl ? `<span>· API ${rl.remaining}/${rl.limit}</span>` : ''}
+                ${rlInfo ? `
+                  <details class="gh-rl-pop">
+                    <summary class="gh-rl-trigger" title="${escapeHtml(rlInfo.tooltip)}">· API ${escapeHtml(rlInfo.short)} (${escapeHtml(rlInfo.resetText)})</summary>
+                    <div class="gh-rl-card">
+                      <div class="gh-strong">GitHub API rate limit</div>
+                      <p class="gh-small taro-muted gh-m0">
+                        <strong>${escapeHtml(rlInfo.short)}</strong> requests remaining for your GitHub account; ${escapeHtml(rlInfo.resetText)}.
+                      </p>
+                      <p class="gh-small taro-muted gh-m0">
+                        GitHub allows 5,000 requests/hour when signed in (60/hour signed out). Unchanged cached refreshes (<code>304</code>) do not count towards this limit.
+                      </p>
+                    </div>
+                  </details>
+                ` : ''}
               </div>
             </div>
             <div class="gh-header-actions">

@@ -11,7 +11,7 @@ import {
   type WorkspaceRepoEntry,
 } from './sync';
 import type { GitHubRepo, GitHubUser, SyncCalendarRecord, SyncTaskRecord } from './types';
-import { escapeHtml, formatCompactNumber, relativeTime, renderAvatarBadge, renderGitHubMarkSvg } from './utils';
+import { escapeHtml, formatCompactNumber, formatRateLimitDetails, relativeTime, renderAvatarBadge, renderGitHubMarkSvg } from './utils';
 
 export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, gh: GitHubClient): Promise<void> {
   let signedIn = await gh.hasToken();
@@ -71,7 +71,8 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
     cleanupAuth = null;
 
     const rl = gh.getRateLimit();
-    const rlText = rl ? `${rl.remaining.toLocaleString()} / ${rl.limit.toLocaleString()} API left` : '';
+    const rlInfo = rl ? formatRateLimitDetails(rl) : null;
+    const rlText = rlInfo ? `${rlInfo.short} GitHub API requests left · ${rlInfo.resetText}` : '';
 
     const existingSlugs = new Set(wsRepos.map((r) => r.fullName.toLowerCase()));
     const filteredRepos = userRepos.filter((r) => {
