@@ -362,6 +362,8 @@ export interface TaroPluginSdk {
     openItem(itemId: string): Promise<{ ok: true }>;
     /** Open an HTTPS URL in a new browser tab (host-mediated; sandbox blocks raw popups). */
     openExternal(url: string): Promise<{ ok: true; url: string }>;
+    /** Copy plain text to the user's clipboard via the host window (sandbox blocks raw clipboard API). */
+    copyText?(text: string): Promise<{ ok: boolean }>;
     /** Resize the iframe height in pixels (for widget and settings views). */
     setHeight(heightPx: number): void;
   };

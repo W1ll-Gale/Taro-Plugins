@@ -41,6 +41,7 @@ Register handlers at top level when `plugin.js` loads:
 - `taro.ui.confirm(message)`: ask for confirmation (`Promise<boolean>`).
 - `taro.ui.openItem(itemId)`: navigate the user to an item in the current workspace.
 - `taro.ui.openExternal(url)`: open an HTTPS URL in a new browser tab (`noopener,noreferrer`). Required because the sandbox iframe omits `allow-popups`.
+- `taro.ui.copyText(text)`: copy plain text to the clipboard from the host window (sandboxed iframes block raw `navigator.clipboard`).
 - `taro.ui.setHeight(heightPx)`: resize the iframe height in `widget` or `settings` mode (80 to 2400 px).
 
 ## `taro.theme`

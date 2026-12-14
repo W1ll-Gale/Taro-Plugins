@@ -1201,8 +1201,54 @@
 .gh-settings {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 4px 0;
+  gap: 10px;
+  padding: 10px;
+}
+
+.gh-auth-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gh-m0 {
+  margin: 0;
+}
+
+.gh-picker-compact {
+  max-height: 210px;
+}
+
+.gh-adv-details {
+  padding: 10px 12px;
+}
+
+.gh-adv-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  list-style: none;
+}
+
+.gh-adv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--taro-border);
+}
+
+.gh-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .gh-conn-row {

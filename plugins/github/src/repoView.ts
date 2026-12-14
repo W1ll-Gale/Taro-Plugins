@@ -2082,6 +2082,13 @@ export async function mountRepoView(
     root.querySelector('#gh-copy-file')?.addEventListener('click', async () => {
       if (!state.selectedFileContent) return;
       try {
+        if (typeof taro.ui.copyText === 'function') {
+          const r = await taro.ui.copyText(state.selectedFileContent);
+          if (r?.ok) {
+            await taro.ui.toast('Copied file contents.', 'success');
+            return;
+          }
+        }
         await navigator.clipboard.writeText(state.selectedFileContent);
         await taro.ui.toast('Copied file contents.', 'success');
       } catch {

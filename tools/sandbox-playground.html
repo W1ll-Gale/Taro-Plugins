@@ -219,7 +219,7 @@
   });
   window.taro = Object.freeze({
     apiVersion: 1, context: ctx,
-    ui: { toast: (m,tone)=>rpc('ui.toast',{message:m,tone:tone||'info'}), confirm:(m)=>rpc('ui.confirm',{message:m}), openItem:(id)=>rpc('ui.openItem',{itemId:id}), openExternal:(url)=>rpc('ui.openExternal',{url:url}), setHeight:(h)=>post({kind:'ui_height',height:Number(h)||0}) },
+    ui: { toast: (m,tone)=>rpc('ui.toast',{message:m,tone:tone||'info'}), confirm:(m)=>rpc('ui.confirm',{message:m}), openItem:(id)=>rpc('ui.openItem',{itemId:id}), openExternal:(url)=>rpc('ui.openExternal',{url:url}), copyText:(t)=>rpc('ui.copyText',{text:t}), setHeight:(h)=>post({kind:'ui_height',height:Number(h)||0}) },
     theme: { get:()=>Object.assign({},theme), onChange:(fn)=>{ themeListeners.add(fn); return ()=>themeListeners.delete(fn); } },
     config: { getWorkspace:()=>rpc('config.getWorkspace'), getUser:()=>rpc('config.getUser'), setWorkspace:(p)=>rpc('config.setWorkspace',{patch:p}), setUser:(p)=>rpc('config.setUser',{patch:p}), hasSecret:(k)=>rpc('config.hasSecret',{key:k}), readSecret:(k)=>rpc('config.readSecret',{key:k}), onChange:(fn)=>{ configListeners.add(fn); return ()=>configListeners.delete(fn); } },
     storage: {
@@ -263,6 +263,9 @@
       showToast('Open external: ' + parsed.href, 'info');
       window.open(parsed.href, '_blank', 'noopener,noreferrer');
       return { ok: true, url: parsed.href };
+    }
+    if (method === 'ui.copyText') {
+      try { await navigator.clipboard.writeText(String(params.text || '')); return { ok: true }; } catch { return { ok: false }; }
     }
     if (method === 'config.getWorkspace') return { ...mockState.workspaceConfig };
     if (method === 'config.getUser') return { ...mockState.userConfig };

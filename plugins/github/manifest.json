@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "org.taro.github",
   "name": "GitHub",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Explore multiple GitHub repositories in your workspace with an interactive branch graph, commits, diffs, code browser, issues, PRs, Actions CI, stats, and native Taro sync.",
   "author": "Taro Contributors",
   "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/github",
@@ -31,78 +31,24 @@
   "settings": [
     {
       "key": "github_token",
-      "label": "GitHub access token",
-      "description": "Set automatically via Sign in with GitHub below, or paste a personal access token. Stored encrypted in your personal workspace only.",
+      "label": "Personal Access Token (optional fallback)",
+      "description": "Filled automatically when you click Sign in with GitHub above. Only paste a PAT here if you prefer manual tokens.",
       "type": "secret",
       "scope": "user"
     },
     {
-      "key": "oauth_client_id",
-      "label": "GitHub OAuth App Client ID (optional override)",
-      "description": "Leave blank to use Taro's built-in Sign in with GitHub app, or enter your own free GitHub OAuth App Client ID (Device Flow enabled).",
-      "type": "text",
-      "scope": "workspace",
-      "placeholder": "Leave blank for built-in default"
-    },
-    {
-      "key": "default_repo",
-      "label": "Default repository",
-      "description": "Fallback owner/repo for quick actions such as creating an issue from a Note.",
-      "type": "text",
-      "scope": "workspace",
-      "placeholder": "owner/repo"
-    },
-    {
       "key": "target_tasklist",
-      "label": "Target Task List",
-      "description": "Task List where synced GitHub issues are added.",
+      "label": "Task List for synced issues (optional)",
       "type": "item",
       "scope": "workspace",
       "itemKinds": ["tasklist"]
     },
     {
       "key": "target_calendar",
-      "label": "Target Calendar (optional)",
-      "description": "Calendar where GitHub milestones and releases are synced as a dedicated layer.",
+      "label": "Calendar for milestones (optional)",
       "type": "item",
       "scope": "workspace",
       "itemKinds": ["calendar"]
-    },
-    {
-      "key": "sync_section_mode",
-      "label": "Group synced tasks by",
-      "type": "select",
-      "scope": "workspace",
-      "default": "repo",
-      "options": [
-        { "label": "Repository", "value": "repo" },
-        { "label": "Milestone", "value": "milestone" },
-        { "label": "Issue vs Pull Request", "value": "type" },
-        { "label": "No sections", "value": "none" }
-      ]
-    },
-    {
-      "key": "sync_include_prs",
-      "label": "Include Pull Requests in Task List sync",
-      "type": "boolean",
-      "scope": "workspace",
-      "default": false
-    },
-    {
-      "key": "close_on_complete",
-      "label": "Close GitHub issue when synced task is completed",
-      "description": "Opt-in two-way write-back. Off by default.",
-      "type": "boolean",
-      "scope": "workspace",
-      "default": false
-    },
-    {
-      "key": "priority_labels",
-      "label": "Label-to-priority mapping",
-      "description": "Comma-separated label:priority pairs (priorities: low, medium, high, urgent).",
-      "type": "text",
-      "scope": "workspace",
-      "default": "urgent:urgent,p0:urgent,critical:urgent,high:high,p1:high,bug:medium,p2:medium,low:low,p3:low"
     }
   ],
   "itemKinds": [

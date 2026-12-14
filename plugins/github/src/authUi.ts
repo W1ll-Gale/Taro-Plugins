@@ -27,6 +27,7 @@ interface ActiveDeviceFlow {
   expiresAt: number;
   scopeLabel: string;
   timer: ReturnType<typeof setTimeout> | null;
+  polling: boolean;
   cancelled: boolean;
 }
 
@@ -35,9 +36,22 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
   let active: ActiveDeviceFlow | null = null;
   let statusError: string | null = null;
   let busy = false;
+  let includePrivate = true;
   let clientId = '';
-  let showClientIdEditor = false;
+  let copiedBanner = false;
   let unmounted = false;
+
+  const copyViaHost = async (text: string): Promise<boolean> => {
+    try {
+      if (typeof taro.ui.copyText === 'function') {
+        const res = await taro.ui.copyText(text);
+        if (res?.ok) return true;
+      }
+    } catch {
+      // Ignore if running on an older host without copyText.
+    }
+    return false;
+  };
 
   const stopFlow = () => {
     if (active) {
@@ -51,24 +65,97 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
     opts.onHeightChange?.();
   };
 
-  const startFlow = async (scope: string, scopeLabel: string) => {
+  const pollOnce = async (flow: ActiveDeviceFlow) => {
+    if (flow.cancelled || unmounted || flow.polling) return;
+    if (flow.timer) {
+      clearTimeout(flow.timer);
+      flow.timer = null;
+    }
+    if (Date.now() >= flow.expiresAt) {
+      active = null;
+      statusError = 'The GitHub sign-in code expired. Try again.';
+      render();
+      return;
+    }
+    flow.polling = true;
+    try {
+      // Explicitly use 'relay' so the browser never sends a CORS-blocked direct
+      // POST to github.com/login/oauth/access_token that would consume the code.
+      const res = await taro.auth.pollDeviceFlow({
+        flowId: flow.flowId,
+        tokenUrl: GITHUB_TOKEN_URL,
+        secretKey: GITHUB_SECRET_KEY,
+        mode: 'relay',
+      });
+      if (flow.cancelled || unmounted) return;
+      if (res.status === 'authorized') {
+        active = null;
+        gh.clearCache();
+        await taro.ui.toast('Signed in to GitHub.', 'success');
+        await opts.onAuthorized();
+        return;
+      }
+      if (res.status === 'pending') {
+        schedulePoll(flow);
+        return;
+      }
+      if (res.status === 'slow_down') {
+        flow.intervalSec = Math.max(flow.intervalSec + 5, res.interval || flow.intervalSec + 5);
+        schedulePoll(flow);
+        return;
+      }
+      active = null;
+      if (res.status === 'denied') statusError = 'GitHub sign-in was cancelled.';
+      else if (res.status === 'expired') statusError = 'The GitHub sign-in code expired. Try again.';
+      else statusError = res.error || 'GitHub sign-in failed.';
+      render();
+    } catch (err) {
+      if (flow.cancelled || unmounted) return;
+      active = null;
+      statusError = err instanceof Error ? err.message : 'GitHub sign-in polling failed.';
+      render();
+    } finally {
+      flow.polling = false;
+    }
+  };
+
+  const schedulePoll = (flow: ActiveDeviceFlow) => {
+    if (flow.cancelled || unmounted) return;
+    if (flow.timer) clearTimeout(flow.timer);
+    flow.timer = setTimeout(() => {
+      void pollOnce(flow);
+    }, flow.intervalSec * 1000);
+  };
+
+  // Immediately check authorisation when the user returns from github.com.
+  const onReturnToTab = () => {
+    if (document.visibilityState === 'visible' && active && !active.cancelled) {
+      void pollOnce(active);
+    }
+  };
+  document.addEventListener('visibilitychange', onReturnToTab);
+  window.addEventListener('focus', onReturnToTab);
+
+  const startFlow = async () => {
     const cid = clientId.trim();
     if (!cid) {
-      showClientIdEditor = true;
-      statusError = 'Enter a GitHub OAuth App Client ID first (free to create with Device Flow enabled), or paste a Personal Access Token in Taro plugin settings.';
+      statusError = 'No GitHub OAuth Client ID is configured. Set one under Advanced options or paste a Personal Access Token.';
       render();
       return;
     }
     stopFlow();
     statusError = null;
+    copiedBanner = false;
     busy = true;
     render();
     try {
+      const scope = includePrivate ? 'repo read:user' : 'public_repo read:user';
+      const scopeLabel = includePrivate ? 'private & public repos' : 'public repos only';
       const started = await taro.auth.startDeviceFlow({
         deviceCodeUrl: GITHUB_DEVICE_CODE_URL,
         clientId: cid,
         scope,
-        mode: 'auto',
+        mode: 'relay',
       });
       if (unmounted) return;
       active = {
@@ -76,13 +163,15 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
         userCode: started.userCode,
         verificationUri: started.verificationUri,
         verificationUriComplete: started.verificationUriComplete,
-        intervalSec: Math.max(2, started.interval || 5),
+        intervalSec: Math.max(5, started.interval || 5),
         expiresAt: Date.now() + (started.expiresIn || 900) * 1000,
         scopeLabel,
         timer: null,
+        polling: false,
         cancelled: false,
       };
       busy = false;
+      copiedBanner = await copyViaHost(started.userCode);
       render();
       schedulePoll(active);
     } catch (err) {
@@ -92,86 +181,42 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
     }
   };
 
-  const schedulePoll = (flow: ActiveDeviceFlow) => {
-    if (flow.cancelled || unmounted) return;
-    flow.timer = setTimeout(async () => {
-      if (flow.cancelled || unmounted) return;
-      if (Date.now() >= flow.expiresAt) {
-        active = null;
-        statusError = 'The GitHub sign-in code expired. Try again.';
-        render();
-        return;
-      }
-      try {
-        const res = await taro.auth.pollDeviceFlow({
-          flowId: flow.flowId,
-          tokenUrl: GITHUB_TOKEN_URL,
-          secretKey: GITHUB_SECRET_KEY,
-          mode: 'auto',
-        });
-        if (flow.cancelled || unmounted) return;
-        if (res.status === 'authorized') {
-          active = null;
-          gh.clearCache();
-          await taro.ui.toast('Signed in to GitHub.', 'success');
-          await opts.onAuthorized();
-          return;
-        }
-        if (res.status === 'pending') {
-          schedulePoll(flow);
-          return;
-        }
-        if (res.status === 'slow_down') {
-          flow.intervalSec = Math.max(flow.intervalSec + 5, res.interval || flow.intervalSec + 5);
-          schedulePoll(flow);
-          return;
-        }
-        active = null;
-        if (res.status === 'denied') statusError = 'GitHub sign-in was cancelled.';
-        else if (res.status === 'expired') statusError = 'The GitHub sign-in code expired. Try again.';
-        else statusError = res.error || 'GitHub sign-in failed.';
-        render();
-      } catch (err) {
-        if (flow.cancelled || unmounted) return;
-        active = null;
-        statusError = err instanceof Error ? err.message : 'GitHub sign-in polling failed.';
-        render();
-      }
-    }, flow.intervalSec * 1000);
-  };
-
   const render = () => {
     if (unmounted) return;
-    const heading = opts.heading || 'Connect your GitHub account';
+    const heading = opts.heading || 'Connect GitHub';
     const subtitle =
       opts.subtitle ||
-      'Sign in with GitHub on your own account. Your token is stored encrypted in your personal workspace and is never shared with other workspace members.';
+      'Stored encrypted in your personal workspace only. Never shared with other workspace members.';
 
     if (active) {
       const flow = active;
       container.innerHTML = `
         <div class="taro-card gh-auth-card">
-          <div class="gh-auth-title">Finish signing in on GitHub</div>
-          <p class="taro-muted gh-small">Enter this code at GitHub to authorise <strong>${escapeHtml(flow.scopeLabel)}</strong>:</p>
+          <div class="gh-auth-title gh-row-inline">${renderGitHubMarkSvg(16)}<span>Enter this code on GitHub</span></div>
           <div class="gh-device-code-row">
             <code class="gh-device-code">${escapeHtml(flow.userCode)}</code>
-            <button type="button" class="taro-btn taro-btn-primary" id="gh-copy-open">Copy code &amp; open GitHub</button>
+            <button type="button" class="taro-btn taro-btn-primary" id="gh-copy-open">
+              ${copiedBanner ? 'Open GitHub (code copied)' : 'Copy code & open GitHub'}
+            </button>
           </div>
           <div class="gh-auth-waiting">
             <span class="gh-spinner" aria-hidden="true"></span>
-            <span class="taro-muted gh-small">Waiting for authorisation on github.com...</span>
-            <button type="button" class="taro-btn gh-btn-sm" id="gh-cancel-flow">Cancel</button>
+            <span class="taro-muted gh-small">Waiting for authorisation (${escapeHtml(flow.scopeLabel)})...</span>
+            <button type="button" class="taro-btn gh-btn-xs" id="gh-check-now">Check now</button>
+            <button type="button" class="taro-btn gh-btn-xs" id="gh-cancel-flow">Cancel</button>
           </div>
         </div>
       `;
       container.querySelector('#gh-copy-open')?.addEventListener('click', async () => {
-        try {
-          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(flow.userCode);
-          await taro.ui.toast(`Copied code ${flow.userCode}`, 'info');
-        } catch {
-          // Ignore clipboard restrictions inside sandboxed frames.
+        const ok = await copyViaHost(flow.userCode);
+        if (ok) {
+          copiedBanner = true;
+          await taro.ui.toast(`Copied ${flow.userCode}`, 'info');
         }
         await taro.ui.openExternal(flow.verificationUriComplete || flow.verificationUri);
+      });
+      container.querySelector('#gh-check-now')?.addEventListener('click', () => {
+        if (active) void pollOnce(active);
       });
       container.querySelector('#gh-cancel-flow')?.addEventListener('click', () => {
         stopFlow();
@@ -183,63 +228,28 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
 
     container.innerHTML = `
       <div class="taro-card gh-auth-card ${opts.compact ? 'is-compact' : ''}">
-        <div class="gh-auth-title gh-row-inline">${renderGitHubMarkSvg(18)}<span>${escapeHtml(heading)}</span></div>
-        <p class="taro-muted gh-small">${escapeHtml(subtitle)}</p>
-        ${statusError ? `<div class="gh-alert gh-alert-danger">${escapeHtml(statusError)}</div>` : ''}
-        <div class="gh-auth-actions">
-          <button type="button" class="taro-btn taro-btn-primary" id="gh-signin-full" ${busy ? 'disabled' : ''}>
-            ${renderGitHubMarkSvg(15)}<span>${busy ? 'Starting...' : 'Sign in with GitHub (private & public repos)'}</span>
-          </button>
-          <button type="button" class="taro-btn" id="gh-signin-public" ${busy ? 'disabled' : ''}>
-            Public repos only
-          </button>
-        </div>
-        <div class="gh-auth-foot">
-          <button type="button" class="gh-link-btn" id="gh-toggle-cid">
-            ${clientId ? 'OAuth Client ID configured' : 'Configure free GitHub OAuth Client ID'}
-          </button>
-          <span class="taro-muted gh-small">or set a Personal Access Token in Taro's Plugin Settings above.</span>
-        </div>
-        ${showClientIdEditor ? `
-          <div class="gh-cid-box">
-            <label class="gh-small taro-muted" for="gh-cid-input">
-              GitHub OAuth App Client ID (free at GitHub Settings &gt; Developer settings &gt; OAuth Apps, tick "Enable Device Flow"):
-            </label>
-            <div class="gh-row-inline">
-              <input id="gh-cid-input" class="taro-input" value="${escapeHtml(clientId)}" placeholder="Ov23li..." />
-              <button type="button" class="taro-btn" id="gh-save-cid">Save</button>
-            </div>
+        <div class="gh-auth-top">
+          <div>
+            <div class="gh-auth-title gh-row-inline">${renderGitHubMarkSvg(17)}<span>${escapeHtml(heading)}</span></div>
+            <p class="taro-muted gh-small gh-m0">${escapeHtml(subtitle)}</p>
           </div>
-        ` : ''}
+          <button type="button" class="taro-btn taro-btn-primary" id="gh-signin-btn" ${busy ? 'disabled' : ''}>
+            ${renderGitHubMarkSvg(15)}<span>${busy ? 'Starting...' : 'Sign in with GitHub'}</span>
+          </button>
+        </div>
+        ${statusError ? `<div class="gh-alert gh-alert-danger">${escapeHtml(statusError)}</div>` : ''}
+        <label class="gh-privacy-toggle">
+          <input type="checkbox" id="gh-scope-private" ${includePrivate ? 'checked' : ''} />
+          <span>Include private repositories</span>
+        </label>
       </div>
     `;
 
-    container.querySelector('#gh-signin-full')?.addEventListener('click', () => {
-      void startFlow('repo read:user', 'private & public repositories');
+    container.querySelector('#gh-signin-btn')?.addEventListener('click', () => {
+      void startFlow();
     });
-    container.querySelector('#gh-signin-public')?.addEventListener('click', () => {
-      void startFlow('public_repo read:user', 'public repositories only');
-    });
-    container.querySelector('#gh-toggle-cid')?.addEventListener('click', () => {
-      showClientIdEditor = !showClientIdEditor;
-      render();
-    });
-    container.querySelector('#gh-save-cid')?.addEventListener('click', async () => {
-      const val = (container.querySelector<HTMLInputElement>('#gh-cid-input')?.value || '').trim();
-      clientId = val;
-      try {
-        if (taro.context.canEdit) {
-          await taro.config.setWorkspace({ oauth_client_id: val });
-        } else {
-          await taro.config.setUser({ oauth_client_id: val });
-        }
-        statusError = null;
-        showClientIdEditor = false;
-        await taro.ui.toast('Saved GitHub OAuth Client ID.', 'success');
-      } catch (err) {
-        statusError = err instanceof Error ? err.message : 'Could not save Client ID.';
-      }
-      render();
+    container.querySelector<HTMLInputElement>('#gh-scope-private')?.addEventListener('change', (ev) => {
+      includePrivate = (ev.target as HTMLInputElement).checked;
     });
     notifyHeight();
   };
@@ -247,7 +257,6 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
   void gh.getOAuthClientId().then((cid) => {
     if (unmounted) return;
     clientId = cid;
-    if (!cid) showClientIdEditor = false;
     render();
   });
 
@@ -255,6 +264,8 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
 
   return () => {
     unmounted = true;
+    document.removeEventListener('visibilitychange', onReturnToTab);
+    window.removeEventListener('focus', onReturnToTab);
     stopFlow();
   };
 }
