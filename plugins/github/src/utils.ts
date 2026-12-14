@@ -70,22 +70,25 @@ export function formatShortDate(iso?: string | null): string {
 }
 
 export function formatRateLimitDetails(rl: { remaining: number; limit: number; reset: number }, nowMs = Date.now()): {
+  compact: string;
   short: string;
   resetText: string;
   tooltip: string;
 } {
   const short = `${rl.remaining.toLocaleString()} / ${rl.limit.toLocaleString()}`;
+  const compactLimit = rl.limit >= 1000 && rl.limit % 1000 === 0 ? `${rl.limit / 1000}k` : String(rl.limit);
+  const compact = `${rl.remaining.toLocaleString()}/${compactLimit}`;
   let resetText = 'hourly window';
   if (rl.reset > 0) {
     const resetMs = rl.reset * 1000;
     const diffMin = Math.max(1, Math.ceil((resetMs - nowMs) / 60_000));
     const clock = new Date(resetMs).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-    resetText = `resets in ${diffMin}m (${clock})`;
+    resetText = `resets in ${diffMin}m at ${clock}`;
   }
   const tooltip =
     `GitHub API rate limit: ${short} requests remaining (${resetText}). ` +
     `Unchanged cached reads (304) cost 0 requests. Signed-in accounts get 5,000/hr; signed-out gets 60/hr.`;
-  return { short, resetText, tooltip };
+  return { compact, short, resetText, tooltip };
 }
 
 export function formatDurationMs(startIso?: string | null, endIso?: string | null): string {

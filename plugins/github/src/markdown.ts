@@ -238,7 +238,30 @@ export function renderMarkdown(markdown: string | null | undefined): string {
       continue;
     }
 
-    // Block HTML line/group (e.g. <p align="center"><img ...></p>, <h1 align="center">Taro</h1>, <details>...)
+    // Block HTML line/group (handles single-line AND multi-line <p align="center">\n...\n</p>, <div ...>, <details>, etc.)
+    const openBlockMatch = /^\s*<(p|div|center|h[1-6]|blockquote)\b[^>]*>/i.exec(line);
+    if (openBlockMatch) {
+      const tagName = openBlockMatch[1].toLowerCase();
+      const closeRe = new RegExp(`<\\/\\s*${tagName}\\s*>`, 'i');
+      if (closeRe.test(line)) {
+        out.push(renderInline(line));
+        i++;
+        continue;
+      }
+      const chunk: string[] = [line];
+      i++;
+      while (i < lines.length && lines[i].trim()) {
+        chunk.push(lines[i]);
+        if (closeRe.test(lines[i])) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      out.push(renderInline(chunk.join(' ')));
+      continue;
+    }
+
     if (BLOCK_HTML_START_RE.test(line) || /^\s*<\/(?:p|div|center|h[1-6]|details|summary|table|thead|tbody|tr|ul|ol|blockquote|picture)\s*>\s*$/i.test(line)) {
       out.push(renderInline(line));
       i++;

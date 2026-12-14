@@ -507,15 +507,17 @@
   }
   function formatRateLimitDetails(rl, nowMs = Date.now()) {
     const short = `${rl.remaining.toLocaleString()} / ${rl.limit.toLocaleString()}`;
+    const compactLimit = rl.limit >= 1e3 && rl.limit % 1e3 === 0 ? `${rl.limit / 1e3}k` : String(rl.limit);
+    const compact = `${rl.remaining.toLocaleString()}/${compactLimit}`;
     let resetText = "hourly window";
     if (rl.reset > 0) {
       const resetMs = rl.reset * 1e3;
       const diffMin = Math.max(1, Math.ceil((resetMs - nowMs) / 6e4));
       const clock = new Date(resetMs).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-      resetText = `resets in ${diffMin}m (${clock})`;
+      resetText = `resets in ${diffMin}m at ${clock}`;
     }
     const tooltip = `GitHub API rate limit: ${short} requests remaining (${resetText}). Unchanged cached reads (304) cost 0 requests. Signed-in accounts get 5,000/hr; signed-out gets 60/hr.`;
-    return { short, resetText, tooltip };
+    return { compact, short, resetText, tooltip };
   }
   function formatDurationMs(startIso, endIso) {
     if (!startIso || !endIso) return "";
@@ -1632,6 +1634,28 @@
         const level = Math.min(6, Math.max(1, heading[1].length));
         out.push(`<h${level} class="gh-md-h gh-md-h${level}">${renderInline(heading[2].trim())}</h${level}>`);
         i++;
+        continue;
+      }
+      const openBlockMatch = /^\s*<(p|div|center|h[1-6]|blockquote)\b[^>]*>/i.exec(line);
+      if (openBlockMatch) {
+        const tagName = openBlockMatch[1].toLowerCase();
+        const closeRe = new RegExp(`<\\/\\s*${tagName}\\s*>`, "i");
+        if (closeRe.test(line)) {
+          out.push(renderInline(line));
+          i++;
+          continue;
+        }
+        const chunk = [line];
+        i++;
+        while (i < lines.length && lines[i].trim()) {
+          chunk.push(lines[i]);
+          if (closeRe.test(lines[i])) {
+            i++;
+            break;
+          }
+          i++;
+        }
+        out.push(renderInline(chunk.join(" ")));
         continue;
       }
       if (BLOCK_HTML_START_RE.test(line) || /^\s*<\/(?:p|div|center|h[1-6]|details|summary|table|thead|tbody|tr|ul|ol|blockquote|picture)\s*>\s*$/i.test(line)) {
@@ -3808,7 +3832,7 @@ ${iss.html_url}`,
                 <span>Updated ${relativeTime(repo.pushed_at)}</span>
                 ${rlInfo ? `
                   <details class="gh-rl-pop">
-                    <summary class="gh-rl-trigger" title="${escapeHtml(rlInfo.tooltip)}">· API ${escapeHtml(rlInfo.short)} (${escapeHtml(rlInfo.resetText)})</summary>
+                    <summary class="gh-rl-trigger" title="${escapeHtml(rlInfo.tooltip)}">· API ${escapeHtml(rlInfo.compact)}</summary>
                     <div class="gh-rl-card">
                       <div class="gh-strong">GitHub API rate limit</div>
                       <p class="gh-small taro-muted gh-m0">

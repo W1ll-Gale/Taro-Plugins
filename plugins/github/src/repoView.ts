@@ -1728,7 +1728,7 @@ export async function mountRepoView(
                 <span>Updated ${relativeTime(repo.pushed_at)}</span>
                 ${rlInfo ? `
                   <details class="gh-rl-pop">
-                    <summary class="gh-rl-trigger" title="${escapeHtml(rlInfo.tooltip)}">· API ${escapeHtml(rlInfo.short)} (${escapeHtml(rlInfo.resetText)})</summary>
+                    <summary class="gh-rl-trigger" title="${escapeHtml(rlInfo.tooltip)}">· API ${escapeHtml(rlInfo.compact)}</summary>
                     <div class="gh-rl-card">
                       <div class="gh-strong">GitHub API rate limit</div>
                       <p class="gh-small taro-muted gh-m0">
