@@ -249,8 +249,8 @@ export function buildGitGraph(
     lanes = nextLanes;
   }
 
-  // Normalise maxLanes across the visible graph so columns align cleanly.
-  const capped = Math.min(globalMaxLanes, 8);
+  // Normalise maxLanes across the visible graph (up to 14 lanes so >8 parallel branches never overlap onto lane 7).
+  const capped = Math.min(globalMaxLanes, 14);
   for (const r of rows) {
     r.maxLanes = capped;
   }
@@ -262,9 +262,10 @@ export function buildGitGraph(
  */
 export function renderGraphRowSvg(row: GraphRow, rowHeight = 40, laneStep = 14): string {
   const padX = 10;
-  const width = Math.max(28, padX * 2 + Math.max(0, row.maxLanes - 1) * laneStep);
+  const maxIdx = Math.max(0, Math.min(row.maxLanes, 14) - 1);
+  const width = Math.max(28, padX * 2 + maxIdx * laneStep);
   const midY = rowHeight / 2;
-  const xOf = (l: number) => padX + Math.min(l, 7) * laneStep;
+  const xOf = (l: number) => padX + Math.min(l, maxIdx) * laneStep;
 
   const paths: string[] = [];
   for (const e of row.edges) {
@@ -294,7 +295,7 @@ export function renderGraphRowSvg(row: GraphRow, rowHeight = 40, laneStep = 14):
     ? `<circle cx="${cx}" cy="${midY}" r="4.5" fill="var(--taro-surface)" stroke="${row.color}" stroke-width="2.2" />`
     : `<circle cx="${cx}" cy="${midY}" r="3.8" fill="${row.color}" stroke="var(--taro-surface)" stroke-width="1.5" />`;
 
-  return `<svg class="gh-graph-svg" width="${width}" height="${rowHeight}" viewBox="0 0 ${width} ${rowHeight}" aria-hidden="true">${paths.join('')}${node}</svg>`;
+  return `<svg class="gh-graph-svg" width="${width}" height="${rowHeight}" viewBox="0 0 ${width} ${rowHeight}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">${paths.join('')}${node}</svg>`;
 }
 
 export function renderRefBadges(refs: GraphRefBadge[]): string {

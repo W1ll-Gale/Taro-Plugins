@@ -1,6 +1,6 @@
 import type { TaroPluginSdk } from '../../../sdk/index';
 import { GitHubApiError, GitHubClient } from './githubApi';
-import { buildPrivateRepoSyncWarning } from './privacy';
+import { confirmPrivateWorkspaceExport } from './privacy';
 import type {
   GitHubIssue,
   InboxCache,
@@ -16,6 +16,7 @@ import {
   parseRepoSpec,
   repoFullName,
   resolveIssuePriority,
+  runWithConcurrency,
 } from './utils';
 
 export const REPO_ITEM_FULL_KIND = 'plugin:org.taro.github:repo';
@@ -26,6 +27,63 @@ export const STORAGE_LAST_SYNC_KEY = 'github_last_sync_at';
 export const STORAGE_ALERT_SEEN_KEY = 'github_alert_seen_v1';
 const WARM_CACHE_PREFIX = 'github_warm_v1:';
 const WARM_CACHE_MAX_AGE_MS = 1000 * 60 * 60 * 12; // 12h
+
+let taskSyncInFlight: Promise<{ created: number; updated: number; skippedPrivate: number; reposSynced: number }> | null = null;
+let calSyncInFlight: Promise<{ created: number; updated: number; skippedPrivate: number }> | null = null;
+
+function taskSyncKey(listId: string, fullName: string, num: number): string {
+  return `${listId}:${fullName.toLowerCase()}#${num}`;
+}
+
+function findTaskSyncEntry(
+  syncMap: Record<string, SyncTaskRecord>,
+  listId: string,
+  fullName: string,
+  num: number
+): { key: string; record: SyncTaskRecord } | null {
+  const normKey = taskSyncKey(listId, fullName, num);
+  if (syncMap[normKey]) return { key: normKey, record: syncMap[normKey] };
+  const exactLegacy = `${listId}:${fullName}#${num}`;
+  if (syncMap[exactLegacy]) return { key: exactLegacy, record: syncMap[exactLegacy] };
+  const targetLower = fullName.toLowerCase();
+  for (const [k, rec] of Object.entries(syncMap)) {
+    if (rec.listId === listId && rec.number === num && rec.repo.toLowerCase() === targetLower) {
+      return { key: k, record: rec };
+    }
+  }
+  return null;
+}
+
+function calSyncKey(calendarId: string, fullName: string, kind: 'milestone' | 'release', id: string | number): string {
+  return `${calendarId}:${fullName.toLowerCase()}:${kind}:${id}`;
+}
+
+/** Escape user-authored strings before writing into Spreadsheet cells to prevent formula evaluation/injection. */
+export function escapeSheetTextCell(value: string): string {
+  const s = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(s)) return `'${s}`;
+  return s;
+}
+
+/**
+ * Clears all per-user GitHub caches (inbox, alerts, warm repo snapshots, and API memory cache).
+ * Called on Sign out so private repo data never lingers in user storage.
+ */
+export async function clearAllGitHubUserCaches(taro: TaroPluginSdk, gh: GitHubClient): Promise<void> {
+  gh.clearCache();
+  await Promise.all([
+    taro.storage.user.delete(STORAGE_INBOX_CACHE_KEY).catch(() => {}),
+    taro.storage.user.delete(STORAGE_ALERT_SEEN_KEY).catch(() => {}),
+    taro.storage.user.delete(STORAGE_LAST_SYNC_KEY).catch(() => {}),
+  ]);
+  try {
+    const keys = await taro.storage.user.list();
+    const warmKeys = keys.filter((k) => k.startsWith(WARM_CACHE_PREFIX));
+    await Promise.all(warmKeys.map((k) => taro.storage.user.delete(k).catch(() => {})));
+  } catch {
+    // Non-fatal.
+  }
+}
 
 /** Read per-user encrypted warm cache for a repository (never stored in shared workspace storage). */
 export async function loadWarmRepoCache(
@@ -175,14 +233,18 @@ export async function syncIssueToTaskList(
 ): Promise<'created' | 'updated'> {
   const fullName = repoFullName(owner, repo);
   const isPr = Boolean(issue.pull_request);
-  const key = `${listId}:${fullName}#${issue.number}`;
+  const normKey = taskSyncKey(listId, fullName, issue.number);
   const syncMap =
     opts.syncMap ||
     ((await taro.storage.workspace.get<Record<string, SyncTaskRecord>>(STORAGE_TASK_MAP_KEY)) || {});
   const sectionCache = opts.sectionCache || new Map<string, string>();
-  const wsCfg = await taro.config.getWorkspace();
-  const priorityRules = opts.priorityRules || parsePriorityRules(wsCfg.priority_labels);
-  const sectionMode = opts.sectionMode ?? String(wsCfg.sync_section_mode || 'repo');
+  let priorityRules = opts.priorityRules;
+  let sectionMode = opts.sectionMode;
+  if (!priorityRules || sectionMode === undefined) {
+    const wsCfg = await taro.config.getWorkspace();
+    priorityRules = priorityRules || parsePriorityRules(wsCfg.priority_labels);
+    sectionMode = sectionMode ?? String(wsCfg.sync_section_mode || 'repo');
+  }
 
   let sectionName = '';
   if (sectionMode === 'repo') sectionName = fullName;
@@ -201,8 +263,10 @@ export async function syncIssueToTaskList(
   const bodySnippet = issue.body ? `\n\n${issue.body.slice(0, 400)}` : '';
   const description = `${fullName}#${issue.number}\n${issue.html_url}${bodySnippet}`;
 
-  const existing = syncMap[key];
-  if (existing) {
+  const found = findTaskSyncEntry(syncMap, listId, fullName, issue.number);
+  if (found) {
+    const existing = found.record;
+    const stateChanged = existing.state !== issue.state;
     try {
       await taro.workspace.tasks.update(listId, existing.taskId, {
         title,
@@ -212,16 +276,29 @@ export async function syncIssueToTaskList(
         sectionId,
         labels,
       });
-      await taro.workspace.tasks.complete(listId, existing.taskId, issue.state === 'closed');
-      syncMap[key] = {
+      if (found.key !== normKey) delete syncMap[found.key];
+      syncMap[normKey] = {
         ...existing,
+        repo: fullName,
         state: issue.state,
         updatedAt: issue.updated_at,
       };
-      if (!opts.syncMap) await taro.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+      // Persist updated state BEFORE toggling task completion so a reactive `task.completed`
+      // event never echoes back to GitHub with a stale `state: 'open'`.
+      if (stateChanged) {
+        await taro.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+        await taro.workspace.tasks.complete(listId, existing.taskId, issue.state === 'closed');
+      } else if (!opts.syncMap) {
+        await taro.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+      }
       return 'updated';
-    } catch {
-      // Task may have been deleted; recreate cleanly below.
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      // Only recreate if the mapped task was deleted; propagate permission/quota errors.
+      if (msg && !/not found|missing|deleted/i.test(msg)) {
+        throw err;
+      }
+      if (found.key !== normKey) delete syncMap[found.key];
     }
   }
 
@@ -233,10 +310,7 @@ export async function syncIssueToTaskList(
     sectionId,
     labels,
   });
-  if (issue.state === 'closed') {
-    await taro.workspace.tasks.complete(listId, created.id, true);
-  }
-  syncMap[key] = {
+  syncMap[normKey] = {
     taskId: created.id,
     listId,
     repo: fullName,
@@ -245,7 +319,12 @@ export async function syncIssueToTaskList(
     state: issue.state,
     updatedAt: issue.updated_at,
   };
-  if (!opts.syncMap) await taro.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+  if (issue.state === 'closed') {
+    await taro.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+    await taro.workspace.tasks.complete(listId, created.id, true);
+  } else if (!opts.syncMap) {
+    await taro.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+  }
   return 'created';
 }
 
@@ -258,86 +337,137 @@ export async function syncReposToTaskList(
     interactive?: boolean;
   } = {}
 ): Promise<{ created: number; updated: number; skippedPrivate: number; reposSynced: number }> {
-  const wsCfg = await taro.config.getWorkspace();
-  const listId = opts.listId || (typeof wsCfg.target_tasklist === 'string' ? wsCfg.target_tasklist : '');
-  if (!listId) {
-    throw new Error('Select a Target Task List in GitHub plugin settings first.');
-  }
+  if (taskSyncInFlight) return taskSyncInFlight;
+  const run = async () => {
+    if (!taro.context.canEdit) {
+      throw new Error('You need edit permissions in this workspace to sync GitHub issues.');
+    }
+    const wsCfg = await taro.config.getWorkspace();
+    const listId = opts.listId || (typeof wsCfg.target_tasklist === 'string' ? wsCfg.target_tasklist : '');
+    if (!listId) {
+      throw new Error('Select a Target Task List in GitHub plugin settings first.');
+    }
 
-  const isPersonal = Boolean(taro.context.isPersonalWorkspace);
-  const includePrs = Boolean(wsCfg.sync_include_prs);
-  const sectionMode = String(wsCfg.sync_section_mode || 'repo');
-  const priorityRules = parsePriorityRules(wsCfg.priority_labels);
-
-  const targets: Array<{ owner: string; repo: string; allowPrivate?: boolean }> = [];
-  if (opts.onlyRepo) {
-    targets.push(opts.onlyRepo);
-  } else {
+    const includePrs = Boolean(wsCfg.sync_include_prs);
+    const sectionMode = String(wsCfg.sync_section_mode || 'repo');
+    const priorityRules = parsePriorityRules(wsCfg.priority_labels);
     const wsRepos = await listWorkspaceRepoItems(taro);
-    for (const r of wsRepos) {
-      targets.push({ owner: r.owner, repo: r.repo, allowPrivate: Boolean(r.config.allowPrivateWorkspaceSync) });
-    }
-    if (targets.length === 0 && typeof wsCfg.default_repo === 'string') {
-      const parsed = parseRepoSpec(wsCfg.default_repo);
-      if (parsed) targets.push(parsed);
-    }
-  }
 
-  if (targets.length === 0) {
-    throw new Error('Add a GitHub Repository item or set a Default repository in settings first.');
-  }
-
-  const syncMap = (await taro.storage.workspace.get<Record<string, SyncTaskRecord>>(STORAGE_TASK_MAP_KEY)) || {};
-  const sectionCache = new Map<string, string>();
-  let created = 0;
-  let updated = 0;
-  let skippedPrivate = 0;
-  let reposSynced = 0;
-
-  for (const target of targets) {
-    let repoMeta;
-    try {
-      repoMeta = await gh.getRepo(target.owner, target.repo);
-    } catch (err) {
-      if (err instanceof GitHubApiError && (err.isNotFound || err.isAuthError)) continue;
-      throw err;
-    }
-
-    // Shared-workspace private-repo guard: never copy private issues into a shared Task List silently.
-    if (repoMeta.private && !isPersonal && !target.allowPrivate) {
-      if (opts.interactive) {
-        const ok = await taro.ui.confirm(buildPrivateRepoSyncWarning(repoMeta.full_name, 'Task List'));
-        if (!ok) {
-          skippedPrivate++;
-          continue;
-        }
-      } else {
-        skippedPrivate++;
-        continue;
+    const targets: Array<{ owner: string; repo: string; allowPrivate?: boolean }> = [];
+    if (opts.onlyRepo) {
+      const slugLower = repoFullName(opts.onlyRepo.owner, opts.onlyRepo.repo).toLowerCase();
+      const matched = wsRepos.find((r) => r.fullName.toLowerCase() === slugLower);
+      targets.push({
+        owner: opts.onlyRepo.owner,
+        repo: opts.onlyRepo.repo,
+        allowPrivate: Boolean(matched?.config.allowPrivateWorkspaceSync),
+      });
+    } else {
+      for (const r of wsRepos) {
+        targets.push({ owner: r.owner, repo: r.repo, allowPrivate: Boolean(r.config.allowPrivateWorkspaceSync) });
+      }
+      if (targets.length === 0 && typeof wsCfg.default_repo === 'string') {
+        const parsed = parseRepoSpec(wsCfg.default_repo);
+        if (parsed) targets.push(parsed);
       }
     }
 
-    const rawIssues = await gh.listIssues(target.owner, target.repo, { state: 'all', perPage: 50 });
-    const filtered = rawIssues.filter((it) => includePrs || !it.pull_request);
-    for (const issue of filtered) {
-      // Only create tasks for open issues; update existing mapped tasks if they closed on GitHub.
-      const mapKey = `${listId}:${repoMeta.full_name}#${issue.number}`;
-      if (issue.state === 'closed' && !syncMap[mapKey]) continue;
-      const outcome = await syncIssueToTaskList(taro, listId, target.owner, target.repo, issue, {
-        sectionMode,
-        priorityRules,
-        sectionCache,
-        syncMap,
-      });
-      if (outcome === 'created') created++;
-      else updated++;
+    if (targets.length === 0) {
+      throw new Error('Add a GitHub Repository item or set a Default repository in settings first.');
     }
-    reposSynced++;
-  }
 
-  await taro.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
-  await taro.storage.user.set(STORAGE_LAST_SYNC_KEY, new Date().toISOString());
-  return { created, updated, skippedPrivate, reposSynced };
+    const syncMap = (await taro.storage.workspace.get<Record<string, SyncTaskRecord>>(STORAGE_TASK_MAP_KEY)) || {};
+    const sectionCache = new Map<string, string>();
+    let created = 0;
+    let updated = 0;
+    let skippedPrivate = 0;
+    let reposSynced = 0;
+
+    for (const target of targets) {
+      let repoMeta;
+      try {
+        repoMeta = await gh.getRepo(target.owner, target.repo);
+      } catch (err) {
+        if (err instanceof GitHubApiError && (err.isNotFound || err.isAuthError || err.isForbidden)) continue;
+        throw err;
+      }
+
+      const allowed = await confirmPrivateWorkspaceExport(taro, {
+        isPrivate: repoMeta.private,
+        fullName: repoMeta.full_name,
+        targetLabel: 'Task List',
+        allowOptIn: target.allowPrivate,
+        interactive: Boolean(opts.interactive),
+      });
+      if (!allowed) {
+        skippedPrivate++;
+        continue;
+      }
+
+      const canonOwner = repoMeta.owner.login;
+      const canonRepo = repoMeta.name;
+      const canonLower = repoMeta.full_name.toLowerCase();
+
+      // Paginate open issues (sorted by most recently updated) so busy or PR-heavy repos don't miss older open issues.
+      const rawOpen = await gh.paginate<GitHubIssue>(
+        `/repos/${encodeURIComponent(canonOwner)}/${encodeURIComponent(canonRepo)}/issues?state=open&sort=updated&direction=desc&per_page=50`,
+        4
+      );
+      const openFiltered = rawOpen.filter((it) => includePrs || !it.pull_request);
+      const seenNumbers = new Set<number>();
+
+      for (const issue of openFiltered) {
+        seenNumbers.add(issue.number);
+        const outcome = await syncIssueToTaskList(taro, listId, canonOwner, canonRepo, issue, {
+          sectionMode,
+          priorityRules,
+          sectionCache,
+          syncMap,
+        });
+        if (outcome === 'created') created++;
+        else updated++;
+      }
+
+      // Reconcile any previously tracked open issues for this repo/list that are no longer in the open list.
+      const trackedOpen = Object.values(syncMap).filter(
+        (rec) =>
+          rec.listId === listId &&
+          rec.repo.toLowerCase() === canonLower &&
+          rec.state === 'open' &&
+          !seenNumbers.has(rec.number) &&
+          (includePrs || !rec.isPr)
+      );
+      if (trackedOpen.length > 0) {
+        await runWithConcurrency(trackedOpen.slice(0, 40), 4, async (rec) => {
+          try {
+            const latest = await gh.getIssue(canonOwner, canonRepo, rec.number);
+            const outcome = await syncIssueToTaskList(taro, listId, canonOwner, canonRepo, latest, {
+              sectionMode,
+              priorityRules,
+              sectionCache,
+              syncMap,
+            });
+            if (outcome === 'created') created++;
+            else updated++;
+          } catch {
+            // Ignore deleted/inaccessible issues.
+          }
+        });
+      }
+
+      // Persist after each repository so a later repo failure never loses created task mappings.
+      await taro.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+      reposSynced++;
+    }
+
+    await taro.storage.user.set(STORAGE_LAST_SYNC_KEY, new Date().toISOString());
+    return { created, updated, skippedPrivate, reposSynced };
+  };
+
+  taskSyncInFlight = run().finally(() => {
+    taskSyncInFlight = null;
+  });
+  return taskSyncInFlight;
 }
 
 export async function syncMilestonesToCalendar(
@@ -345,131 +475,95 @@ export async function syncMilestonesToCalendar(
   gh: GitHubClient,
   opts: { calendarId?: string; onlyRepo?: { owner: string; repo: string }; interactive?: boolean; includeReleases?: boolean } = {}
 ): Promise<{ created: number; updated: number; skippedPrivate: number }> {
-  const wsCfg = await taro.config.getWorkspace();
-  const calendarId = opts.calendarId || (typeof wsCfg.target_calendar === 'string' ? wsCfg.target_calendar : '');
-  if (!calendarId) {
-    throw new Error('Select a Target Calendar in GitHub plugin settings first.');
-  }
+  if (calSyncInFlight) return calSyncInFlight;
+  const run = async () => {
+    if (!taro.context.canEdit) {
+      throw new Error('You need edit permissions in this workspace to sync GitHub milestones.');
+    }
+    const wsCfg = await taro.config.getWorkspace();
+    const calendarId = opts.calendarId || (typeof wsCfg.target_calendar === 'string' ? wsCfg.target_calendar : '');
+    if (!calendarId) {
+      throw new Error('Select a Target Calendar in GitHub plugin settings first.');
+    }
 
-  const includeReleases = opts.includeReleases ?? (wsCfg.sync_include_releases !== false);
-  const isPersonal = Boolean(taro.context.isPersonalWorkspace);
-  const targets: Array<{ owner: string; repo: string; allowPrivate?: boolean }> = [];
-  if (opts.onlyRepo) {
-    targets.push(opts.onlyRepo);
-  } else {
+    const includeReleases = opts.includeReleases ?? (wsCfg.sync_include_releases !== false);
     const wsRepos = await listWorkspaceRepoItems(taro);
-    for (const r of wsRepos) {
-      targets.push({ owner: r.owner, repo: r.repo, allowPrivate: Boolean(r.config.allowPrivateWorkspaceSync) });
+    const targets: Array<{ owner: string; repo: string; allowPrivate?: boolean }> = [];
+    if (opts.onlyRepo) {
+      const slugLower = repoFullName(opts.onlyRepo.owner, opts.onlyRepo.repo).toLowerCase();
+      const matched = wsRepos.find((r) => r.fullName.toLowerCase() === slugLower);
+      targets.push({
+        owner: opts.onlyRepo.owner,
+        repo: opts.onlyRepo.repo,
+        allowPrivate: Boolean(matched?.config.allowPrivateWorkspaceSync),
+      });
+    } else {
+      for (const r of wsRepos) {
+        targets.push({ owner: r.owner, repo: r.repo, allowPrivate: Boolean(r.config.allowPrivateWorkspaceSync) });
+      }
+      if (targets.length === 0 && typeof wsCfg.default_repo === 'string') {
+        const parsed = parseRepoSpec(wsCfg.default_repo);
+        if (parsed) targets.push(parsed);
+      }
     }
-    if (targets.length === 0 && typeof wsCfg.default_repo === 'string') {
-      const parsed = parseRepoSpec(wsCfg.default_repo);
-      if (parsed) targets.push(parsed);
+    if (!targets.length) throw new Error('No GitHub repositories configured to sync.');
+
+    const sources = await taro.workspace.calendar.listCalendars(calendarId);
+    let layer = sources.find((c) => c.name === 'GitHub Milestones');
+    if (!layer) {
+      const added = await taro.workspace.calendar.addCalendar(calendarId, {
+        name: 'GitHub Milestones',
+        colour: '#2563eb',
+      });
+      layer = { ...added, kind: 'local', readOnly: false };
     }
-  }
-  if (!targets.length) throw new Error('No GitHub repositories configured to sync.');
-
-  const sources = await taro.workspace.calendar.listCalendars(calendarId);
-  let layer = sources.find((c) => c.name === 'GitHub Milestones');
-  if (!layer) {
-    const added = await taro.workspace.calendar.addCalendar(calendarId, {
-      name: 'GitHub Milestones',
-      colour: '#2563eb',
-    });
-    layer = { ...added, kind: 'local', readOnly: false };
-  }
-  let relLayer = sources.find((c) => c.name === 'GitHub Releases');
-  if (includeReleases && !relLayer) {
-    const added = await taro.workspace.calendar.addCalendar(calendarId, {
-      name: 'GitHub Releases',
-      colour: '#159a5f',
-    });
-    relLayer = { ...added, kind: 'local', readOnly: false };
-  }
-
-  const calMap = (await taro.storage.workspace.get<Record<string, SyncCalendarRecord>>(STORAGE_CAL_MAP_KEY)) || {};
-  let created = 0;
-  let updated = 0;
-  let skippedPrivate = 0;
-
-  for (const target of targets) {
-    let repoMeta;
-    try {
-      repoMeta = await gh.getRepo(target.owner, target.repo);
-    } catch (err) {
-      if (err instanceof GitHubApiError && (err.isNotFound || err.isAuthError)) continue;
-      throw err;
+    let relLayer = sources.find((c) => c.name === 'GitHub Releases');
+    if (includeReleases && !relLayer) {
+      const added = await taro.workspace.calendar.addCalendar(calendarId, {
+        name: 'GitHub Releases',
+        colour: '#159a5f',
+      });
+      relLayer = { ...added, kind: 'local', readOnly: false };
     }
 
-    if (repoMeta.private && !isPersonal && !target.allowPrivate) {
-      if (opts.interactive) {
-        const ok = await taro.ui.confirm(buildPrivateRepoSyncWarning(repoMeta.full_name, 'Calendar'));
-        if (!ok) {
-          skippedPrivate++;
-          continue;
-        }
-      } else {
+    const calMap = (await taro.storage.workspace.get<Record<string, SyncCalendarRecord>>(STORAGE_CAL_MAP_KEY)) || {};
+    let created = 0;
+    let updated = 0;
+    let skippedPrivate = 0;
+
+    for (const target of targets) {
+      let repoMeta;
+      try {
+        repoMeta = await gh.getRepo(target.owner, target.repo);
+      } catch (err) {
+        if (err instanceof GitHubApiError && (err.isNotFound || err.isAuthError || err.isForbidden)) continue;
+        throw err;
+      }
+
+      const allowed = await confirmPrivateWorkspaceExport(taro, {
+        isPrivate: repoMeta.private,
+        fullName: repoMeta.full_name,
+        targetLabel: 'Calendar',
+        allowOptIn: target.allowPrivate,
+        interactive: Boolean(opts.interactive),
+      });
+      if (!allowed) {
         skippedPrivate++;
         continue;
       }
-    }
 
-    const milestones = await gh.listMilestones(target.owner, target.repo, 'open');
-    for (const ms of milestones) {
-      if (!ms.due_on) continue;
-      const day = ms.due_on.slice(0, 10);
-      const mapKey = `${calendarId}:${repoMeta.full_name}:ms:${ms.number}`;
-      const title = `${repoMeta.name}: ${ms.title}`;
-      const notes = `Milestone #${ms.number} (${ms.closed_issues}/${ms.open_issues + ms.closed_issues} closed)\n${ms.html_url}${ms.description ? `\n\n${ms.description}` : ''}`;
+      const milestones = await gh.listMilestones(repoMeta.owner.login, repoMeta.name, 'all');
+      for (const ms of milestones) {
+        const mapKey = calSyncKey(calendarId, repoMeta.full_name, 'milestone', ms.number);
+        const legacyKey = `${calendarId}:${repoMeta.full_name}:ms:${ms.number}`;
+        const prev = calMap[mapKey] || calMap[legacyKey];
+        if (!ms.due_on) continue;
+        if (ms.state === 'closed' && !prev) continue;
+        const day = ms.due_on.slice(0, 10);
+        const closedBadge = ms.state === 'closed' ? ' [Closed]' : '';
+        const title = `${repoMeta.name}: ${ms.title}${closedBadge}`;
+        const notes = `Milestone #${ms.number} (${ms.state}, ${ms.closed_issues}/${ms.open_issues + ms.closed_issues} closed)\n${ms.html_url}${ms.description ? `\n\n${ms.description}` : ''}`;
 
-      const prev = calMap[mapKey];
-      if (prev) {
-        try {
-          await taro.workspace.calendar.updateEvent(calendarId, prev.eventId, {
-            title,
-            start: day,
-            end: day,
-            allDay: true,
-            notes,
-            calendarId: layer.id,
-          });
-          updated++;
-          continue;
-        } catch {
-          // Recreate if deleted.
-        }
-      }
-
-      const added = await taro.workspace.calendar.addEvent(calendarId, {
-        title,
-        start: day,
-        end: day,
-        allDay: true,
-        notes,
-        calendarId: layer.id,
-        colour: layer.colour,
-      });
-      calMap[mapKey] = {
-        eventId: added.id,
-        calendarId,
-        sourceId: layer.id,
-        repo: repoMeta.full_name,
-        kind: 'milestone',
-        key: mapKey,
-      };
-      created++;
-    }
-
-    if (includeReleases && relLayer) {
-      const releases = await gh.listReleases(target.owner, target.repo, 12).catch(() => []);
-      for (const rel of releases) {
-        if (rel.draft) continue;
-        const dateIso = rel.published_at || rel.created_at;
-        if (!dateIso) continue;
-        const day = dateIso.slice(0, 10);
-        const mapKey = `${calendarId}:${repoMeta.full_name}:rel:${rel.tag_name}`;
-        const title = `${repoMeta.name} ${rel.tag_name}${rel.prerelease ? ' (pre)' : ''}`;
-        const notes = `Release ${rel.name || rel.tag_name}\n${rel.html_url}${rel.body ? `\n\n${rel.body.slice(0, 500)}` : ''}`;
-        const prev = calMap[mapKey];
         if (prev) {
           try {
             await taro.workspace.calendar.updateEvent(calendarId, prev.eventId, {
@@ -478,38 +572,105 @@ export async function syncMilestonesToCalendar(
               end: day,
               allDay: true,
               notes,
-              calendarId: relLayer.id,
+              calendarId: layer.id,
             });
+            if (legacyKey !== mapKey && calMap[legacyKey]) {
+              calMap[mapKey] = { ...prev, key: mapKey };
+              delete calMap[legacyKey];
+            }
             updated++;
             continue;
           } catch {
-            // Recreate if removed.
+            // Recreate if deleted.
           }
         }
+
         const added = await taro.workspace.calendar.addEvent(calendarId, {
           title,
           start: day,
           end: day,
           allDay: true,
           notes,
-          calendarId: relLayer.id,
-          colour: relLayer.colour,
+          calendarId: layer.id,
+          colour: layer.colour,
         });
+        if (legacyKey !== mapKey) delete calMap[legacyKey];
         calMap[mapKey] = {
           eventId: added.id,
           calendarId,
-          sourceId: relLayer.id,
+          sourceId: layer.id,
           repo: repoMeta.full_name,
-          kind: 'release',
+          kind: 'milestone',
           key: mapKey,
         };
         created++;
       }
-    }
-  }
 
-  await taro.storage.workspace.set(STORAGE_CAL_MAP_KEY, calMap);
-  return { created, updated, skippedPrivate };
+      if (includeReleases && relLayer) {
+        const releases = await gh.listReleases(repoMeta.owner.login, repoMeta.name, 20).catch(() => []);
+        for (const rel of releases) {
+          if (rel.draft) continue;
+          const dateIso = rel.published_at || rel.created_at;
+          if (!dateIso) continue;
+          const day = dateIso.slice(0, 10);
+          const mapKey = calSyncKey(calendarId, repoMeta.full_name, 'release', rel.tag_name);
+          const legacyKey = `${calendarId}:${repoMeta.full_name}:rel:${rel.tag_name}`;
+          const title = `${repoMeta.name} ${rel.tag_name}${rel.prerelease ? ' (pre)' : ''}`;
+          const notes = `Release ${rel.name || rel.tag_name}\n${rel.html_url}${rel.body ? `\n\n${rel.body.slice(0, 500)}` : ''}`;
+          const prev = calMap[mapKey] || calMap[legacyKey];
+          if (prev) {
+            try {
+              await taro.workspace.calendar.updateEvent(calendarId, prev.eventId, {
+                title,
+                start: day,
+                end: day,
+                allDay: true,
+                notes,
+                calendarId: relLayer.id,
+              });
+              if (legacyKey !== mapKey && calMap[legacyKey]) {
+                calMap[mapKey] = { ...prev, key: mapKey };
+                delete calMap[legacyKey];
+              }
+              updated++;
+              continue;
+            } catch {
+              // Recreate if removed.
+            }
+          }
+          const added = await taro.workspace.calendar.addEvent(calendarId, {
+            title,
+            start: day,
+            end: day,
+            allDay: true,
+            notes,
+            calendarId: relLayer.id,
+            colour: relLayer.colour,
+          });
+          if (legacyKey !== mapKey) delete calMap[legacyKey];
+          calMap[mapKey] = {
+            eventId: added.id,
+            calendarId,
+            sourceId: relLayer.id,
+            repo: repoMeta.full_name,
+            kind: 'release',
+            key: mapKey,
+          };
+          created++;
+        }
+      }
+
+      // Persist per repository so later failures never duplicate already-created events.
+      await taro.storage.workspace.set(STORAGE_CAL_MAP_KEY, calMap);
+    }
+
+    return { created, updated, skippedPrivate };
+  };
+
+  calSyncInFlight = run().finally(() => {
+    calSyncInFlight = null;
+  });
+  return calSyncInFlight;
 }
 
 /** Pin a single GitHub issue, PR, or commit summary card onto a Taro Board. */
@@ -525,17 +686,24 @@ export async function pinCardToBoard(
     boardId?: string;
   }
 ): Promise<{ boardId: string; boardTitle: string; noteId: string } | null> {
-  if (opts.isPrivate && !taro.context.isPersonalWorkspace) {
-    const ok = await taro.ui.confirm(buildPrivateRepoSyncWarning(opts.repoFullName, 'Board'));
-    if (!ok) return null;
-  }
+  const ok = await confirmPrivateWorkspaceExport(taro, {
+    isPrivate: opts.isPrivate,
+    fullName: opts.repoFullName,
+    targetLabel: 'Board',
+    interactive: true,
+  });
+  if (!ok) return null;
 
   const wsCfg = await taro.config.getWorkspace();
   const boards = await taro.workspace.listItems({ kind: 'board' });
   const preferredId = opts.boardId || (typeof wsCfg.target_board === 'string' ? wsCfg.target_board : '');
-  const board = boards.find((b) => b.id === preferredId) || boards[0];
+  const board = preferredId ? boards.find((b) => b.id === preferredId) : boards[0];
   if (!board) {
-    throw new Error('No Board found in this workspace. Create a Board or set a Target Board in GitHub settings first.');
+    throw new Error(
+      preferredId
+        ? 'The configured Target Board was not found. Pick another Target Board in GitHub settings.'
+        : 'No Board found in this workspace. Create a Board or set a Target Board in GitHub settings first.'
+    );
   }
 
   const existing = await taro.workspace.boards.listElements(board.id);
@@ -566,10 +734,13 @@ export async function exportRepoToSheet(
     throw new Error('Add a GitHub Repository item or set a Default repository in settings first.');
   }
   const repo = await gh.getRepo(target.owner, target.repo);
-  if (repo.private && !taro.context.isPersonalWorkspace) {
-    const ok = await taro.ui.confirm(buildPrivateRepoSyncWarning(repo.full_name, 'Spreadsheet'));
-    if (!ok) return null;
-  }
+  const ok = await confirmPrivateWorkspaceExport(taro, {
+    isPrivate: repo.private,
+    fullName: repo.full_name,
+    targetLabel: 'Spreadsheet',
+    interactive: true,
+  });
+  if (!ok) return null;
 
   const [rawIssues, contributors] = await Promise.all([
     gh.listIssues(target.owner, target.repo, { state: 'all', perPage: 40 }).catch(() => []),
@@ -588,7 +759,7 @@ export async function exportRepoToSheet(
   const issueEndRow = issueStartRow + Math.max(0, itemsSlice.length - 1);
 
   const rows: string[][] = [
-    ['Repository', repo.full_name, 'Stars', String(repo.stargazers_count), 'Forks', String(repo.forks_count), 'Open', String(repo.open_issues_count)],
+    ['Repository', escapeSheetTextCell(repo.full_name), 'Stars', String(repo.stargazers_count), 'Forks', String(repo.forks_count), 'Open', String(repo.open_issues_count)],
     itemsSlice.length
       ? [
           'Open items',
@@ -609,11 +780,11 @@ export async function exportRepoToSheet(
       `#${it.number}`,
       it.pull_request ? 'PR' : 'Issue',
       it.state,
-      it.title,
-      it.user?.login || '',
-      it.labels.map((l) => l.name).join(', '),
+      escapeSheetTextCell(it.title),
+      escapeSheetTextCell(it.user?.login || ''),
+      escapeSheetTextCell(it.labels.map((l) => l.name).join(', ')),
       it.updated_at.slice(0, 10),
-      it.html_url,
+      escapeSheetTextCell(it.html_url),
     ]);
   }
 
@@ -625,7 +796,7 @@ export async function exportRepoToSheet(
     for (const c of sorted) {
       const adds = c.weeks.reduce((s, w) => s + w.a, 0);
       const dels = c.weeks.reduce((s, w) => s + w.d, 0);
-      rows.push([c.author?.login || 'unknown', String(c.total), String(adds), String(dels)]);
+      rows.push([escapeSheetTextCell(c.author?.login || 'unknown'), String(c.total), String(adds), String(dels)]);
     }
     const contribEndRow = rows.length;
     rows.push([
@@ -685,21 +856,27 @@ export async function checkWorkspaceAlerts(
   const newReviewMsgs: string[] = [];
 
   const wsRepos = await listWorkspaceRepoItems(taro);
-  for (const r of wsRepos.slice(0, 8)) {
+  await runWithConcurrency(wsRepos.slice(0, 8), 4, async (r) => {
     try {
       const repo = await gh.getRepo(r.owner, r.repo);
-      const runs = await gh.listWorkflowRuns(r.owner, r.repo, { branch: repo.default_branch, perPage: 3 });
-      const latest = runs[0];
-      if (latest && latest.conclusion === 'failure' && !seenRuns.has(latest.id)) {
-        seenRuns.add(latest.id);
-        if (prev.initialised) {
-          newFailureMsgs.push(`${r.repo}: ${latest.display_title || latest.name || 'Workflow'} failed`);
+      const runs = await gh.listWorkflowRuns(r.owner, r.repo, { branch: repo.default_branch, perPage: 6 });
+      // Check the latest run of each distinct workflow so a fast passing workflow never masks a failed main workflow.
+      const seenWorkflows = new Set<string>();
+      for (const run of runs) {
+        const wfKey = run.name || String(run.id);
+        if (seenWorkflows.has(wfKey)) continue;
+        seenWorkflows.add(wfKey);
+        if (run.conclusion === 'failure' && !seenRuns.has(run.id)) {
+          seenRuns.add(run.id);
+          if (prev.initialised) {
+            newFailureMsgs.push(`${r.repo}: ${run.display_title || run.name || 'Workflow'} failed`);
+          }
         }
       }
     } catch {
       // Ignore unreachable or inaccessible repos.
     }
-  }
+  });
 
   if (signedIn) {
     try {
@@ -728,7 +905,8 @@ export async function checkWorkspaceAlerts(
 
   if (newFailureMsgs.length) {
     await taro.ui.toast(`GitHub CI failed: ${newFailureMsgs[0]}${newFailureMsgs.length > 1 ? ` (+${newFailureMsgs.length - 1} more)` : ''}`, 'error');
-  } else if (newReviewMsgs.length) {
+  }
+  if (newReviewMsgs.length) {
     await taro.ui.toast(`New GitHub review request: ${newReviewMsgs[0]}${newReviewMsgs.length > 1 ? ` (+${newReviewMsgs.length - 1} more)` : ''}`, 'info');
   }
 
@@ -764,11 +942,14 @@ export async function dropIssuesOntoBoardAction(taro: TaroPluginSdk, gh: GitHubC
     return;
   }
   const repoMeta = await gh.getRepo(target.owner, target.repo);
-  if (repoMeta.private && !taro.context.isPersonalWorkspace) {
-    const ok = await taro.ui.confirm(buildPrivateRepoSyncWarning(repoMeta.full_name, 'Board'));
-    if (!ok) return;
-  }
-  const issues = (await gh.listIssues(target.owner, target.repo, { state: 'open', perPage: 12 }))
+  const ok = await confirmPrivateWorkspaceExport(taro, {
+    isPrivate: repoMeta.private,
+    fullName: repoMeta.full_name,
+    targetLabel: 'Board',
+    interactive: true,
+  });
+  if (!ok) return;
+  const issues = (await gh.listIssues(target.owner, target.repo, { state: 'open', perPage: 30 }))
     .filter((i) => !i.pull_request)
     .slice(0, 9);
   if (!issues.length) {
@@ -800,10 +981,18 @@ export async function draftChangelogNote(
   gh: GitHubClient,
   explicitRepo?: { owner: string; repo: string },
   compare?: { base: string; head: string }
-): Promise<{ itemId: string }> {
+): Promise<{ itemId: string } | null> {
   const target = explicitRepo || (await resolveDefaultRepoSpec(taro));
   if (!target) throw new Error('No repository configured for changelog generation.');
-  const fullName = repoFullName(target.owner, target.repo);
+  const repoMeta = await gh.getRepo(target.owner, target.repo);
+  const ok = await confirmPrivateWorkspaceExport(taro, {
+    isPrivate: repoMeta.private,
+    fullName: repoMeta.full_name,
+    targetLabel: 'Note',
+    interactive: true,
+  });
+  if (!ok) return null;
+  const fullName = repoMeta.full_name;
 
   let title = `${target.repo} changelog`;
   const lines: string[] = [];
@@ -854,6 +1043,7 @@ export async function handleTaskCompletedEvent(
   gh: GitHubClient,
   payload: Record<string, unknown>
 ): Promise<void> {
+  if (payload.done === false) return;
   const wsCfg = await taro.config.getWorkspace();
   if (!wsCfg.close_on_complete) return;
   const taskId = String(payload.taskId || '');
@@ -870,10 +1060,17 @@ export async function handleTaskCompletedEvent(
   const [key, rec] = matchEntry;
   const parsed = parseRepoSpec(rec.repo);
   if (!parsed) return;
-  await gh.updateIssueState(parsed.owner, parsed.repo, rec.number, 'closed');
-  syncMap[key] = { ...rec, state: 'closed', updatedAt: new Date().toISOString() };
-  await taro.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
-  await taro.ui.toast(`Closed GitHub issue ${rec.repo}#${rec.number}.`, 'success');
+  try {
+    await gh.updateIssueState(parsed.owner, parsed.repo, rec.number, 'closed');
+    syncMap[key] = { ...rec, state: 'closed', updatedAt: new Date().toISOString() };
+    await taro.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+    await taro.ui.toast(`Closed GitHub issue ${rec.repo}#${rec.number}.`, 'success');
+  } catch (err) {
+    await taro.ui.toast(
+      `Could not close ${rec.repo}#${rec.number} on GitHub: ${err instanceof Error ? err.message : 'permission denied'}`,
+      'error'
+    );
+  }
 }
 
 export function registerSproutTools(taro: TaroPluginSdk, gh: GitHubClient): void {

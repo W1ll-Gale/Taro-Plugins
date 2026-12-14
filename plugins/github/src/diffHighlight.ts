@@ -45,17 +45,19 @@ const KEYWORDS = new Set([
   'true', 'True', 'False', 'try', 'type', 'typeof', 'undefined', 'use', 'var', 'void', 'while', 'yield',
 ]);
 
-const CODE_TOKEN_RE = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+const CODE_TOKEN_RE_HASH = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+const CODE_TOKEN_RE_NO_HASH = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
 
 export function highlightCodeLine(line: string, langHint = ''): string {
   const lower = langHint.toLowerCase();
   const hashComments = lower === 'py' || lower === 'python' || lower === 'sh' || lower === 'bash' || lower === 'yaml' || lower === 'yml' || lower === 'toml' || lower === 'rb' || lower === 'ruby';
+  const tokenRe = hashComments ? CODE_TOKEN_RE_HASH : CODE_TOKEN_RE_NO_HASH;
   let result = '';
   let lastIdx = 0;
 
-  CODE_TOKEN_RE.lastIndex = 0;
+  tokenRe.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = CODE_TOKEN_RE.exec(line)) !== null) {
+  while ((m = tokenRe.exec(line)) !== null) {
     if (m.index > lastIdx) {
       result += escapeHtml(line.slice(lastIdx, m.index));
     }
@@ -71,7 +73,7 @@ export function highlightCodeLine(line: string, langHint = ''): string {
       cls = 'gh-tok-kw';
     }
     result += cls ? `<span class="${cls}">${escapeHtml(tok)}</span>` : escapeHtml(tok);
-    lastIdx = CODE_TOKEN_RE.lastIndex;
+    lastIdx = tokenRe.lastIndex;
   }
   if (lastIdx < line.length) {
     result += escapeHtml(line.slice(lastIdx));
@@ -122,9 +124,11 @@ export function renderUnifiedDiffHtml(
  * instant client-side "Preview diff" before committing edits in the Code tab).
  */
 export function buildLocalUnifiedPatch(original: string, edited: string): string {
-  const a = original.replace(/\r\n/g, '\n').split('\n');
-  const b = edited.replace(/\r\n/g, '\n').split('\n');
-  if (original === edited) return '';
+  const normA = original.replace(/\r\n/g, '\n');
+  const normB = edited.replace(/\r\n/g, '\n');
+  if (normA === normB) return '';
+  const a = normA.split('\n');
+  const b = normB.split('\n');
 
   // Trim shared prefix and suffix so LCS stays small and instantaneous even on large files.
   let start = 0;

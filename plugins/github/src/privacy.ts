@@ -1,3 +1,4 @@
+import type { TaroPluginSdk } from '../../../sdk/index';
 import type { GitHubCommit, GitHubIssue, GitHubRepo, RepoItemConfig } from './types';
 import { firstLine, repoFullName } from './utils';
 
@@ -98,7 +99,29 @@ export function buildPrivateRepoFallbackSummary(owner: string, repo: string): st
 
 export function buildPrivateRepoSyncWarning(fullName: string, targetLabel: string): string {
   return (
-    `${fullName} is a private GitHub repository. Syncing will copy issue titles and links into ` +
-    `this shared workspace's ${targetLabel}, where other members who can view that item will be able to see them. Continue?`
+    `${fullName} is a private GitHub repository. Continuing will copy repository content into ` +
+    `this shared workspace's ${targetLabel}, where other members who can view that item will be able to see it. Continue?`
   );
+}
+
+/**
+ * Centralised shared-workspace privacy gate for any export of private repository
+ * data (issues, PRs, commits, source files, changelogs, milestones, metrics)
+ * into a shared Taro Task List, Calendar, Note, Board, or Spreadsheet.
+ */
+export async function confirmPrivateWorkspaceExport(
+  taro: Pick<TaroPluginSdk, 'context' | 'ui'>,
+  opts: {
+    isPrivate: boolean;
+    fullName: string;
+    targetLabel: string;
+    allowOptIn?: boolean;
+    interactive?: boolean;
+  }
+): Promise<boolean> {
+  if (!opts.isPrivate) return true;
+  if (taro.context.isPersonalWorkspace) return true;
+  if (opts.allowOptIn) return true;
+  if (opts.interactive === false) return false;
+  return taro.ui.confirm(buildPrivateRepoSyncWarning(opts.fullName, opts.targetLabel));
 }

@@ -20,7 +20,7 @@
     {
       "id": "org.taro.github",
       "name": "GitHub",
-      "version": "1.6.0",
+      "version": "1.7.0",
       "description": "Explore multiple GitHub repositories in your workspace with an interactive branch graph, commits, diffs, code browser, issues, PRs, Actions CI, stats, and native Taro sync.",
       "author": "Taro Contributors",
       "icon": "🐙",

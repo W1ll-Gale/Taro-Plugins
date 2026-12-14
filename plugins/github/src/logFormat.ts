@@ -15,6 +15,8 @@ export interface ParsedJobLog {
   firstErrorLineNo: number | null;
 }
 
+const MAX_SCAN_CHARS = 750_000;
+
 /** Strip ANSI CSI/OSC terminal escape codes and carriage returns. */
 export function stripAnsi(raw: string): string {
   return String(raw || '')
@@ -25,47 +27,67 @@ export function stripAnsi(raw: string): string {
 
 const ISO_PREFIX_RE = /^(\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})(?:\.\d+)?Z)\s?(.*)$/;
 const ERROR_LINE_RE =
-  /(^##\[error\]|\bFAIL\b|\bAssertionError\b|\berror TS\d+:|\bTypeError:|\bReferenceError:|\bSyntaxError:|Process completed with exit code [1-9]|npm ERR!|\bERR_ASSERTION\b|\bException\b|\bERROR\b)/;
-const WARN_LINE_RE = /(^##\[warning\]|\bWARN(?:ING)?\b)/;
+  /(^##\[error\]|\bFAIL\b|\bAssertionError\b|\berror TS\d+:|\bTypeError:|\bReferenceError:|\bSyntaxError:|Process completed with exit code [1-9]|npm ERR!|\bERR_ASSERTION\b|\bException:|^\s*ERROR[:\s])/i;
+const WARN_LINE_RE = /(^##\[warning\]|^\s*WARN(?:ING)?[:\s])/;
 
 /**
  * Parse raw GitHub Actions job logs into structured lines with error highlighting.
  * Keeps up to `maxLines` lines, preserving context around the first error plus the tail.
  */
 export function parseWorkflowJobLogs(raw: string, maxLines = 360): ParsedJobLog {
-  const cleaned = stripAnsi(raw);
+  const input = String(raw || '');
+  let sliced = input;
+  let preTruncated = false;
+  if (input.length > MAX_SCAN_CHARS) {
+    preTruncated = true;
+    // Keep the last MAX_SCAN_CHARS starting cleanly at a newline boundary.
+    const tail = input.slice(-MAX_SCAN_CHARS);
+    const nl = tail.indexOf('\n');
+    sliced = nl >= 0 ? tail.slice(nl + 1) : tail;
+  }
+
+  const cleaned = stripAnsi(sliced);
   const rawLines = cleaned.split('\n');
-  // Trim trailing empty line.
   if (rawLines.length > 1 && rawLines[rawLines.length - 1] === '') rawLines.pop();
 
   const totalLines = rawLines.length;
-  const parsedAll: ParsedLogLine[] = rawLines.map((line, i) => {
-    const m = ISO_PREFIX_RE.exec(line);
-    const ts = m ? m[2] : '';
-    const text = m ? m[3] : line;
-    let level: ParsedLogLine['level'] = 'normal';
-    if (text.startsWith('##[group]')) level = 'group';
-    else if (ERROR_LINE_RE.test(text)) level = 'error';
-    else if (WARN_LINE_RE.test(text)) level = 'warn';
-    return {
-      lineNo: i + 1,
-      ts,
-      text: text.startsWith('##[group]') ? text.slice('##[group]'.length) : text.replace(/^##\[(error|warning)\]/, ''),
-      level,
-    };
-  });
-
+  const parsedAll: ParsedLogLine[] = [];
   let errorCount = 0;
   let firstErrorIdx = -1;
-  for (let i = 0; i < parsedAll.length; i++) {
-    if (parsedAll[i].level === 'error') {
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    const m = ISO_PREFIX_RE.exec(line);
+    const ts = m ? m[2] : '';
+    const rawText = m ? m[3] : line;
+    if (rawText === '##[endgroup]') continue;
+
+    let level: ParsedLogLine['level'] = 'normal';
+    let text = rawText;
+    if (rawText.startsWith('##[group]')) {
+      level = 'group';
+      text = rawText.slice('##[group]'.length);
+    } else if (rawText.startsWith('##[command]')) {
+      level = 'group';
+      text = `$ ${rawText.slice('##[command]'.length)}`;
+    } else if (ERROR_LINE_RE.test(rawText) && !/\b0\s+errors?\b/i.test(rawText)) {
+      level = 'error';
+      text = rawText.replace(/^##\[error\]/, '');
+    } else if (WARN_LINE_RE.test(rawText)) {
+      level = 'warn';
+      text = rawText.replace(/^##\[warning\]/, '');
+    }
+
+    const idx = parsedAll.length;
+    parsedAll.push({ lineNo: i + 1, ts, text, level });
+    if (level === 'error') {
       errorCount++;
-      if (firstErrorIdx === -1) firstErrorIdx = i;
+      if (firstErrorIdx === -1) firstErrorIdx = idx;
     }
   }
 
   let lines = parsedAll;
-  let truncated = false;
+  let truncated = preTruncated;
   if (parsedAll.length > maxLines) {
     truncated = true;
     const tailCount = Math.floor(maxLines * 0.65);
@@ -73,19 +95,49 @@ export function parseWorkflowJobLogs(raw: string, maxLines = 360): ParsedJobLog 
     if (firstErrorIdx >= 0 && firstErrorIdx < tailStart) {
       const errWinStart = Math.max(0, firstErrorIdx - 12);
       const errWinEnd = Math.min(tailStart, errWinStart + (maxLines - tailCount));
+      const out: ParsedLogLine[] = [];
+      if (errWinStart > 0) {
+        out.push({
+          lineNo: -1,
+          ts: '',
+          text: `... ${errWinStart} earlier line(s) omitted ...`,
+          level: 'group',
+        });
+      }
+      out.push(...parsedAll.slice(errWinStart, errWinEnd));
+      const middleGap = tailStart - errWinEnd;
+      if (middleGap > 0) {
+        out.push({
+          lineNo: -1,
+          ts: '',
+          text: `... ${middleGap} intermediate line(s) omitted ...`,
+          level: 'group',
+        });
+      }
+      out.push(...parsedAll.slice(tailStart));
+      lines = out;
+    } else {
+      const omitted = parsedAll.length - maxLines;
       lines = [
-        ...parsedAll.slice(errWinStart, errWinEnd),
         {
           lineNo: -1,
           ts: '',
-          text: `... ${tailStart - errWinEnd} intermediate lines omitted ...`,
+          text: `... ${omitted} earlier line(s) omitted ...`,
           level: 'group',
         },
-        ...parsedAll.slice(tailStart),
+        ...parsedAll.slice(parsedAll.length - maxLines),
       ];
-    } else {
-      lines = parsedAll.slice(parsedAll.length - maxLines);
     }
+  } else if (preTruncated && parsedAll.length > 0) {
+    lines = [
+      {
+        lineNo: -1,
+        ts: '',
+        text: '... earlier log output truncated for performance ...',
+        level: 'group',
+      },
+      ...parsedAll,
+    ];
   }
 
   return {
@@ -144,7 +196,6 @@ export function findFirstMatchingLine(content: string, query: string): number | 
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].toLowerCase().includes(q)) return i + 1;
   }
-  // Fallback: match first token when multi-word query spans lines.
   const firstWord = q.split(/\s+/).find((w) => w.length >= 2);
   if (firstWord) {
     for (let i = 0; i < lines.length; i++) {

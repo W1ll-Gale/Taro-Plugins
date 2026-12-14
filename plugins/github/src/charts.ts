@@ -11,11 +11,17 @@ export function renderLanguageBar(languages: Record<string, number>): string {
   const otherBytes = entries.slice(7).reduce((sum, [, b]) => sum + b, 0);
   if (otherBytes > 0) top.push(['Other', otherBytes]);
 
+  // Normalise widths so min-width segments never overflow past 100% and clip the final language.
+  const rawWidths = top.map(([, bytes]) => Math.max(1.2, (bytes / total) * 100));
+  const widthSum = rawWidths.reduce((s, w) => s + w, 0);
+  const scale = widthSum > 100 ? 100 / widthSum : 1;
+
   const segments = top
-    .map(([lang, bytes]) => {
+    .map(([lang, bytes], idx) => {
       const pct = (bytes / total) * 100;
+      const width = rawWidths[idx] * scale;
       const col = lang === 'Other' ? 'var(--taro-muted)' : languageColour(lang);
-      return `<span class="gh-lang-seg" style="width:${Math.max(1.2, pct).toFixed(2)}%;background:${col}" title="${escapeHtml(lang)}: ${pct.toFixed(1)}%"></span>`;
+      return `<span class="gh-lang-seg" style="width:${width.toFixed(2)}%;background:${col}" title="${escapeHtml(lang)}: ${pct.toFixed(1)}%"></span>`;
     })
     .join('');
 
@@ -35,8 +41,12 @@ export function renderLanguageBar(languages: Record<string, number>): string {
  * `/stats/commit_activity` endpoint returns 202 (computing).
  */
 export function synthesizeWeeklyActivityFromCommits(commits: GitHubCommit[], weeksCount = 16, nowMs = Date.now()): GitHubWeeklyActivity[] {
-  const weekMs = 7 * 86400 * 1000;
-  const startOfCurrentWeek = Math.floor(nowMs / weekMs) * weekMs;
+  const dayMs = 86400 * 1000;
+  const weekMs = 7 * dayMs;
+  // Align week buckets to Sunday 00:00 UTC to match GitHub's /stats/commit_activity convention.
+  const nowDate = new Date(nowMs);
+  const startOfTodayUtc = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate());
+  const startOfCurrentWeek = startOfTodayUtc - nowDate.getUTCDay() * dayMs;
   const buckets: GitHubWeeklyActivity[] = [];
   for (let i = weeksCount - 1; i >= 0; i--) {
     buckets.push({
@@ -106,10 +116,10 @@ export function renderWeekdayHeatmap(weeks: GitHubWeeklyActivity[]): string {
       ${days
         .map((label, idx) => {
           const val = totals[idx];
-          const pct = Math.round((val / maxVal) * 100);
+          const pct = val > 0 ? Math.max(4, Math.round((val / maxVal) * 100)) : 0;
           return `
             <div class="gh-weekday-col" title="${label}: ${val} commit(s)">
-              <div class="gh-weekday-track"><div class="gh-weekday-fill" style="height:${Math.max(4, pct)}%"></div></div>
+              <div class="gh-weekday-track"><div class="gh-weekday-fill" style="height:${pct}%"></div></div>
               <span class="gh-weekday-label">${label}</span>
             </div>
           `;

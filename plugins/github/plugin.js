@@ -1,20 +1,361 @@
 "use strict";
 (() => {
+  // plugins/github/src/utils.ts
+  function escapeHtml(text) {
+    return String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function renderGitHubMarkSvg(size = 16, className = "gh-mark") {
+    return `<svg class="${className}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.475 2 2 6.48 2 12.01c0 4.425 2.87 8.175 6.85 9.5.5.09.685-.215.685-.48 0-.235-.01-.865-.015-1.7-2.785.605-3.375-1.345-3.375-1.345-.455-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1.005.07 1.535 1.035 1.535 1.035.895 1.53 2.345 1.09 2.915.835.09-.65.35-1.09.635-1.34-2.225-.255-4.565-1.115-4.565-4.955 0-1.095.39-1.99 1.03-2.69-.105-.255-.445-1.275.1-2.655 0 0 .84-.27 2.75 1.025A9.55 9.55 0 0 1 12 6.84c.85.005 1.705.115 2.505.335 1.91-1.295 2.75-1.025 2.75-1.025.545 1.38.205 2.4.1 2.655.64.7 1.03 1.595 1.03 2.69 0 3.85-2.345 4.695-4.575 4.945.36.31.68.92.68 1.855 0 1.34-.01 2.42-.01 2.75 0 .27.18.58.69.48A10.01 10.01 0 0 0 22 12.01C22 6.48 17.525 2 12 2Z"/></svg>`;
+  }
+  var UI_ICON_PATHS = {
+    book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+    "git-graph": '<circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M6 9v6"/><path d="M18 9c0 4.5-12 2.5-12 6"/>',
+    "git-branch": '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+    code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+    issue: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/>',
+    pr: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/>',
+    play: '<circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/>',
+    search: '<circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/>',
+    star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
+    fork: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5V10a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V8.5"/><line x1="12" y1="13" x2="12" y2="15.5"/>',
+    folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+    file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
+    scale: '<path d="M12 3v18"/><path d="M5 7h14"/><path d="M3 14l2-7 2 7a2 2 0 0 1-4 0z"/><path d="M17 14l2-7 2 7a2 2 0 0 1-4 0z"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+    external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>'
+  };
+  function uiIcon(name, size = 14) {
+    return `<svg class="gh-ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${UI_ICON_PATHS[name]}</svg>`;
+  }
+  function parseRepoSpec(input) {
+    let s = String(input ?? "").trim();
+    if (!s) return null;
+    const urlMatch = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/i.exec(s);
+    if (urlMatch) {
+      s = `${urlMatch[1]}/${urlMatch[2]}`;
+    }
+    s = s.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+    const parts = s.split("/");
+    if (parts.length !== 2) return null;
+    const [owner, repo] = parts;
+    if (!/^[A-Za-z0-9_.-]{1,100}$/.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/.test(repo)) return null;
+    if (owner === "." || owner === ".." || repo === "." || repo === "..") return null;
+    return { owner, repo };
+  }
+  function repoFullName(owner, repo) {
+    return `${owner}/${repo}`;
+  }
+  function repoFromApiUrl(repositoryUrl) {
+    if (!repositoryUrl) return "";
+    const m = /\/repos\/([^/]+\/[^/]+)$/.exec(repositoryUrl);
+    return m ? m[1] : "";
+  }
+  function shortSha(sha) {
+    return String(sha ?? "").slice(0, 7);
+  }
+  function firstLine(text) {
+    return String(text ?? "").split(/\r?\n/, 1)[0] || "";
+  }
+  function relativeTime(iso, nowMs = Date.now()) {
+    if (!iso) return "";
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return "";
+    const diffSec = Math.round((nowMs - ts) / 1e3);
+    const abs = Math.abs(diffSec);
+    if (abs < 45) return "just now";
+    const future = diffSec < 0;
+    const fmt = (n, unit) => future ? `in ${n}${unit}` : `${n}${unit} ago`;
+    if (abs < 3600) return fmt(Math.round(abs / 60), "m");
+    if (abs < 86400) return fmt(Math.round(abs / 3600), "h");
+    if (abs < 86400 * 30) return fmt(Math.round(abs / 86400), "d");
+    if (abs < 86400 * 365) return fmt(Math.round(abs / (86400 * 30)), "mo");
+    return fmt(Math.round(abs / (86400 * 365)), "y");
+  }
+  function formatShortDate(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  }
+  function formatRateLimitDetails(rl, nowMs = Date.now()) {
+    const short = `${rl.remaining.toLocaleString()} / ${rl.limit.toLocaleString()}`;
+    const compactLimit = rl.limit >= 1e3 && rl.limit % 1e3 === 0 ? `${rl.limit / 1e3}k` : String(rl.limit);
+    const compact = `${rl.remaining.toLocaleString()}/${compactLimit}`;
+    let resetText = "hourly window";
+    if (rl.reset > 0) {
+      const resetMs = rl.reset * 1e3;
+      const diffMin = Math.max(1, Math.ceil((resetMs - nowMs) / 6e4));
+      const clock = new Date(resetMs).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+      resetText = `resets in ${diffMin}m at ${clock}`;
+    }
+    const tooltip = `GitHub API rate limit: ${short} requests remaining (${resetText}). Unchanged cached reads (304) cost 0 requests. Signed-in accounts get 5,000/hr; signed-out gets 60/hr.`;
+    return { compact, short, resetText, tooltip };
+  }
+  function formatDurationMs(startIso, endIso) {
+    if (!startIso || !endIso) return "";
+    const ms = Date.parse(endIso) - Date.parse(startIso);
+    if (!Number.isFinite(ms) || ms < 0) return "";
+    const sec = Math.floor(ms / 1e3);
+    if (sec < 60) return `${sec}s`;
+    const min = Math.floor(sec / 60);
+    const remSec = sec % 60;
+    if (min < 60) return `${min}m ${remSec}s`;
+    const hr = Math.floor(min / 60);
+    return `${hr}h ${min % 60}m`;
+  }
+  function formatKb(kb) {
+    if (!Number.isFinite(kb) || kb <= 0) return "0 KB";
+    if (kb < 1024) return `${Math.round(kb)} KB`;
+    if (kb < 1024 * 1024) return `${(kb / 1024).toFixed(1)} MB`;
+    return `${(kb / (1024 * 1024)).toFixed(2)} GB`;
+  }
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+    if (bytes < 1024) return `${bytes} B`;
+    return formatKb(bytes / 1024);
+  }
+  function formatCompactNumber(n) {
+    if (!Number.isFinite(n)) return "0";
+    if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+    return String(n);
+  }
+  var AVATAR_PALETTE = [
+    "#2563eb",
+    "#0d9488",
+    "#16a34a",
+    "#ca8a04",
+    "#ea580c",
+    "#dc2626",
+    "#7c3aed",
+    "#0284c7",
+    "#4f46e5",
+    "#059669",
+    "#d97706",
+    "#be123c"
+  ];
+  function hashString(s) {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+  function avatarColor(name) {
+    return AVATAR_PALETTE[hashString(name.toLowerCase()) % AVATAR_PALETTE.length];
+  }
+  function initialsFor(name) {
+    const clean = String(name ?? "").trim().replace(/^@/, "");
+    if (!clean) return "?";
+    const parts = clean.split(/[\s._-]+/).filter(Boolean);
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return clean.slice(0, 2).toUpperCase();
+  }
+  function renderAvatarBadge(login, size = 20) {
+    const name = login || "unknown";
+    const bg = avatarColor(name);
+    return `<span class="gh-avatar" style="width:${size}px;height:${size}px;font-size:${Math.max(9, Math.round(size * 0.44))}px;background:${bg}" title="${escapeHtml(name)}">${escapeHtml(initialsFor(name))}</span>`;
+  }
+  function normalizeHexColor(hex, fallback = "#64748b") {
+    if (!hex) return fallback;
+    const clean = hex.trim().replace(/^#/, "");
+    if (/^[0-9a-fA-F]{6}$/.test(clean)) return `#${clean.toLowerCase()}`;
+    if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+      return `#${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`.toLowerCase();
+    }
+    return fallback;
+  }
+  function renderLabelPill(name, hexColor) {
+    const hex = normalizeHexColor(hexColor, "#64748b");
+    return `<span class="gh-label" style="--lbl:${hex}">${escapeHtml(name)}</span>`;
+  }
+  function decodeBase64Utf8(b64) {
+    const clean = b64.replace(/\s+/g, "");
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  }
+  function encodeBase64Utf8(text) {
+    const bytes = new TextEncoder().encode(text);
+    const chunks = [];
+    const chunkSize = 32768;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+    }
+    return btoa(chunks.join(""));
+  }
+  function highlightSearchText(raw, query) {
+    const text = String(raw ?? "");
+    const q = String(query ?? "").trim();
+    if (!q) return escapeHtml(text);
+    const escapedRe = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(escapedRe, "gi");
+    let out = "";
+    let lastIdx = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m[0].length === 0) {
+        re.lastIndex++;
+        continue;
+      }
+      if (m.index > lastIdx) out += escapeHtml(text.slice(lastIdx, m.index));
+      out += `<mark class="gh-search-hl">${escapeHtml(m[0])}</mark>`;
+      lastIdx = m.index + m[0].length;
+    }
+    if (lastIdx < text.length) out += escapeHtml(text.slice(lastIdx));
+    return out;
+  }
+  function renderCiDot(status) {
+    if (!status) return "";
+    if (status === "success") return '<span class="gh-ci-dot is-ok" title="Latest CI passed" aria-label="CI passed"></span>';
+    if (status === "failure" || status === "timed_out" || status === "action_required") {
+      return '<span class="gh-ci-dot is-fail" title="Latest CI failed" aria-label="CI failed"></span>';
+    }
+    return `<span class="gh-ci-dot is-run" title="CI ${escapeHtml(status)}" aria-label="CI ${escapeHtml(status)}"></span>`;
+  }
+  async function copyTextViaHost(ui, text) {
+    try {
+      if (typeof ui.copyText === "function") {
+        const res = await ui.copyText(text);
+        return Boolean(res?.ok);
+      }
+    } catch {
+    }
+    return false;
+  }
+  async function runWithConcurrency(items, limit, worker) {
+    const results = new Array(items.length);
+    const max = Math.max(1, Math.min(limit, items.length || 1));
+    let cursor = 0;
+    const runners = Array.from({ length: max }, async () => {
+      while (cursor < items.length) {
+        const idx = cursor++;
+        results[idx] = await worker(items[idx], idx);
+      }
+    });
+    await Promise.all(runners);
+    return results;
+  }
+  function parsePriorityRules(raw) {
+    const text = typeof raw === "string" && raw.trim() ? raw : "urgent:urgent,p0:urgent,critical:urgent,high:high,p1:high,bug:medium,p2:medium,low:low,p3:low";
+    const out = [];
+    for (const part of text.split(",")) {
+      const [rawLabel, rawPrio] = part.split(":").map((x) => (x || "").trim().toLowerCase());
+      if (!rawLabel) continue;
+      if (rawPrio === "low" || rawPrio === "medium" || rawPrio === "high" || rawPrio === "urgent") {
+        out.push({ label: rawLabel, priority: rawPrio });
+      }
+    }
+    return out;
+  }
+  function resolveIssuePriority(labels, rules) {
+    const rank = { none: 0, low: 1, medium: 2, high: 3, urgent: 4 };
+    let best = "none";
+    const names = new Set(labels.map((l) => l.name.trim().toLowerCase()));
+    for (const r of rules) {
+      if (names.has(r.label) && rank[r.priority] > rank[best]) {
+        best = r.priority;
+      }
+    }
+    return best;
+  }
+  function isSafeHttpsUrl(raw) {
+    if (!raw) return false;
+    try {
+      const u = new URL(raw);
+      return u.protocol === "https:" || u.protocol === "http:";
+    } catch {
+      return false;
+    }
+  }
+  var LANGUAGE_COLOURS = {
+    TypeScript: "#3178c6",
+    JavaScript: "#f1e05a",
+    Python: "#3572a5",
+    Rust: "#dea584",
+    Go: "#00add8",
+    HTML: "#e34c26",
+    CSS: "#563d7c",
+    SCSS: "#c6538c",
+    Shell: "#89e051",
+    SQL: "#e38c00",
+    Java: "#b07219",
+    Kotlin: "#a97bff",
+    Swift: "#f05138",
+    Ruby: "#701516",
+    PHP: "#4f5d95",
+    "C++": "#f34b7d",
+    C: "#555555",
+    "C#": "#178600",
+    Vue: "#41b883",
+    Svelte: "#ff3e00",
+    Dart: "#00b4ab",
+    Markdown: "#083fa1",
+    Dockerfile: "#384d54",
+    YAML: "#cb171e",
+    JSON: "#292929"
+  };
+  function languageColour(lang) {
+    return LANGUAGE_COLOURS[lang] || avatarColor(lang);
+  }
+
   // plugins/github/src/githubApi.ts
   var GITHUB_API_BASE = "https://api.github.com";
   var GITHUB_DEVICE_CODE_URL = "https://github.com/login/device/code";
   var GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token";
   var GITHUB_SECRET_KEY = "github_token";
   var DEFAULT_GITHUB_OAUTH_CLIENT_ID = "Ov23ct7tNcE8EK7PCNJD";
+  var MAX_CACHED_RAW_TEXT_BYTES = 512 * 1024;
+  function normalizeHeaders(headers) {
+    const out = {};
+    if (!headers) return out;
+    for (const [k, v] of Object.entries(headers)) {
+      out[k.toLowerCase()] = v;
+    }
+    return out;
+  }
+  function encodeRefPath(ref) {
+    return ref.split("/").map((seg) => encodeURIComponent(seg)).join("/");
+  }
+  function resolveRepoRelativePath(filePath, baseDir) {
+    const clean = String(filePath || "").split(/[?#]/)[0].trim();
+    if (!clean) return null;
+    const combined = clean.startsWith("/") ? clean.slice(1) : baseDir ? `${baseDir.replace(/\/+$/, "")}/${clean}` : clean;
+    const out = [];
+    for (const seg of combined.split("/")) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") {
+        if (out.length === 0) return null;
+        out.pop();
+      } else {
+        out.push(seg);
+      }
+    }
+    return out.length > 0 ? out.join("/") : null;
+  }
+  function isSafeInlineSvg(raw) {
+    const cleaned = raw.replace(/<!--[\s\S]*?-->/g, "").trim();
+    if (!cleaned || cleaned.length > 256e3) return false;
+    if (!/<svg\b/i.test(cleaned) || !/<\/svg\s*>/i.test(cleaned)) return false;
+    if (/<(?:script|foreignObject|iframe|object|embed|audio|video)\b/i.test(cleaned)) return false;
+    if (/\bon[a-z]+\s*=/i.test(cleaned)) return false;
+    if (/(?:javascript|vbscript|data\s*:\s*text\/html)\s*:/i.test(cleaned)) return false;
+    return true;
+  }
   var GitHubApiError = class extends Error {
-    constructor(message, status, url) {
+    constructor(message, status, url, opts = {}) {
       super(message);
       this.name = "GitHubApiError";
       this.status = status;
       this.url = url;
       this.isAuthError = status === 401;
       this.isNotFound = status === 404;
-      this.isRateLimited = status === 403 || status === 429;
+      this.isRateLimited = opts.isRateLimited ?? status === 429;
+      this.isForbidden = status === 403 && !this.isRateLimited;
     }
   };
   function parseNextLink(linkHeader) {
@@ -30,14 +371,21 @@
       this.taro = taro2;
       this.cache = /* @__PURE__ */ new Map();
       this.inFlight = /* @__PURE__ */ new Map();
+      this.cacheEpoch = 0;
       this.rateLimit = null;
+      this.searchRateLimit = null;
       this.maxCacheEntries = 180;
     }
     getRateLimit() {
       return this.rateLimit;
     }
+    getSearchRateLimit() {
+      return this.searchRateLimit;
+    }
     clearCache() {
+      this.cacheEpoch++;
       this.cache.clear();
+      this.inFlight.clear();
     }
     /**
      * Expires in-memory TTL timers while keeping ETags intact so the next GET
@@ -69,23 +417,32 @@
     async hasToken() {
       return this.taro.config.hasSecret(GITHUB_SECRET_KEY);
     }
+    /**
+     * Resolves the OAuth Client ID strictly from personal user config (or the built-in default).
+     * Shared workspace config is deliberately ignored so collaborators cannot hijack Device Flow.
+     */
     async getOAuthClientId() {
-      const ws = await this.taro.config.getWorkspace();
       const user = await this.taro.config.getUser();
-      const configured = String(user.oauth_client_id || ws.oauth_client_id || DEFAULT_GITHUB_OAUTH_CLIENT_ID).trim();
+      const configured = String(user.oauth_client_id || DEFAULT_GITHUB_OAUTH_CLIENT_ID).trim();
       return configured;
     }
-    updateRateLimit(headers) {
+    updateRateLimit(headers, url) {
       const remaining = Number(headers["x-ratelimit-remaining"] ?? headers["x-rate-limit-remaining"]);
       const limit = Number(headers["x-ratelimit-limit"] ?? headers["x-rate-limit-limit"]);
       const reset = Number(headers["x-ratelimit-reset"] ?? headers["x-rate-limit-reset"]);
-      if (Number.isFinite(remaining) && Number.isFinite(limit) && limit > 0) {
-        this.rateLimit = {
-          limit,
-          remaining,
-          reset: Number.isFinite(reset) ? reset : 0,
-          updatedAt: Date.now()
-        };
+      if (!Number.isFinite(remaining) || !Number.isFinite(limit) || limit <= 0) return;
+      const info = {
+        limit,
+        remaining,
+        reset: Number.isFinite(reset) ? reset : 0,
+        updatedAt: Date.now()
+      };
+      const resource = (headers["x-ratelimit-resource"] || "").toLowerCase();
+      const isSearch = resource === "search" || /\/search\//i.test(url);
+      if (isSearch) {
+        this.searchRateLimit = info;
+      } else {
+        this.rateLimit = info;
       }
     }
     setCache(key, entry) {
@@ -103,7 +460,7 @@
       const cacheKey = `${opts.accept || "json"}:${url}`;
       const existing = method === "GET" ? this.cache.get(cacheKey) : void 0;
       if (method === "GET" && !opts.bypassCache && existing && opts.cacheTtlMs && Date.now() - existing.fetchedAt < opts.cacheTtlMs) {
-        return { data: existing.data, status: 200, headers: {}, fromCache: true };
+        return { data: existing.data, status: 200, headers: existing.headers || {}, fromCache: true };
       }
       if (method === "GET" && !opts.bypassCache) {
         const pending = this.inFlight.get(cacheKey);
@@ -111,6 +468,7 @@
           return pending;
         }
       }
+      const requestEpoch = this.cacheEpoch;
       const run = async () => {
         const signedIn = await this.hasToken();
         const headers = {
@@ -132,13 +490,17 @@
           body: opts.body !== void 0 ? JSON.stringify(opts.body) : void 0,
           mode: opts.mode || "auto"
         });
-        this.updateRateLimit(res.headers || {});
+        const respHeaders = normalizeHeaders(res.headers);
+        this.updateRateLimit(respHeaders, url);
         if (res.status === 304 && existing) {
-          existing.fetchedAt = Date.now();
-          return { data: existing.data, status: 304, headers: res.headers || {}, fromCache: true };
+          if (requestEpoch === this.cacheEpoch) {
+            existing.fetchedAt = Date.now();
+            if (respHeaders.link) existing.headers = { ...existing.headers || {}, ...respHeaders };
+          }
+          return { data: existing.data, status: 304, headers: existing.headers || respHeaders, fromCache: true };
         }
         if (res.status === 202 && opts.allow202) {
-          return { data: null, status: 202, headers: res.headers || {}, fromCache: false };
+          return { data: null, status: 202, headers: respHeaders, fromCache: false };
         }
         if (!res.ok) {
           let msg = `GitHub API returned ${res.status}`;
@@ -149,25 +511,45 @@
             }
           } catch {
           }
+          const remHeader = respHeaders["x-ratelimit-remaining"] ?? respHeaders["x-rate-limit-remaining"];
+          const retryAfterSec = Number(respHeaders["retry-after"]);
+          const isSecondaryRateLimit = /secondary rate limit|abuse detection/i.test(msg);
+          const isRateLimited = res.status === 429 || isSecondaryRateLimit || res.status === 403 && (remHeader === "0" || Number.isFinite(retryAfterSec) && retryAfterSec > 0);
           if (res.status === 401) {
             msg = "GitHub token is invalid or expired. Sign in again in GitHub settings.";
-          } else if (res.status === 403 && this.rateLimit && this.rateLimit.remaining === 0) {
-            const mins = Math.max(1, Math.ceil((this.rateLimit.reset * 1e3 - Date.now()) / 6e4));
-            msg = signedIn ? `GitHub API rate limit reached. Resets in ~${mins} min.` : `Unauthenticated GitHub rate limit (60 req/hr) reached. Sign in with GitHub for 5,000 req/hr (resets in ~${mins} min).`;
+          } else if (isRateLimited) {
+            const resetTs = Number(respHeaders["x-ratelimit-reset"] ?? respHeaders["x-rate-limit-reset"]);
+            const mins = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? Math.max(1, Math.ceil(retryAfterSec / 60)) : Number.isFinite(resetTs) && resetTs > 0 ? Math.max(1, Math.ceil((resetTs * 1e3 - Date.now()) / 6e4)) : 1;
+            msg = signedIn ? `GitHub API rate limit reached. Try again in ~${mins} min.` : `Unauthenticated GitHub rate limit (60 req/hr) reached. Sign in with GitHub for 5,000 req/hr (resets in ~${mins} min).`;
           }
-          throw new GitHubApiError(msg, res.status, url);
+          throw new GitHubApiError(msg, res.status, url, { isRateLimited });
         }
-        const data = opts.rawText ? res.body : res.body ? JSON.parse(res.body) : null;
+        let data;
+        if (opts.rawText) {
+          data = res.body;
+        } else if (!res.body) {
+          data = null;
+        } else {
+          try {
+            data = JSON.parse(res.body);
+          } catch {
+            throw new GitHubApiError("Unexpected non-JSON response from GitHub API.", res.status, url);
+          }
+        }
         if (method === "GET") {
-          this.setCache(cacheKey, {
-            etag: res.headers?.etag,
-            data,
-            fetchedAt: Date.now()
-          });
+          const isOversizedRaw = opts.rawText && typeof data === "string" && data.length > MAX_CACHED_RAW_TEXT_BYTES;
+          if (requestEpoch === this.cacheEpoch && !isOversizedRaw) {
+            this.setCache(cacheKey, {
+              etag: respHeaders.etag,
+              headers: respHeaders.link ? { link: respHeaders.link } : void 0,
+              data,
+              fetchedAt: Date.now()
+            });
+          }
         } else {
           this.clearCache();
         }
-        return { data, status: res.status, headers: res.headers || {}, fromCache: false };
+        return { data, status: res.status, headers: respHeaders, fromCache: false };
       };
       if (method === "GET" && !opts.bypassCache) {
         const p = run().finally(() => {
@@ -288,7 +670,7 @@
     }
     async compareRefs(owner, repo, base, head) {
       const { data } = await this.request(
-        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${encodeRefPath(base)}...${encodeRefPath(head)}`,
         { cacheTtlMs: 45e3 }
       );
       return data;
@@ -296,7 +678,7 @@
     // ---- Code / Tree ----
     async getRepoTree(owner, repo, ref) {
       const { data } = await this.request(
-        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeRefPath(ref)}?recursive=1`,
         { cacheTtlMs: 12e4 }
       );
       return { truncated: Boolean(data?.truncated), tree: Array.isArray(data?.tree) ? data.tree : [] };
@@ -308,21 +690,15 @@
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}${q}`,
         { bypassCache: true }
       );
-      let content = "";
-      if (data?.content && data.encoding === "base64") {
-        const bin = atob(data.content.replace(/\s+/g, ""));
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        content = new TextDecoder().decode(bytes);
+      if (data?.encoding === "none" || !data?.content && Number(data?.size || 0) > 1e6) {
+        throw new Error("This file is larger than 1 MB and cannot be edited inline via the GitHub Contents API.");
       }
+      const content = data?.content && data.encoding === "base64" ? decodeBase64Utf8(data.content) : "";
       return { content, sha: data.sha };
     }
     async updateFileContent(owner, repo, filePath, input) {
       const encodedPath = filePath.split("/").map((s) => encodeURIComponent(s)).join("/");
-      const bytes = new TextEncoder().encode(input.content);
-      let bin = "";
-      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-      const b64 = btoa(bin);
+      const b64 = encodeBase64Utf8(input.content);
       const { data } = await this.request(
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}`,
         {
@@ -380,11 +756,11 @@
      * (`data:image/...;base64,...`) so README/Markdown images render inside Taro's
      * `img-src data: blob:` sandbox.
      */
-    async getRepoImageDataUrl(owner, repo, filePath, ref) {
-      const clean = filePath.replace(/^\.?\//, "").split(/[?#]/)[0];
-      if (!clean || clean.includes("..")) return null;
+    async getRepoImageDataUrl(owner, repo, filePath, ref, baseDir) {
+      const clean = resolveRepoRelativePath(filePath, baseDir);
+      if (!clean) return null;
       const ext = (clean.split(".").pop() || "").toLowerCase();
-      const mime = ext === "png" ? "image/png" : ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "gif" ? "image/gif" : ext === "webp" ? "image/webp" : ext === "svg" ? "image/svg+xml" : null;
+      const mime = ext === "png" ? "image/png" : ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "gif" ? "image/gif" : ext === "webp" ? "image/webp" : ext === "ico" ? "image/x-icon" : ext === "svg" ? "image/svg+xml" : null;
       if (!mime) return null;
       try {
         const encodedPath = clean.split("/").map(encodeURIComponent).join("/");
@@ -396,7 +772,13 @@
         if (!data || data.encoding !== "base64" || !data.content || data.size && data.size > 1e6) {
           return null;
         }
-        return `data:${mime};base64,${data.content.replace(/\s+/g, "")}`;
+        const cleanB64 = data.content.replace(/\s+/g, "");
+        if (!/^[A-Za-z0-9+/=]+$/.test(cleanB64)) return null;
+        if (mime === "image/svg+xml") {
+          const decodedSvg = decodeBase64Utf8(cleanB64);
+          if (!isSafeInlineSvg(decodedSvg)) return null;
+        }
+        return `data:${mime};base64,${cleanB64}`;
       } catch {
         return null;
       }
@@ -408,6 +790,8 @@
       q.set("per_page", String(opts.perPage ?? 50));
       if (opts.page) q.set("page", String(opts.page));
       if (opts.labels) q.set("labels", opts.labels);
+      if (opts.sort) q.set("sort", opts.sort);
+      if (opts.direction) q.set("direction", opts.direction);
       const { data } = await this.request(
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?${q.toString()}`,
         { cacheTtlMs: 25e3 }
@@ -421,7 +805,7 @@
       );
       return data;
     }
-    async listIssueComments(owner, repo, number, perPage = 40) {
+    async listIssueComments(owner, repo, number, perPage = 100) {
       const { data } = await this.request(
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${number}/comments?per_page=${perPage}`,
         { cacheTtlMs: 2e4 }
@@ -725,261 +1109,25 @@
     }
   };
 
-  // plugins/github/src/utils.ts
-  function escapeHtml(text) {
-    return String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-  }
-  function renderGitHubMarkSvg(size = 16, className = "gh-mark") {
-    return `<svg class="${className}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.475 2 2 6.48 2 12.01c0 4.425 2.87 8.175 6.85 9.5.5.09.685-.215.685-.48 0-.235-.01-.865-.015-1.7-2.785.605-3.375-1.345-3.375-1.345-.455-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1.005.07 1.535 1.035 1.535 1.035.895 1.53 2.345 1.09 2.915.835.09-.65.35-1.09.635-1.34-2.225-.255-4.565-1.115-4.565-4.955 0-1.095.39-1.99 1.03-2.69-.105-.255-.445-1.275.1-2.655 0 0 .84-.27 2.75 1.025A9.55 9.55 0 0 1 12 6.84c.85.005 1.705.115 2.505.335 1.91-1.295 2.75-1.025 2.75-1.025.545 1.38.205 2.4.1 2.655.64.7 1.03 1.595 1.03 2.69 0 3.85-2.345 4.695-4.575 4.945.36.31.68.92.68 1.855 0 1.34-.01 2.42-.01 2.75 0 .27.18.58.69.48A10.01 10.01 0 0 0 22 12.01C22 6.48 17.525 2 12 2Z"/></svg>`;
-  }
-  var UI_ICON_PATHS = {
-    book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
-    "git-graph": '<circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M6 9v6"/><path d="M18 9c0 4.5-12 2.5-12 6"/>',
-    "git-branch": '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
-    code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
-    issue: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/>',
-    pr: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/>',
-    play: '<circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/>',
-    search: '<circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/>',
-    star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
-    fork: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5V10a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V8.5"/><line x1="12" y1="13" x2="12" y2="15.5"/>',
-    folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
-    file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
-    scale: '<path d="M12 3v18"/><path d="M5 7h14"/><path d="M3 14l2-7 2 7a2 2 0 0 1-4 0z"/><path d="M17 14l2-7 2 7a2 2 0 0 1-4 0z"/>',
-    link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
-    lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
-    refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
-    external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>'
-  };
-  function uiIcon(name, size = 14) {
-    return `<svg class="gh-ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${UI_ICON_PATHS[name]}</svg>`;
-  }
-  function parseRepoSpec(input) {
-    let s = String(input ?? "").trim();
-    if (!s) return null;
-    const urlMatch = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/i.exec(s);
-    if (urlMatch) {
-      s = `${urlMatch[1]}/${urlMatch[2]}`;
-    }
-    s = s.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
-    const parts = s.split("/");
-    if (parts.length !== 2) return null;
-    const [owner, repo] = parts;
-    if (!/^[A-Za-z0-9_.-]{1,100}$/.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/.test(repo)) return null;
-    if (owner === "." || owner === ".." || repo === "." || repo === "..") return null;
-    return { owner, repo };
-  }
-  function repoFullName(owner, repo) {
-    return `${owner}/${repo}`;
-  }
-  function repoFromApiUrl(repositoryUrl) {
-    if (!repositoryUrl) return "";
-    const m = /\/repos\/([^/]+\/[^/]+)$/.exec(repositoryUrl);
-    return m ? m[1] : "";
-  }
-  function shortSha(sha) {
-    return String(sha ?? "").slice(0, 7);
-  }
-  function firstLine(text) {
-    return String(text ?? "").split(/\r?\n/, 1)[0] || "";
-  }
-  function relativeTime(iso, nowMs = Date.now()) {
-    if (!iso) return "";
-    const ts = Date.parse(iso);
-    if (!Number.isFinite(ts)) return "";
-    const diffSec = Math.round((nowMs - ts) / 1e3);
-    if (diffSec < 45) return "just now";
-    const abs = Math.abs(diffSec);
-    const future = diffSec < 0;
-    const fmt = (n, unit) => future ? `in ${n}${unit}` : `${n}${unit} ago`;
-    if (abs < 3600) return fmt(Math.round(abs / 60), "m");
-    if (abs < 86400) return fmt(Math.round(abs / 3600), "h");
-    if (abs < 86400 * 30) return fmt(Math.round(abs / 86400), "d");
-    if (abs < 86400 * 365) return fmt(Math.round(abs / (86400 * 30)), "mo");
-    return fmt(Math.round(abs / (86400 * 365)), "y");
-  }
-  function formatShortDate(iso) {
-    if (!iso) return "";
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-  }
-  function formatRateLimitDetails(rl, nowMs = Date.now()) {
-    const short = `${rl.remaining.toLocaleString()} / ${rl.limit.toLocaleString()}`;
-    const compactLimit = rl.limit >= 1e3 && rl.limit % 1e3 === 0 ? `${rl.limit / 1e3}k` : String(rl.limit);
-    const compact = `${rl.remaining.toLocaleString()}/${compactLimit}`;
-    let resetText = "hourly window";
-    if (rl.reset > 0) {
-      const resetMs = rl.reset * 1e3;
-      const diffMin = Math.max(1, Math.ceil((resetMs - nowMs) / 6e4));
-      const clock = new Date(resetMs).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-      resetText = `resets in ${diffMin}m at ${clock}`;
-    }
-    const tooltip = `GitHub API rate limit: ${short} requests remaining (${resetText}). Unchanged cached reads (304) cost 0 requests. Signed-in accounts get 5,000/hr; signed-out gets 60/hr.`;
-    return { compact, short, resetText, tooltip };
-  }
-  function formatDurationMs(startIso, endIso) {
-    if (!startIso || !endIso) return "";
-    const ms = Date.parse(endIso) - Date.parse(startIso);
-    if (!Number.isFinite(ms) || ms < 0) return "";
-    const sec = Math.floor(ms / 1e3);
-    if (sec < 60) return `${sec}s`;
-    const min = Math.floor(sec / 60);
-    const remSec = sec % 60;
-    if (min < 60) return `${min}m ${remSec}s`;
-    const hr = Math.floor(min / 60);
-    return `${hr}h ${min % 60}m`;
-  }
-  function formatKb(kb) {
-    if (!Number.isFinite(kb) || kb <= 0) return "0 KB";
-    if (kb < 1024) return `${Math.round(kb)} KB`;
-    if (kb < 1024 * 1024) return `${(kb / 1024).toFixed(1)} MB`;
-    return `${(kb / (1024 * 1024)).toFixed(2)} GB`;
-  }
-  function formatBytes(bytes) {
-    if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
-    if (bytes < 1024) return `${bytes} B`;
-    return formatKb(bytes / 1024);
-  }
-  function formatCompactNumber(n) {
-    if (!Number.isFinite(n)) return "0";
-    if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
-    if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
-    return String(n);
-  }
-  var AVATAR_PALETTE = [
-    "#2563eb",
-    "#0d9488",
-    "#16a34a",
-    "#ca8a04",
-    "#ea580c",
-    "#dc2626",
-    "#7c3aed",
-    "#0284c7",
-    "#4f46e5",
-    "#059669",
-    "#d97706",
-    "#be123c"
-  ];
-  function hashString(s) {
-    let h = 2166136261;
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return h >>> 0;
-  }
-  function avatarColor(name) {
-    return AVATAR_PALETTE[hashString(name.toLowerCase()) % AVATAR_PALETTE.length];
-  }
-  function initialsFor(name) {
-    const clean = String(name ?? "").trim().replace(/^@/, "");
-    if (!clean) return "?";
-    const parts = clean.split(/[\s._-]+/).filter(Boolean);
-    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-    return clean.slice(0, 2).toUpperCase();
-  }
-  function renderAvatarBadge(login, size = 20) {
-    const name = login || "unknown";
-    const bg = avatarColor(name);
-    return `<span class="gh-avatar" style="width:${size}px;height:${size}px;font-size:${Math.max(9, Math.round(size * 0.44))}px;background:${bg}" title="${escapeHtml(name)}">${escapeHtml(initialsFor(name))}</span>`;
-  }
-  function normalizeHexColor(hex, fallback = "#64748b") {
-    if (!hex) return fallback;
-    const clean = hex.trim().replace(/^#/, "");
-    if (/^[0-9a-fA-F]{6}$/.test(clean)) return `#${clean.toLowerCase()}`;
-    if (/^[0-9a-fA-F]{3}$/.test(clean)) {
-      return `#${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`.toLowerCase();
-    }
-    return fallback;
-  }
-  function renderLabelPill(name, hexColor) {
-    const hex = normalizeHexColor(hexColor, "#64748b");
-    return `<span class="gh-label" style="--lbl:${hex}">${escapeHtml(name)}</span>`;
-  }
-  function parsePriorityRules(raw) {
-    const text = typeof raw === "string" && raw.trim() ? raw : "urgent:urgent,p0:urgent,critical:urgent,high:high,p1:high,bug:medium,p2:medium,low:low,p3:low";
-    const out = [];
-    for (const part of text.split(",")) {
-      const [rawLabel, rawPrio] = part.split(":").map((x) => (x || "").trim().toLowerCase());
-      if (!rawLabel) continue;
-      if (rawPrio === "low" || rawPrio === "medium" || rawPrio === "high" || rawPrio === "urgent") {
-        out.push({ label: rawLabel, priority: rawPrio });
-      }
-    }
-    return out;
-  }
-  function resolveIssuePriority(labels, rules) {
-    const rank = { none: 0, low: 1, medium: 2, high: 3, urgent: 4 };
-    let best = "none";
-    const names = new Set(labels.map((l) => l.name.trim().toLowerCase()));
-    for (const r of rules) {
-      if (names.has(r.label) && rank[r.priority] > rank[best]) {
-        best = r.priority;
-      }
-    }
-    return best;
-  }
-  function isSafeHttpsUrl(raw) {
+  // plugins/github/src/authUi.ts
+  function isGitHubVerificationUri(raw) {
     if (!raw) return false;
     try {
       const u = new URL(raw);
-      return u.protocol === "https:" || u.protocol === "http:";
+      return u.protocol === "https:" && (u.hostname === "github.com" || u.hostname.endsWith(".github.com"));
     } catch {
       return false;
     }
   }
-  var LANGUAGE_COLOURS = {
-    TypeScript: "#3178c6",
-    JavaScript: "#f1e05a",
-    Python: "#3572a5",
-    Rust: "#dea584",
-    Go: "#00add8",
-    HTML: "#e34c26",
-    CSS: "#563d7c",
-    SCSS: "#c6538c",
-    Shell: "#89e051",
-    SQL: "#e38c00",
-    Java: "#b07219",
-    Kotlin: "#a97bff",
-    Swift: "#f05138",
-    Ruby: "#701516",
-    PHP: "#4f5d95",
-    "C++": "#f34b7d",
-    C: "#555555",
-    "C#": "#178600",
-    Vue: "#41b883",
-    Svelte: "#ff3e00",
-    Dart: "#00b4ab",
-    Markdown: "#083fa1",
-    Dockerfile: "#384d54",
-    YAML: "#cb171e",
-    JSON: "#292929"
-  };
-  function languageColour(lang) {
-    return LANGUAGE_COLOURS[lang] || avatarColor(lang);
-  }
-
-  // plugins/github/src/authUi.ts
   function mountGitHubAuthPanel(opts) {
     const { taro: taro2, gh: gh2, container } = opts;
     let active = null;
     let statusError = null;
     let busy = false;
     let includePrivate = true;
-    let clientId = "";
+    let clientId = DEFAULT_GITHUB_OAUTH_CLIENT_ID;
     let copiedBanner = false;
     let unmounted = false;
-    const copyViaHost = async (text) => {
-      try {
-        if (typeof taro2.ui.copyText === "function") {
-          const res = await taro2.ui.copyText(text);
-          if (res?.ok) return true;
-        }
-      } catch {
-      }
-      return false;
-    };
     const stopFlow = () => {
       if (active) {
         active.cancelled = true;
@@ -990,8 +1138,14 @@
     const notifyHeight = () => {
       opts.onHeightChange?.();
     };
-    const pollOnce = async (flow) => {
+    const pollOnce = async (flow, manual = false) => {
       if (flow.cancelled || unmounted || flow.polling) return;
+      const minWaitMs = manual ? 3e3 : flow.intervalSec * 1e3;
+      const elapsed = Date.now() - flow.lastPollAt;
+      if (flow.lastPollAt > 0 && elapsed < minWaitMs) {
+        schedulePoll(flow, Math.max(1e3, flow.intervalSec * 1e3 - elapsed));
+        return;
+      }
       if (flow.timer) {
         clearTimeout(flow.timer);
         flow.timer = null;
@@ -1003,6 +1157,7 @@
         return;
       }
       flow.polling = true;
+      flow.lastPollAt = Date.now();
       try {
         const res = await taro2.auth.pollDeviceFlow({
           flowId: flow.flowId,
@@ -1015,7 +1170,14 @@
           active = null;
           gh2.clearCache();
           await taro2.ui.toast("Signed in to GitHub.", "success");
-          await opts.onAuthorized();
+          try {
+            await opts.onAuthorized();
+          } catch (cbErr) {
+            if (!unmounted) {
+              statusError = cbErr instanceof Error ? cbErr.message : "Signed in, but refreshing GitHub data failed.";
+              render();
+            }
+          }
           return;
         }
         if (res.status === "pending") {
@@ -1041,59 +1203,66 @@
         flow.polling = false;
       }
     };
-    const schedulePoll = (flow) => {
+    const schedulePoll = (flow, delayMs) => {
       if (flow.cancelled || unmounted) return;
       if (flow.timer) clearTimeout(flow.timer);
       flow.timer = setTimeout(() => {
         void pollOnce(flow);
-      }, flow.intervalSec * 1e3);
+      }, delayMs ?? flow.intervalSec * 1e3);
     };
     const onReturnToTab = () => {
       if (document.visibilityState === "visible" && active && !active.cancelled) {
-        void pollOnce(active);
+        void pollOnce(active, false);
       }
     };
     document.addEventListener("visibilitychange", onReturnToTab);
     window.addEventListener("focus", onReturnToTab);
     const startFlow = async () => {
-      const cid = clientId.trim();
-      if (!cid) {
-        statusError = "No GitHub OAuth Client ID is configured. Set one under Advanced options or paste a Personal Access Token.";
-        render();
-        return;
-      }
       stopFlow();
       statusError = null;
       copiedBanner = false;
       busy = true;
       render();
       try {
+        const resolvedCid = (await gh2.getOAuthClientId()).trim();
+        if (unmounted) return;
+        clientId = resolvedCid;
+        if (!resolvedCid) {
+          busy = false;
+          statusError = "No GitHub OAuth Client ID is configured. Set one under Advanced options or paste a Personal Access Token.";
+          render();
+          return;
+        }
         const scope = includePrivate ? "repo read:user" : "public_repo read:user";
         const scopeLabel = includePrivate ? "private & public repos" : "public repos only";
         const started = await taro2.auth.startDeviceFlow({
           deviceCodeUrl: GITHUB_DEVICE_CODE_URL,
-          clientId: cid,
+          clientId: resolvedCid,
           scope,
           mode: "relay"
         });
         if (unmounted) return;
+        const safeUri = isGitHubVerificationUri(started.verificationUri) ? started.verificationUri : "https://github.com/login/device";
+        const safeCompleteUri = isGitHubVerificationUri(started.verificationUriComplete) ? started.verificationUriComplete : void 0;
         active = {
           flowId: started.flowId,
           userCode: started.userCode,
-          verificationUri: started.verificationUri,
-          verificationUriComplete: started.verificationUriComplete,
+          verificationUri: safeUri,
+          verificationUriComplete: safeCompleteUri,
           intervalSec: Math.max(5, started.interval || 5),
           expiresAt: Date.now() + (started.expiresIn || 900) * 1e3,
+          lastPollAt: Date.now(),
           scopeLabel,
           timer: null,
           polling: false,
           cancelled: false
         };
         busy = false;
-        copiedBanner = await copyViaHost(started.userCode);
+        copiedBanner = await copyTextViaHost(taro2.ui, started.userCode);
         render();
         schedulePoll(active);
       } catch (err) {
+        if (unmounted) return;
         busy = false;
         statusError = err instanceof Error ? err.message : "Could not start GitHub sign-in.";
         render();
@@ -1103,6 +1272,7 @@
       if (unmounted) return;
       const heading = opts.heading || "Connect GitHub";
       const subtitle = opts.subtitle || "Stored encrypted in your personal workspace only. Never shared with other workspace members.";
+      const usingCustomCid = Boolean(clientId && clientId !== DEFAULT_GITHUB_OAUTH_CLIENT_ID);
       if (active) {
         const flow = active;
         container.innerHTML = `
@@ -1123,7 +1293,7 @@
         </div>
       `;
         container.querySelector("#gh-copy-open")?.addEventListener("click", async () => {
-          const ok = await copyViaHost(flow.userCode);
+          const ok = await copyTextViaHost(taro2.ui, flow.userCode);
           if (ok) {
             copiedBanner = true;
             await taro2.ui.toast(`Copied ${flow.userCode}`, "info");
@@ -1131,7 +1301,7 @@
           await taro2.ui.openExternal(flow.verificationUriComplete || flow.verificationUri);
         });
         container.querySelector("#gh-check-now")?.addEventListener("click", () => {
-          if (active) void pollOnce(active);
+          if (active) void pollOnce(active, true);
         });
         container.querySelector("#gh-cancel-flow")?.addEventListener("click", () => {
           stopFlow();
@@ -1151,6 +1321,7 @@
             ${renderGitHubMarkSvg(15)}<span>${busy ? "Starting..." : "Sign in with GitHub"}</span>
           </button>
         </div>
+        ${usingCustomCid ? `<div class="taro-muted gh-small">Using personal custom OAuth Client ID: <code>${escapeHtml(clientId)}</code></div>` : ""}
         ${statusError ? `<div class="gh-alert gh-alert-danger">${escapeHtml(statusError)}</div>` : ""}
         <label class="gh-privacy-toggle">
           <input type="checkbox" id="gh-scope-private" ${includePrivate ? "checked" : ""} />
@@ -1190,10 +1361,14 @@
     const top = entries.slice(0, 7);
     const otherBytes = entries.slice(7).reduce((sum, [, b]) => sum + b, 0);
     if (otherBytes > 0) top.push(["Other", otherBytes]);
-    const segments = top.map(([lang, bytes]) => {
+    const rawWidths = top.map(([, bytes]) => Math.max(1.2, bytes / total * 100));
+    const widthSum = rawWidths.reduce((s, w) => s + w, 0);
+    const scale = widthSum > 100 ? 100 / widthSum : 1;
+    const segments = top.map(([lang, bytes], idx) => {
       const pct = bytes / total * 100;
+      const width = rawWidths[idx] * scale;
       const col = lang === "Other" ? "var(--taro-muted)" : languageColour(lang);
-      return `<span class="gh-lang-seg" style="width:${Math.max(1.2, pct).toFixed(2)}%;background:${col}" title="${escapeHtml(lang)}: ${pct.toFixed(1)}%"></span>`;
+      return `<span class="gh-lang-seg" style="width:${width.toFixed(2)}%;background:${col}" title="${escapeHtml(lang)}: ${pct.toFixed(1)}%"></span>`;
     }).join("");
     const legend = top.map(([lang, bytes]) => {
       const pct = (bytes / total * 100).toFixed(1);
@@ -1203,8 +1378,11 @@
     return `<div class="gh-lang-bar">${segments}</div><div class="gh-lang-legend">${legend}</div>`;
   }
   function synthesizeWeeklyActivityFromCommits(commits, weeksCount = 16, nowMs = Date.now()) {
-    const weekMs = 7 * 86400 * 1e3;
-    const startOfCurrentWeek = Math.floor(nowMs / weekMs) * weekMs;
+    const dayMs = 86400 * 1e3;
+    const weekMs = 7 * dayMs;
+    const nowDate = new Date(nowMs);
+    const startOfTodayUtc = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate());
+    const startOfCurrentWeek = startOfTodayUtc - nowDate.getUTCDay() * dayMs;
     const buckets = [];
     for (let i = weeksCount - 1; i >= 0; i--) {
       buckets.push({
@@ -1268,10 +1446,10 @@
     <div class="gh-weekday-grid">
       ${days.map((label, idx) => {
       const val = totals[idx];
-      const pct = Math.round(val / maxVal * 100);
+      const pct = val > 0 ? Math.max(4, Math.round(val / maxVal * 100)) : 0;
       return `
             <div class="gh-weekday-col" title="${label}: ${val} commit(s)">
-              <div class="gh-weekday-track"><div class="gh-weekday-fill" style="height:${Math.max(4, pct)}%"></div></div>
+              <div class="gh-weekday-track"><div class="gh-weekday-fill" style="height:${pct}%"></div></div>
               <span class="gh-weekday-label">${label}</span>
             </div>
           `;
@@ -1424,15 +1602,17 @@
     "while",
     "yield"
   ]);
-  var CODE_TOKEN_RE = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+  var CODE_TOKEN_RE_HASH = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+  var CODE_TOKEN_RE_NO_HASH = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
   function highlightCodeLine(line, langHint = "") {
     const lower = langHint.toLowerCase();
     const hashComments = lower === "py" || lower === "python" || lower === "sh" || lower === "bash" || lower === "yaml" || lower === "yml" || lower === "toml" || lower === "rb" || lower === "ruby";
+    const tokenRe = hashComments ? CODE_TOKEN_RE_HASH : CODE_TOKEN_RE_NO_HASH;
     let result = "";
     let lastIdx = 0;
-    CODE_TOKEN_RE.lastIndex = 0;
+    tokenRe.lastIndex = 0;
     let m;
-    while ((m = CODE_TOKEN_RE.exec(line)) !== null) {
+    while ((m = tokenRe.exec(line)) !== null) {
       if (m.index > lastIdx) {
         result += escapeHtml(line.slice(lastIdx, m.index));
       }
@@ -1448,7 +1628,7 @@
         cls = "gh-tok-kw";
       }
       result += cls ? `<span class="${cls}">${escapeHtml(tok)}</span>` : escapeHtml(tok);
-      lastIdx = CODE_TOKEN_RE.lastIndex;
+      lastIdx = tokenRe.lastIndex;
     }
     if (lastIdx < line.length) {
       result += escapeHtml(line.slice(lastIdx));
@@ -1480,9 +1660,11 @@
     return `<div class="gh-diff-wrap"><table class="gh-diff-table"><tbody>${htmlRows}</tbody></table>${truncated}</div>`;
   }
   function buildLocalUnifiedPatch(original, edited) {
-    const a = original.replace(/\r\n/g, "\n").split("\n");
-    const b = edited.replace(/\r\n/g, "\n").split("\n");
-    if (original === edited) return "";
+    const normA = original.replace(/\r\n/g, "\n");
+    const normB = edited.replace(/\r\n/g, "\n");
+    if (normA === normB) return "";
+    const a = normA.split("\n");
+    const b = normB.split("\n");
     let start = 0;
     while (start < a.length && start < b.length && a[start] === b[start]) start++;
     let endA = a.length - 1;
@@ -1788,7 +1970,7 @@
       });
       lanes = nextLanes;
     }
-    const capped = Math.min(globalMaxLanes, 8);
+    const capped = Math.min(globalMaxLanes, 14);
     for (const r of rows) {
       r.maxLanes = capped;
     }
@@ -1796,9 +1978,10 @@
   }
   function renderGraphRowSvg(row, rowHeight = 40, laneStep = 14) {
     const padX = 10;
-    const width = Math.max(28, padX * 2 + Math.max(0, row.maxLanes - 1) * laneStep);
+    const maxIdx = Math.max(0, Math.min(row.maxLanes, 14) - 1);
+    const width = Math.max(28, padX * 2 + maxIdx * laneStep);
     const midY = rowHeight / 2;
-    const xOf = (l) => padX + Math.min(l, 7) * laneStep;
+    const xOf = (l) => padX + Math.min(l, maxIdx) * laneStep;
     const paths = [];
     for (const e of row.edges) {
       const x1 = xOf(e.fromLane);
@@ -1823,7 +2006,7 @@
     }
     const cx = xOf(row.lane);
     const node = row.isMerge ? `<circle cx="${cx}" cy="${midY}" r="4.5" fill="var(--taro-surface)" stroke="${row.color}" stroke-width="2.2" />` : `<circle cx="${cx}" cy="${midY}" r="3.8" fill="${row.color}" stroke="var(--taro-surface)" stroke-width="1.5" />`;
-    return `<svg class="gh-graph-svg" width="${width}" height="${rowHeight}" viewBox="0 0 ${width} ${rowHeight}" aria-hidden="true">${paths.join("")}${node}</svg>`;
+    return `<svg class="gh-graph-svg" width="${width}" height="${rowHeight}" viewBox="0 0 ${width} ${rowHeight}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">${paths.join("")}${node}</svg>`;
   }
   function renderRefBadges(refs) {
     if (!refs.length) return "";
@@ -1834,42 +2017,60 @@
   }
 
   // plugins/github/src/logFormat.ts
+  var MAX_SCAN_CHARS = 75e4;
   function stripAnsi(raw) {
     return String(raw || "").replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r/g, "");
   }
   var ISO_PREFIX_RE = /^(\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})(?:\.\d+)?Z)\s?(.*)$/;
-  var ERROR_LINE_RE = /(^##\[error\]|\bFAIL\b|\bAssertionError\b|\berror TS\d+:|\bTypeError:|\bReferenceError:|\bSyntaxError:|Process completed with exit code [1-9]|npm ERR!|\bERR_ASSERTION\b|\bException\b|\bERROR\b)/;
-  var WARN_LINE_RE = /(^##\[warning\]|\bWARN(?:ING)?\b)/;
+  var ERROR_LINE_RE = /(^##\[error\]|\bFAIL\b|\bAssertionError\b|\berror TS\d+:|\bTypeError:|\bReferenceError:|\bSyntaxError:|Process completed with exit code [1-9]|npm ERR!|\bERR_ASSERTION\b|\bException:|^\s*ERROR[:\s])/i;
+  var WARN_LINE_RE = /(^##\[warning\]|^\s*WARN(?:ING)?[:\s])/;
   function parseWorkflowJobLogs(raw, maxLines = 360) {
-    const cleaned = stripAnsi(raw);
+    const input = String(raw || "");
+    let sliced = input;
+    let preTruncated = false;
+    if (input.length > MAX_SCAN_CHARS) {
+      preTruncated = true;
+      const tail = input.slice(-MAX_SCAN_CHARS);
+      const nl = tail.indexOf("\n");
+      sliced = nl >= 0 ? tail.slice(nl + 1) : tail;
+    }
+    const cleaned = stripAnsi(sliced);
     const rawLines = cleaned.split("\n");
     if (rawLines.length > 1 && rawLines[rawLines.length - 1] === "") rawLines.pop();
     const totalLines = rawLines.length;
-    const parsedAll = rawLines.map((line, i) => {
-      const m = ISO_PREFIX_RE.exec(line);
-      const ts = m ? m[2] : "";
-      const text = m ? m[3] : line;
-      let level = "normal";
-      if (text.startsWith("##[group]")) level = "group";
-      else if (ERROR_LINE_RE.test(text)) level = "error";
-      else if (WARN_LINE_RE.test(text)) level = "warn";
-      return {
-        lineNo: i + 1,
-        ts,
-        text: text.startsWith("##[group]") ? text.slice("##[group]".length) : text.replace(/^##\[(error|warning)\]/, ""),
-        level
-      };
-    });
+    const parsedAll = [];
     let errorCount = 0;
     let firstErrorIdx = -1;
-    for (let i = 0; i < parsedAll.length; i++) {
-      if (parsedAll[i].level === "error") {
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i];
+      const m = ISO_PREFIX_RE.exec(line);
+      const ts = m ? m[2] : "";
+      const rawText = m ? m[3] : line;
+      if (rawText === "##[endgroup]") continue;
+      let level = "normal";
+      let text = rawText;
+      if (rawText.startsWith("##[group]")) {
+        level = "group";
+        text = rawText.slice("##[group]".length);
+      } else if (rawText.startsWith("##[command]")) {
+        level = "group";
+        text = `$ ${rawText.slice("##[command]".length)}`;
+      } else if (ERROR_LINE_RE.test(rawText) && !/\b0\s+errors?\b/i.test(rawText)) {
+        level = "error";
+        text = rawText.replace(/^##\[error\]/, "");
+      } else if (WARN_LINE_RE.test(rawText)) {
+        level = "warn";
+        text = rawText.replace(/^##\[warning\]/, "");
+      }
+      const idx = parsedAll.length;
+      parsedAll.push({ lineNo: i + 1, ts, text, level });
+      if (level === "error") {
         errorCount++;
-        if (firstErrorIdx === -1) firstErrorIdx = i;
+        if (firstErrorIdx === -1) firstErrorIdx = idx;
       }
     }
     let lines = parsedAll;
-    let truncated = false;
+    let truncated = preTruncated;
     if (parsedAll.length > maxLines) {
       truncated = true;
       const tailCount = Math.floor(maxLines * 0.65);
@@ -1877,19 +2078,49 @@
       if (firstErrorIdx >= 0 && firstErrorIdx < tailStart) {
         const errWinStart = Math.max(0, firstErrorIdx - 12);
         const errWinEnd = Math.min(tailStart, errWinStart + (maxLines - tailCount));
+        const out = [];
+        if (errWinStart > 0) {
+          out.push({
+            lineNo: -1,
+            ts: "",
+            text: `... ${errWinStart} earlier line(s) omitted ...`,
+            level: "group"
+          });
+        }
+        out.push(...parsedAll.slice(errWinStart, errWinEnd));
+        const middleGap = tailStart - errWinEnd;
+        if (middleGap > 0) {
+          out.push({
+            lineNo: -1,
+            ts: "",
+            text: `... ${middleGap} intermediate line(s) omitted ...`,
+            level: "group"
+          });
+        }
+        out.push(...parsedAll.slice(tailStart));
+        lines = out;
+      } else {
+        const omitted = parsedAll.length - maxLines;
         lines = [
-          ...parsedAll.slice(errWinStart, errWinEnd),
           {
             lineNo: -1,
             ts: "",
-            text: `... ${tailStart - errWinEnd} intermediate lines omitted ...`,
+            text: `... ${omitted} earlier line(s) omitted ...`,
             level: "group"
           },
-          ...parsedAll.slice(tailStart)
+          ...parsedAll.slice(parsedAll.length - maxLines)
         ];
-      } else {
-        lines = parsedAll.slice(parsedAll.length - maxLines);
       }
+    } else if (preTruncated && parsedAll.length > 0) {
+      lines = [
+        {
+          lineNo: -1,
+          ts: "",
+          text: "... earlier log output truncated for performance ...",
+          level: "group"
+        },
+        ...parsedAll
+      ];
     }
     return {
       lines,
@@ -1991,6 +2222,15 @@
   ]);
   var VOID_TAGS = /* @__PURE__ */ new Set(["br", "hr", "img"]);
   var STRIP_CONTENT_TAGS = /* @__PURE__ */ new Set(["script", "style", "iframe", "object", "embed", "svg", "noscript"]);
+  function decodeHtmlEntities(raw) {
+    return raw.replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 1114111 ? String.fromCodePoint(cp) : "";
+    }).replace(/&#(\d+);/g, (_m, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 1114111 ? String.fromCodePoint(cp) : "";
+    }).replace(/&amp;/gi, "&");
+  }
   function parseHtmlAttrs(rawAttrs) {
     const attrs = {};
     const re = /([a-zA-Z][a-zA-Z0-9:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
@@ -1998,16 +2238,16 @@
     while ((m = re.exec(rawAttrs)) !== null) {
       const key = m[1].toLowerCase();
       const val = m[2] ?? m[3] ?? m[4] ?? "";
-      attrs[key] = val;
+      attrs[key] = decodeHtmlEntities(val);
     }
     return attrs;
   }
   function isRelativeRepoImage(src) {
     const s = src.trim();
     if (!s || /^(?:https?:|data:|javascript:|mailto:|#)/i.test(s)) return false;
-    return /\.(?:png|jpe?g|gif|webp|svg)(?:[?#].*)?$/i.test(s);
+    return /\.(?:png|jpe?g|gif|webp|svg|ico)(?:[?#].*)?$/i.test(s);
   }
-  function renderImageToken(srcRaw, altRaw, widthRaw, heightRaw) {
+  function renderImageToken(srcRaw, altRaw, widthRaw, heightRaw, insideLink = false) {
     const src = srcRaw.trim();
     const alt = altRaw.trim() || "Image";
     const wNum = widthRaw ? Number(String(widthRaw).replace(/px$/i, "")) : NaN;
@@ -2018,39 +2258,56 @@
       const cleanPath = src.replace(/^\.?\//, "");
       return `<span class="gh-repo-img-slot" data-repo-img="${escapeHtml(cleanPath)}" data-img-alt="${escapeHtml(alt)}"${wAttr}${hAttr}>${escapeHtml(alt)}</span>`;
     }
-    if (isSafeHttpsUrl(src)) {
+    if (!insideLink && isSafeHttpsUrl(src)) {
       return `<a href="#" class="gh-ext-link gh-img-badge" data-ext-url="${escapeHtml(src)}">[img: ${escapeHtml(alt)}]</a>`;
     }
     return `<span class="gh-img-badge">[img: ${escapeHtml(alt)}]</span>`;
   }
-  function renderSanitisedHtmlTag(rawTag) {
+  function renderSanitisedHtmlTag(rawTag, stack) {
     if (rawTag.startsWith("<!--")) return "";
     const m = /^<\s*(\/)?\s*([a-zA-Z0-9]+)([\s\S]*?)(\/)?\s*>$/.exec(rawTag);
     if (!m) return escapeHtml(rawTag);
     const isClose = Boolean(m[1]);
     const tag = m[2].toLowerCase();
     const attrStr = m[3] || "";
+    const isSelfClosing = Boolean(m[4]);
     if (tag === "source") return "";
-    if (!ALLOWED_HTML_TAGS.has(tag)) {
-      return "";
-    }
+    if (!ALLOWED_HTML_TAGS.has(tag)) return "";
     if (isClose) {
       if (VOID_TAGS.has(tag)) return "";
-      return `</${tag === "center" ? "div" : tag}>`;
+      let idx = -1;
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].sourceTag === tag) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx === -1) return "";
+      let closed = "";
+      while (stack.length > idx) {
+        const top = stack.pop();
+        closed += `</${top.emitTag}>`;
+      }
+      return closed;
     }
     const attrs = parseHtmlAttrs(attrStr);
     if (tag === "img") {
-      return renderImageToken(attrs.src || "", attrs.alt || attrs.title || "", attrs.width, attrs.height);
+      const insideLink = stack.some((e) => e.emitTag === "a");
+      return renderImageToken(attrs.src || "", attrs.alt || attrs.title || "", attrs.width, attrs.height, insideLink);
     }
     if (tag === "a") {
       const href = (attrs.href || "").trim();
-      if (isSafeHttpsUrl(href)) {
-        return `<a href="#" class="gh-ext-link" data-ext-url="${escapeHtml(href)}">`;
+      const insideLink = stack.some((e) => e.emitTag === "a");
+      if (isSafeHttpsUrl(href) && !insideLink) {
+        if (!isSelfClosing) stack.push({ sourceTag: "a", emitTag: "a" });
+        return isSelfClosing ? `<a href="#" class="gh-ext-link" data-ext-url="${escapeHtml(href)}"></a>` : `<a href="#" class="gh-ext-link" data-ext-url="${escapeHtml(href)}">`;
       }
-      return '<span class="gh-dead-link">';
+      if (!isSelfClosing) stack.push({ sourceTag: "a", emitTag: "span" });
+      return isSelfClosing ? '<span class="gh-dead-link"></span>' : '<span class="gh-dead-link">';
     }
     if (tag === "center") {
-      return '<div class="gh-align-center">';
+      if (!isSelfClosing) stack.push({ sourceTag: "center", emitTag: "div" });
+      return isSelfClosing ? '<div class="gh-align-center"></div>' : '<div class="gh-align-center">';
     }
     const outAttrs = [];
     const align = (attrs.align || "").toLowerCase();
@@ -2076,6 +2333,8 @@
     }
     const attrPart = outAttrs.length ? ` ${outAttrs.join(" ")}` : "";
     if (VOID_TAGS.has(tag)) return `<${tag}${attrPart} />`;
+    if (isSelfClosing) return `<${tag}${attrPart}></${tag}>`;
+    stack.push({ sourceTag: tag, emitTag: tag });
     return `<${tag}${attrPart}>`;
   }
   function stripDangerousHtmlBlocks(raw) {
@@ -2088,27 +2347,50 @@
     }
     return s;
   }
-  function renderMarkdownInlineText(seg) {
-    let s = escapeHtml(seg);
-    s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (_m, alt, url) => {
-      return renderImageToken(url, alt);
-    });
-    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, text, url) => {
-      if (isSafeHttpsUrl(url)) {
-        return `<a href="#" class="gh-ext-link" data-ext-url="${escapeHtml(url)}">${text}</a>`;
+  function renderMarkdownInlineText(seg, insideLink = false) {
+    const tokens = [];
+    const stash = (html) => {
+      const idx = tokens.length;
+      tokens.push(html);
+      return `\0T${idx}\0`;
+    };
+    let s = seg;
+    s = s.replace(
+      /\[\s*!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g,
+      (_m, alt, imgUrl, linkUrl) => {
+        const imgHtml = renderImageToken(imgUrl, alt, void 0, void 0, true);
+        if (!insideLink && isSafeHttpsUrl(linkUrl)) {
+          return stash(`<a href="#" class="gh-ext-link" data-ext-url="${escapeHtml(linkUrl)}">${imgHtml}</a>`);
+        }
+        return stash(imgHtml);
       }
-      return text;
+    );
+    s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_m, alt, url) => {
+      return stash(renderImageToken(url, alt, void 0, void 0, insideLink));
     });
-    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    s = s.replace(/__([^_]+)__/g, "<strong>$1</strong>");
-    s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
-    s = s.replace(/(^|[\s(])\*([^*]+)\*(?=[\s).,!?:;]|$)/g, "$1<em>$2</em>");
-    s = s.replace(/(^|[\s(>])(https:\/\/[^\s<)]+)/g, (_m, pre, url) => {
-      return `${pre}<a href="#" class="gh-ext-link" data-ext-url="${url}">${url}</a>`;
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_m, text, url) => {
+      const labelHtml = escapeHtml(text);
+      if (!insideLink && isSafeHttpsUrl(url)) {
+        return stash(`<a href="#" class="gh-ext-link" data-ext-url="${escapeHtml(url)}">${labelHtml}</a>`);
+      }
+      return stash(labelHtml);
     });
-    return s;
+    if (!insideLink) {
+      s = s.replace(/(^|[\s(])(https:\/\/[^\s<)"']+)/g, (_m, pre, url) => {
+        const cleanUrl = url.replace(/[.,!?:;]+$/, "");
+        const trail = url.slice(cleanUrl.length);
+        if (!isSafeHttpsUrl(cleanUrl)) return `${pre}${url}`;
+        return `${pre}${stash(`<a href="#" class="gh-ext-link" data-ext-url="${escapeHtml(cleanUrl)}">${escapeHtml(cleanUrl)}</a>`)}${trail}`;
+      });
+    }
+    let out = escapeHtml(s);
+    out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    out = out.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+    out = out.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+    out = out.replace(/(^|[\s(])\*([^*]+)\*(?=[\s).,!?:;]|$)/g, "$1<em>$2</em>");
+    return out.replace(/\u0000T(\d+)\u0000/g, (_m, idx) => tokens[Number(idx)] ?? "");
   }
-  function renderInline(raw) {
+  function renderInline(raw, stack) {
     const codeSegments = raw.split(/(`[^`]+`)/g);
     return codeSegments.map((seg) => {
       if (seg.startsWith("`") && seg.endsWith("`") && seg.length >= 2) {
@@ -2121,32 +2403,60 @@
       let m;
       while ((m = htmlRe.exec(cleaned)) !== null) {
         if (m.index > lastIdx) {
-          out += renderMarkdownInlineText(cleaned.slice(lastIdx, m.index));
+          const insideLink = stack.some((e) => e.emitTag === "a");
+          out += renderMarkdownInlineText(cleaned.slice(lastIdx, m.index), insideLink);
         }
-        out += renderSanitisedHtmlTag(m[0]);
+        out += renderSanitisedHtmlTag(m[0], stack);
         lastIdx = htmlRe.lastIndex;
       }
       if (lastIdx < cleaned.length) {
-        out += renderMarkdownInlineText(cleaned.slice(lastIdx));
+        const insideLink = stack.some((e) => e.emitTag === "a");
+        out += renderMarkdownInlineText(cleaned.slice(lastIdx), insideLink);
       }
       return out;
     }).join("");
   }
+  function splitTableRow(row) {
+    const trimmed = row.trim().replace(/^\|/, "").replace(/\|$/, "");
+    const cells = [];
+    let cur = "";
+    let inCode = false;
+    for (let i = 0; i < trimmed.length; i++) {
+      const ch = trimmed[i];
+      if (ch === "`") {
+        inCode = !inCode;
+        cur += ch;
+      } else if (ch === "\\" && trimmed[i + 1] === "|") {
+        cur += "|";
+        i++;
+      } else if (ch === "|" && !inCode) {
+        cells.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    cells.push(cur.trim());
+    return cells;
+  }
   var BLOCK_HTML_START_RE = /^\s*<(?:p|div|center|h[1-6]|details|summary|table|thead|tbody|tr|ul|ol|blockquote|hr|picture|br)\b/i;
   function renderMarkdown(markdown) {
-    const src = stripDangerousHtmlBlocks(String(markdown ?? "").replace(/\r\n/g, "\n")).trim();
+    const src = String(markdown ?? "").replace(/\r\n/g, "\n").trim();
     if (!src) return '<p class="taro-muted">No description provided.</p>';
     const lines = src.split("\n");
     const out = [];
+    const htmlStack = [];
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
-      const fence = /^```([A-Za-z0-9_+-]*)/.exec(line.trim());
+      const fence = /^(`{3,}|~{3,})([A-Za-z0-9_+-]*)/.exec(line.trim());
       if (fence) {
-        const lang = fence[1] || "";
+        const fenceChars = fence[1];
+        const lang = fence[2] || "";
+        const closeRe = new RegExp(`^${fenceChars[0]}{${fenceChars.length},}\\s*$`);
         const codeLines = [];
         i++;
-        while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        while (i < lines.length && !closeRe.test(lines[i].trim())) {
           codeLines.push(lines[i]);
           i++;
         }
@@ -2159,6 +2469,23 @@
         i++;
         continue;
       }
+      const dangerousBlockOpen = /^\s*(?:<!--|<\s*(script|style|iframe|object|embed|svg|noscript)\b)/i.exec(line);
+      if (dangerousBlockOpen) {
+        const isComment = line.trim().startsWith("<!--");
+        const endRe = isComment ? /-->/ : new RegExp(`<\\/\\s*${dangerousBlockOpen[1]}\\s*>`, "i");
+        if (endRe.test(line)) {
+          const cleanedLine = stripDangerousHtmlBlocks(line).trim();
+          if (cleanedLine) out.push(renderInline(cleanedLine, htmlStack));
+          i++;
+          continue;
+        }
+        i++;
+        while (i < lines.length && !endRe.test(lines[i])) {
+          i++;
+        }
+        if (i < lines.length) i++;
+        continue;
+      }
       if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(line.trim())) {
         out.push('<hr class="gh-md-hr" />');
         i++;
@@ -2167,7 +2494,7 @@
       const heading = /^(#{1,6})\s+(.*)$/.exec(line);
       if (heading) {
         const level = Math.min(6, Math.max(1, heading[1].length));
-        out.push(`<h${level} class="gh-md-h gh-md-h${level}">${renderInline(heading[2].trim())}</h${level}>`);
+        out.push(`<h${level} class="gh-md-h gh-md-h${level}">${renderInline(heading[2].trim(), htmlStack)}</h${level}>`);
         i++;
         continue;
       }
@@ -2176,7 +2503,7 @@
         const tagName = openBlockMatch[1].toLowerCase();
         const closeRe = new RegExp(`<\\/\\s*${tagName}\\s*>`, "i");
         if (closeRe.test(line)) {
-          out.push(renderInline(line));
+          out.push(renderInline(line, htmlStack));
           i++;
           continue;
         }
@@ -2190,11 +2517,12 @@
           }
           i++;
         }
-        out.push(renderInline(chunk.join(" ")));
+        out.push(renderInline(chunk.join(" "), htmlStack));
         continue;
       }
       if (BLOCK_HTML_START_RE.test(line) || /^\s*<\/(?:p|div|center|h[1-6]|details|summary|table|thead|tbody|tr|ul|ol|blockquote|picture)\s*>\s*$/i.test(line)) {
-        out.push(renderInline(line));
+        const rendered = renderInline(line, htmlStack);
+        if (rendered) out.push(rendered);
         i++;
         continue;
       }
@@ -2209,24 +2537,23 @@
           const kind = alertMatch[1].toLowerCase();
           const bodyText = quoteLines.slice(1).join(" ");
           out.push(
-            `<div class="gh-md-alert gh-md-alert-${kind}"><div class="gh-md-alert-title">${alertMatch[1].toUpperCase()}</div><div>${renderInline(bodyText)}</div></div>`
+            `<div class="gh-md-alert gh-md-alert-${kind}"><div class="gh-md-alert-title">${alertMatch[1].toUpperCase()}</div><div>${renderInline(bodyText, htmlStack)}</div></div>`
           );
         } else {
-          out.push(`<blockquote class="gh-md-quote">${renderInline(quoteLines.join(" "))}</blockquote>`);
+          out.push(`<blockquote class="gh-md-quote">${renderInline(quoteLines.join(" "), htmlStack)}</blockquote>`);
         }
         continue;
       }
       if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
-        const splitRow = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
-        const headers = splitRow(line);
+        const headers = splitTableRow(line);
         i += 2;
         const bodyRows = [];
         while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
-          bodyRows.push(splitRow(lines[i]));
+          bodyRows.push(splitTableRow(lines[i]));
           i++;
         }
-        const ths = headers.map((h) => `<th>${renderInline(h)}</th>`).join("");
-        const trs = bodyRows.map((row) => `<tr>${headers.map((_h, idx) => `<td>${renderInline(row[idx] || "")}</td>`).join("")}</tr>`).join("");
+        const ths = headers.map((h) => `<th>${renderInline(h, htmlStack)}</th>`).join("");
+        const trs = bodyRows.map((row) => `<tr>${headers.map((_h, idx) => `<td>${renderInline(row[idx] || "", htmlStack)}</td>`).join("")}</tr>`).join("");
         out.push(`<div class="gh-table-scroll"><table class="gh-md-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`);
         continue;
       }
@@ -2237,9 +2564,9 @@
           const task = /^\[([ xX])\]\s+(.*)$/.exec(body);
           if (task) {
             const checked = task[1].toLowerCase() === "x";
-            items.push(`<li class="gh-md-task"><span class="gh-md-check ${checked ? "is-done" : ""}">${checked ? "✓" : ""}</span><span>${renderInline(task[2])}</span></li>`);
+            items.push(`<li class="gh-md-task"><span class="gh-md-check ${checked ? "is-done" : ""}">${checked ? "✓" : ""}</span><span>${renderInline(task[2], htmlStack)}</span></li>`);
           } else {
-            items.push(`<li>${renderInline(body)}</li>`);
+            items.push(`<li>${renderInline(body, htmlStack)}</li>`);
           }
           i++;
         }
@@ -2250,19 +2577,27 @@
         const items = [];
         while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
           const body = lines[i].replace(/^\s*\d+\.\s+/, "");
-          items.push(`<li>${renderInline(body)}</li>`);
+          items.push(`<li>${renderInline(body, htmlStack)}</li>`);
           i++;
         }
         out.push(`<ol class="gh-md-list">${items.join("")}</ol>`);
         continue;
       }
       const para = [];
-      while (i < lines.length && lines[i].trim() && !/^```/.test(lines[i].trim()) && !/^#{1,6}\s+/.test(lines[i]) && !BLOCK_HTML_START_RE.test(lines[i]) && !/^\s*[-*+]\s+/.test(lines[i]) && !/^\s*\d+\.\s+/.test(lines[i]) && !lines[i].trim().startsWith(">")) {
+      while (i < lines.length && lines[i].trim() && !/^(?:`{3,}|~{3,})/.test(lines[i].trim()) && !/^#{1,6}\s+/.test(lines[i]) && !BLOCK_HTML_START_RE.test(lines[i]) && !/^\s*[-*+]\s+/.test(lines[i]) && !/^\s*\d+\.\s+/.test(lines[i]) && !lines[i].trim().startsWith(">")) {
         para.push(lines[i].trim());
         i++;
       }
-      out.push(`<p class="gh-md-p">${renderInline(para.join(" "))}</p>`);
+      const renderedPara = renderInline(para.join(" "), htmlStack);
+      if (renderedPara) {
+        out.push(`<p class="gh-md-p">${renderedPara}</p>`);
+      }
     }
+    let unclosed = "";
+    while (htmlStack.length > 0) {
+      unclosed += `</${htmlStack.pop().emitTag}>`;
+    }
+    if (unclosed) out.push(unclosed);
     return `<div class="gh-md">${out.join("")}</div>`;
   }
 
@@ -2327,7 +2662,14 @@
     return `Private GitHub repository: ${repoFullName(owner, repo)} (sign in with GitHub to view)`;
   }
   function buildPrivateRepoSyncWarning(fullName, targetLabel) {
-    return `${fullName} is a private GitHub repository. Syncing will copy issue titles and links into this shared workspace's ${targetLabel}, where other members who can view that item will be able to see them. Continue?`;
+    return `${fullName} is a private GitHub repository. Continuing will copy repository content into this shared workspace's ${targetLabel}, where other members who can view that item will be able to see it. Continue?`;
+  }
+  async function confirmPrivateWorkspaceExport(taro2, opts) {
+    if (!opts.isPrivate) return true;
+    if (taro2.context.isPersonalWorkspace) return true;
+    if (opts.allowOptIn) return true;
+    if (opts.interactive === false) return false;
+    return taro2.ui.confirm(buildPrivateRepoSyncWarning(opts.fullName, opts.targetLabel));
   }
 
   // plugins/github/src/sync.ts
@@ -2339,6 +2681,50 @@
   var STORAGE_ALERT_SEEN_KEY = "github_alert_seen_v1";
   var WARM_CACHE_PREFIX = "github_warm_v1:";
   var WARM_CACHE_MAX_AGE_MS = 1e3 * 60 * 60 * 12;
+  var taskSyncInFlight = null;
+  var calSyncInFlight = null;
+  function taskSyncKey(listId, fullName, num) {
+    return `${listId}:${fullName.toLowerCase()}#${num}`;
+  }
+  function findTaskSyncEntry(syncMap, listId, fullName, num) {
+    const normKey = taskSyncKey(listId, fullName, num);
+    if (syncMap[normKey]) return { key: normKey, record: syncMap[normKey] };
+    const exactLegacy = `${listId}:${fullName}#${num}`;
+    if (syncMap[exactLegacy]) return { key: exactLegacy, record: syncMap[exactLegacy] };
+    const targetLower = fullName.toLowerCase();
+    for (const [k, rec] of Object.entries(syncMap)) {
+      if (rec.listId === listId && rec.number === num && rec.repo.toLowerCase() === targetLower) {
+        return { key: k, record: rec };
+      }
+    }
+    return null;
+  }
+  function calSyncKey(calendarId, fullName, kind, id) {
+    return `${calendarId}:${fullName.toLowerCase()}:${kind}:${id}`;
+  }
+  function escapeSheetTextCell(value) {
+    const s = String(value ?? "");
+    if (/^[=+\-@\t\r]/.test(s)) return `'${s}`;
+    return s;
+  }
+  async function clearAllGitHubUserCaches(taro2, gh2) {
+    gh2.clearCache();
+    await Promise.all([
+      taro2.storage.user.delete(STORAGE_INBOX_CACHE_KEY).catch(() => {
+      }),
+      taro2.storage.user.delete(STORAGE_ALERT_SEEN_KEY).catch(() => {
+      }),
+      taro2.storage.user.delete(STORAGE_LAST_SYNC_KEY).catch(() => {
+      })
+    ]);
+    try {
+      const keys = await taro2.storage.user.list();
+      const warmKeys = keys.filter((k) => k.startsWith(WARM_CACHE_PREFIX));
+      await Promise.all(warmKeys.map((k) => taro2.storage.user.delete(k).catch(() => {
+      })));
+    } catch {
+    }
+  }
   async function loadWarmRepoCache(taro2, owner, repo) {
     try {
       const cached = await taro2.storage.user.get(`${WARM_CACHE_PREFIX}${owner}/${repo}`.toLowerCase());
@@ -2439,12 +2825,16 @@
   async function syncIssueToTaskList(taro2, listId, owner, repo, issue, opts = {}) {
     const fullName = repoFullName(owner, repo);
     const isPr = Boolean(issue.pull_request);
-    const key = `${listId}:${fullName}#${issue.number}`;
+    const normKey = taskSyncKey(listId, fullName, issue.number);
     const syncMap = opts.syncMap || (await taro2.storage.workspace.get(STORAGE_TASK_MAP_KEY) || {});
     const sectionCache = opts.sectionCache || /* @__PURE__ */ new Map();
-    const wsCfg = await taro2.config.getWorkspace();
-    const priorityRules = opts.priorityRules || parsePriorityRules(wsCfg.priority_labels);
-    const sectionMode = opts.sectionMode ?? String(wsCfg.sync_section_mode || "repo");
+    let priorityRules = opts.priorityRules;
+    let sectionMode = opts.sectionMode;
+    if (!priorityRules || sectionMode === void 0) {
+      const wsCfg = await taro2.config.getWorkspace();
+      priorityRules = priorityRules || parsePriorityRules(wsCfg.priority_labels);
+      sectionMode = sectionMode ?? String(wsCfg.sync_section_mode || "repo");
+    }
     let sectionName = "";
     if (sectionMode === "repo") sectionName = fullName;
     else if (sectionMode === "milestone") sectionName = issue.milestone?.title || "No milestone";
@@ -2463,8 +2853,10 @@
 ${issue.body.slice(0, 400)}` : "";
     const description = `${fullName}#${issue.number}
 ${issue.html_url}${bodySnippet}`;
-    const existing = syncMap[key];
-    if (existing) {
+    const found = findTaskSyncEntry(syncMap, listId, fullName, issue.number);
+    if (found) {
+      const existing = found.record;
+      const stateChanged = existing.state !== issue.state;
       try {
         await taro2.workspace.tasks.update(listId, existing.taskId, {
           title,
@@ -2474,15 +2866,26 @@ ${issue.html_url}${bodySnippet}`;
           sectionId,
           labels
         });
-        await taro2.workspace.tasks.complete(listId, existing.taskId, issue.state === "closed");
-        syncMap[key] = {
+        if (found.key !== normKey) delete syncMap[found.key];
+        syncMap[normKey] = {
           ...existing,
+          repo: fullName,
           state: issue.state,
           updatedAt: issue.updated_at
         };
-        if (!opts.syncMap) await taro2.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+        if (stateChanged) {
+          await taro2.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+          await taro2.workspace.tasks.complete(listId, existing.taskId, issue.state === "closed");
+        } else if (!opts.syncMap) {
+          await taro2.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+        }
         return "updated";
-      } catch {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        if (msg && !/not found|missing|deleted/i.test(msg)) {
+          throw err;
+        }
+        if (found.key !== normKey) delete syncMap[found.key];
       }
     }
     const created = await taro2.workspace.tasks.add(listId, {
@@ -2493,10 +2896,7 @@ ${issue.html_url}${bodySnippet}`;
       sectionId,
       labels
     });
-    if (issue.state === "closed") {
-      await taro2.workspace.tasks.complete(listId, created.id, true);
-    }
-    syncMap[key] = {
+    syncMap[normKey] = {
       taskId: created.id,
       listId,
       repo: fullName,
@@ -2505,203 +2905,211 @@ ${issue.html_url}${bodySnippet}`;
       state: issue.state,
       updatedAt: issue.updated_at
     };
-    if (!opts.syncMap) await taro2.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+    if (issue.state === "closed") {
+      await taro2.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+      await taro2.workspace.tasks.complete(listId, created.id, true);
+    } else if (!opts.syncMap) {
+      await taro2.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+    }
     return "created";
   }
   async function syncReposToTaskList(taro2, gh2, opts = {}) {
-    const wsCfg = await taro2.config.getWorkspace();
-    const listId = opts.listId || (typeof wsCfg.target_tasklist === "string" ? wsCfg.target_tasklist : "");
-    if (!listId) {
-      throw new Error("Select a Target Task List in GitHub plugin settings first.");
-    }
-    const isPersonal = Boolean(taro2.context.isPersonalWorkspace);
-    const includePrs = Boolean(wsCfg.sync_include_prs);
-    const sectionMode = String(wsCfg.sync_section_mode || "repo");
-    const priorityRules = parsePriorityRules(wsCfg.priority_labels);
-    const targets = [];
-    if (opts.onlyRepo) {
-      targets.push(opts.onlyRepo);
-    } else {
+    if (taskSyncInFlight) return taskSyncInFlight;
+    const run = async () => {
+      if (!taro2.context.canEdit) {
+        throw new Error("You need edit permissions in this workspace to sync GitHub issues.");
+      }
+      const wsCfg = await taro2.config.getWorkspace();
+      const listId = opts.listId || (typeof wsCfg.target_tasklist === "string" ? wsCfg.target_tasklist : "");
+      if (!listId) {
+        throw new Error("Select a Target Task List in GitHub plugin settings first.");
+      }
+      const includePrs = Boolean(wsCfg.sync_include_prs);
+      const sectionMode = String(wsCfg.sync_section_mode || "repo");
+      const priorityRules = parsePriorityRules(wsCfg.priority_labels);
       const wsRepos = await listWorkspaceRepoItems(taro2);
-      for (const r of wsRepos) {
-        targets.push({ owner: r.owner, repo: r.repo, allowPrivate: Boolean(r.config.allowPrivateWorkspaceSync) });
+      const targets = [];
+      if (opts.onlyRepo) {
+        const slugLower = repoFullName(opts.onlyRepo.owner, opts.onlyRepo.repo).toLowerCase();
+        const matched = wsRepos.find((r) => r.fullName.toLowerCase() === slugLower);
+        targets.push({
+          owner: opts.onlyRepo.owner,
+          repo: opts.onlyRepo.repo,
+          allowPrivate: Boolean(matched?.config.allowPrivateWorkspaceSync)
+        });
+      } else {
+        for (const r of wsRepos) {
+          targets.push({ owner: r.owner, repo: r.repo, allowPrivate: Boolean(r.config.allowPrivateWorkspaceSync) });
+        }
+        if (targets.length === 0 && typeof wsCfg.default_repo === "string") {
+          const parsed = parseRepoSpec(wsCfg.default_repo);
+          if (parsed) targets.push(parsed);
+        }
       }
-      if (targets.length === 0 && typeof wsCfg.default_repo === "string") {
-        const parsed = parseRepoSpec(wsCfg.default_repo);
-        if (parsed) targets.push(parsed);
+      if (targets.length === 0) {
+        throw new Error("Add a GitHub Repository item or set a Default repository in settings first.");
       }
-    }
-    if (targets.length === 0) {
-      throw new Error("Add a GitHub Repository item or set a Default repository in settings first.");
-    }
-    const syncMap = await taro2.storage.workspace.get(STORAGE_TASK_MAP_KEY) || {};
-    const sectionCache = /* @__PURE__ */ new Map();
-    let created = 0;
-    let updated = 0;
-    let skippedPrivate = 0;
-    let reposSynced = 0;
-    for (const target of targets) {
-      let repoMeta;
-      try {
-        repoMeta = await gh2.getRepo(target.owner, target.repo);
-      } catch (err) {
-        if (err instanceof GitHubApiError && (err.isNotFound || err.isAuthError)) continue;
-        throw err;
-      }
-      if (repoMeta.private && !isPersonal && !target.allowPrivate) {
-        if (opts.interactive) {
-          const ok = await taro2.ui.confirm(buildPrivateRepoSyncWarning(repoMeta.full_name, "Task List"));
-          if (!ok) {
-            skippedPrivate++;
-            continue;
-          }
-        } else {
+      const syncMap = await taro2.storage.workspace.get(STORAGE_TASK_MAP_KEY) || {};
+      const sectionCache = /* @__PURE__ */ new Map();
+      let created = 0;
+      let updated = 0;
+      let skippedPrivate = 0;
+      let reposSynced = 0;
+      for (const target of targets) {
+        let repoMeta;
+        try {
+          repoMeta = await gh2.getRepo(target.owner, target.repo);
+        } catch (err) {
+          if (err instanceof GitHubApiError && (err.isNotFound || err.isAuthError || err.isForbidden)) continue;
+          throw err;
+        }
+        const allowed = await confirmPrivateWorkspaceExport(taro2, {
+          isPrivate: repoMeta.private,
+          fullName: repoMeta.full_name,
+          targetLabel: "Task List",
+          allowOptIn: target.allowPrivate,
+          interactive: Boolean(opts.interactive)
+        });
+        if (!allowed) {
           skippedPrivate++;
           continue;
         }
+        const canonOwner = repoMeta.owner.login;
+        const canonRepo = repoMeta.name;
+        const canonLower = repoMeta.full_name.toLowerCase();
+        const rawOpen = await gh2.paginate(
+          `/repos/${encodeURIComponent(canonOwner)}/${encodeURIComponent(canonRepo)}/issues?state=open&sort=updated&direction=desc&per_page=50`,
+          4
+        );
+        const openFiltered = rawOpen.filter((it) => includePrs || !it.pull_request);
+        const seenNumbers = /* @__PURE__ */ new Set();
+        for (const issue of openFiltered) {
+          seenNumbers.add(issue.number);
+          const outcome = await syncIssueToTaskList(taro2, listId, canonOwner, canonRepo, issue, {
+            sectionMode,
+            priorityRules,
+            sectionCache,
+            syncMap
+          });
+          if (outcome === "created") created++;
+          else updated++;
+        }
+        const trackedOpen = Object.values(syncMap).filter(
+          (rec) => rec.listId === listId && rec.repo.toLowerCase() === canonLower && rec.state === "open" && !seenNumbers.has(rec.number) && (includePrs || !rec.isPr)
+        );
+        if (trackedOpen.length > 0) {
+          await runWithConcurrency(trackedOpen.slice(0, 40), 4, async (rec) => {
+            try {
+              const latest = await gh2.getIssue(canonOwner, canonRepo, rec.number);
+              const outcome = await syncIssueToTaskList(taro2, listId, canonOwner, canonRepo, latest, {
+                sectionMode,
+                priorityRules,
+                sectionCache,
+                syncMap
+              });
+              if (outcome === "created") created++;
+              else updated++;
+            } catch {
+            }
+          });
+        }
+        await taro2.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+        reposSynced++;
       }
-      const rawIssues = await gh2.listIssues(target.owner, target.repo, { state: "all", perPage: 50 });
-      const filtered = rawIssues.filter((it) => includePrs || !it.pull_request);
-      for (const issue of filtered) {
-        const mapKey = `${listId}:${repoMeta.full_name}#${issue.number}`;
-        if (issue.state === "closed" && !syncMap[mapKey]) continue;
-        const outcome = await syncIssueToTaskList(taro2, listId, target.owner, target.repo, issue, {
-          sectionMode,
-          priorityRules,
-          sectionCache,
-          syncMap
-        });
-        if (outcome === "created") created++;
-        else updated++;
-      }
-      reposSynced++;
-    }
-    await taro2.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
-    await taro2.storage.user.set(STORAGE_LAST_SYNC_KEY, (/* @__PURE__ */ new Date()).toISOString());
-    return { created, updated, skippedPrivate, reposSynced };
+      await taro2.storage.user.set(STORAGE_LAST_SYNC_KEY, (/* @__PURE__ */ new Date()).toISOString());
+      return { created, updated, skippedPrivate, reposSynced };
+    };
+    taskSyncInFlight = run().finally(() => {
+      taskSyncInFlight = null;
+    });
+    return taskSyncInFlight;
   }
   async function syncMilestonesToCalendar(taro2, gh2, opts = {}) {
-    const wsCfg = await taro2.config.getWorkspace();
-    const calendarId = opts.calendarId || (typeof wsCfg.target_calendar === "string" ? wsCfg.target_calendar : "");
-    if (!calendarId) {
-      throw new Error("Select a Target Calendar in GitHub plugin settings first.");
-    }
-    const includeReleases = opts.includeReleases ?? wsCfg.sync_include_releases !== false;
-    const isPersonal = Boolean(taro2.context.isPersonalWorkspace);
-    const targets = [];
-    if (opts.onlyRepo) {
-      targets.push(opts.onlyRepo);
-    } else {
+    if (calSyncInFlight) return calSyncInFlight;
+    const run = async () => {
+      if (!taro2.context.canEdit) {
+        throw new Error("You need edit permissions in this workspace to sync GitHub milestones.");
+      }
+      const wsCfg = await taro2.config.getWorkspace();
+      const calendarId = opts.calendarId || (typeof wsCfg.target_calendar === "string" ? wsCfg.target_calendar : "");
+      if (!calendarId) {
+        throw new Error("Select a Target Calendar in GitHub plugin settings first.");
+      }
+      const includeReleases = opts.includeReleases ?? wsCfg.sync_include_releases !== false;
       const wsRepos = await listWorkspaceRepoItems(taro2);
-      for (const r of wsRepos) {
-        targets.push({ owner: r.owner, repo: r.repo, allowPrivate: Boolean(r.config.allowPrivateWorkspaceSync) });
+      const targets = [];
+      if (opts.onlyRepo) {
+        const slugLower = repoFullName(opts.onlyRepo.owner, opts.onlyRepo.repo).toLowerCase();
+        const matched = wsRepos.find((r) => r.fullName.toLowerCase() === slugLower);
+        targets.push({
+          owner: opts.onlyRepo.owner,
+          repo: opts.onlyRepo.repo,
+          allowPrivate: Boolean(matched?.config.allowPrivateWorkspaceSync)
+        });
+      } else {
+        for (const r of wsRepos) {
+          targets.push({ owner: r.owner, repo: r.repo, allowPrivate: Boolean(r.config.allowPrivateWorkspaceSync) });
+        }
+        if (targets.length === 0 && typeof wsCfg.default_repo === "string") {
+          const parsed = parseRepoSpec(wsCfg.default_repo);
+          if (parsed) targets.push(parsed);
+        }
       }
-      if (targets.length === 0 && typeof wsCfg.default_repo === "string") {
-        const parsed = parseRepoSpec(wsCfg.default_repo);
-        if (parsed) targets.push(parsed);
+      if (!targets.length) throw new Error("No GitHub repositories configured to sync.");
+      const sources = await taro2.workspace.calendar.listCalendars(calendarId);
+      let layer = sources.find((c) => c.name === "GitHub Milestones");
+      if (!layer) {
+        const added = await taro2.workspace.calendar.addCalendar(calendarId, {
+          name: "GitHub Milestones",
+          colour: "#2563eb"
+        });
+        layer = { ...added, kind: "local", readOnly: false };
       }
-    }
-    if (!targets.length) throw new Error("No GitHub repositories configured to sync.");
-    const sources = await taro2.workspace.calendar.listCalendars(calendarId);
-    let layer = sources.find((c) => c.name === "GitHub Milestones");
-    if (!layer) {
-      const added = await taro2.workspace.calendar.addCalendar(calendarId, {
-        name: "GitHub Milestones",
-        colour: "#2563eb"
-      });
-      layer = { ...added, kind: "local", readOnly: false };
-    }
-    let relLayer = sources.find((c) => c.name === "GitHub Releases");
-    if (includeReleases && !relLayer) {
-      const added = await taro2.workspace.calendar.addCalendar(calendarId, {
-        name: "GitHub Releases",
-        colour: "#159a5f"
-      });
-      relLayer = { ...added, kind: "local", readOnly: false };
-    }
-    const calMap = await taro2.storage.workspace.get(STORAGE_CAL_MAP_KEY) || {};
-    let created = 0;
-    let updated = 0;
-    let skippedPrivate = 0;
-    for (const target of targets) {
-      let repoMeta;
-      try {
-        repoMeta = await gh2.getRepo(target.owner, target.repo);
-      } catch (err) {
-        if (err instanceof GitHubApiError && (err.isNotFound || err.isAuthError)) continue;
-        throw err;
+      let relLayer = sources.find((c) => c.name === "GitHub Releases");
+      if (includeReleases && !relLayer) {
+        const added = await taro2.workspace.calendar.addCalendar(calendarId, {
+          name: "GitHub Releases",
+          colour: "#159a5f"
+        });
+        relLayer = { ...added, kind: "local", readOnly: false };
       }
-      if (repoMeta.private && !isPersonal && !target.allowPrivate) {
-        if (opts.interactive) {
-          const ok = await taro2.ui.confirm(buildPrivateRepoSyncWarning(repoMeta.full_name, "Calendar"));
-          if (!ok) {
-            skippedPrivate++;
-            continue;
-          }
-        } else {
+      const calMap = await taro2.storage.workspace.get(STORAGE_CAL_MAP_KEY) || {};
+      let created = 0;
+      let updated = 0;
+      let skippedPrivate = 0;
+      for (const target of targets) {
+        let repoMeta;
+        try {
+          repoMeta = await gh2.getRepo(target.owner, target.repo);
+        } catch (err) {
+          if (err instanceof GitHubApiError && (err.isNotFound || err.isAuthError || err.isForbidden)) continue;
+          throw err;
+        }
+        const allowed = await confirmPrivateWorkspaceExport(taro2, {
+          isPrivate: repoMeta.private,
+          fullName: repoMeta.full_name,
+          targetLabel: "Calendar",
+          allowOptIn: target.allowPrivate,
+          interactive: Boolean(opts.interactive)
+        });
+        if (!allowed) {
           skippedPrivate++;
           continue;
         }
-      }
-      const milestones = await gh2.listMilestones(target.owner, target.repo, "open");
-      for (const ms of milestones) {
-        if (!ms.due_on) continue;
-        const day = ms.due_on.slice(0, 10);
-        const mapKey = `${calendarId}:${repoMeta.full_name}:ms:${ms.number}`;
-        const title = `${repoMeta.name}: ${ms.title}`;
-        const notes = `Milestone #${ms.number} (${ms.closed_issues}/${ms.open_issues + ms.closed_issues} closed)
+        const milestones = await gh2.listMilestones(repoMeta.owner.login, repoMeta.name, "all");
+        for (const ms of milestones) {
+          const mapKey = calSyncKey(calendarId, repoMeta.full_name, "milestone", ms.number);
+          const legacyKey = `${calendarId}:${repoMeta.full_name}:ms:${ms.number}`;
+          const prev = calMap[mapKey] || calMap[legacyKey];
+          if (!ms.due_on) continue;
+          if (ms.state === "closed" && !prev) continue;
+          const day = ms.due_on.slice(0, 10);
+          const closedBadge = ms.state === "closed" ? " [Closed]" : "";
+          const title = `${repoMeta.name}: ${ms.title}${closedBadge}`;
+          const notes = `Milestone #${ms.number} (${ms.state}, ${ms.closed_issues}/${ms.open_issues + ms.closed_issues} closed)
 ${ms.html_url}${ms.description ? `
 
 ${ms.description}` : ""}`;
-        const prev = calMap[mapKey];
-        if (prev) {
-          try {
-            await taro2.workspace.calendar.updateEvent(calendarId, prev.eventId, {
-              title,
-              start: day,
-              end: day,
-              allDay: true,
-              notes,
-              calendarId: layer.id
-            });
-            updated++;
-            continue;
-          } catch {
-          }
-        }
-        const added = await taro2.workspace.calendar.addEvent(calendarId, {
-          title,
-          start: day,
-          end: day,
-          allDay: true,
-          notes,
-          calendarId: layer.id,
-          colour: layer.colour
-        });
-        calMap[mapKey] = {
-          eventId: added.id,
-          calendarId,
-          sourceId: layer.id,
-          repo: repoMeta.full_name,
-          kind: "milestone",
-          key: mapKey
-        };
-        created++;
-      }
-      if (includeReleases && relLayer) {
-        const releases = await gh2.listReleases(target.owner, target.repo, 12).catch(() => []);
-        for (const rel of releases) {
-          if (rel.draft) continue;
-          const dateIso = rel.published_at || rel.created_at;
-          if (!dateIso) continue;
-          const day = dateIso.slice(0, 10);
-          const mapKey = `${calendarId}:${repoMeta.full_name}:rel:${rel.tag_name}`;
-          const title = `${repoMeta.name} ${rel.tag_name}${rel.prerelease ? " (pre)" : ""}`;
-          const notes = `Release ${rel.name || rel.tag_name}
-${rel.html_url}${rel.body ? `
-
-${rel.body.slice(0, 500)}` : ""}`;
-          const prev = calMap[mapKey];
           if (prev) {
             try {
               await taro2.workspace.calendar.updateEvent(calendarId, prev.eventId, {
@@ -2710,8 +3118,12 @@ ${rel.body.slice(0, 500)}` : ""}`;
                 end: day,
                 allDay: true,
                 notes,
-                calendarId: relLayer.id
+                calendarId: layer.id
               });
+              if (legacyKey !== mapKey && calMap[legacyKey]) {
+                calMap[mapKey] = { ...prev, key: mapKey };
+                delete calMap[legacyKey];
+              }
               updated++;
               continue;
             } catch {
@@ -2723,35 +3135,100 @@ ${rel.body.slice(0, 500)}` : ""}`;
             end: day,
             allDay: true,
             notes,
-            calendarId: relLayer.id,
-            colour: relLayer.colour
+            calendarId: layer.id,
+            colour: layer.colour
           });
+          if (legacyKey !== mapKey) delete calMap[legacyKey];
           calMap[mapKey] = {
             eventId: added.id,
             calendarId,
-            sourceId: relLayer.id,
+            sourceId: layer.id,
             repo: repoMeta.full_name,
-            kind: "release",
+            kind: "milestone",
             key: mapKey
           };
           created++;
         }
+        if (includeReleases && relLayer) {
+          const releases = await gh2.listReleases(repoMeta.owner.login, repoMeta.name, 20).catch(() => []);
+          for (const rel of releases) {
+            if (rel.draft) continue;
+            const dateIso = rel.published_at || rel.created_at;
+            if (!dateIso) continue;
+            const day = dateIso.slice(0, 10);
+            const mapKey = calSyncKey(calendarId, repoMeta.full_name, "release", rel.tag_name);
+            const legacyKey = `${calendarId}:${repoMeta.full_name}:rel:${rel.tag_name}`;
+            const title = `${repoMeta.name} ${rel.tag_name}${rel.prerelease ? " (pre)" : ""}`;
+            const notes = `Release ${rel.name || rel.tag_name}
+${rel.html_url}${rel.body ? `
+
+${rel.body.slice(0, 500)}` : ""}`;
+            const prev = calMap[mapKey] || calMap[legacyKey];
+            if (prev) {
+              try {
+                await taro2.workspace.calendar.updateEvent(calendarId, prev.eventId, {
+                  title,
+                  start: day,
+                  end: day,
+                  allDay: true,
+                  notes,
+                  calendarId: relLayer.id
+                });
+                if (legacyKey !== mapKey && calMap[legacyKey]) {
+                  calMap[mapKey] = { ...prev, key: mapKey };
+                  delete calMap[legacyKey];
+                }
+                updated++;
+                continue;
+              } catch {
+              }
+            }
+            const added = await taro2.workspace.calendar.addEvent(calendarId, {
+              title,
+              start: day,
+              end: day,
+              allDay: true,
+              notes,
+              calendarId: relLayer.id,
+              colour: relLayer.colour
+            });
+            if (legacyKey !== mapKey) delete calMap[legacyKey];
+            calMap[mapKey] = {
+              eventId: added.id,
+              calendarId,
+              sourceId: relLayer.id,
+              repo: repoMeta.full_name,
+              kind: "release",
+              key: mapKey
+            };
+            created++;
+          }
+        }
+        await taro2.storage.workspace.set(STORAGE_CAL_MAP_KEY, calMap);
       }
-    }
-    await taro2.storage.workspace.set(STORAGE_CAL_MAP_KEY, calMap);
-    return { created, updated, skippedPrivate };
+      return { created, updated, skippedPrivate };
+    };
+    calSyncInFlight = run().finally(() => {
+      calSyncInFlight = null;
+    });
+    return calSyncInFlight;
   }
   async function pinCardToBoard(taro2, opts) {
-    if (opts.isPrivate && !taro2.context.isPersonalWorkspace) {
-      const ok = await taro2.ui.confirm(buildPrivateRepoSyncWarning(opts.repoFullName, "Board"));
-      if (!ok) return null;
-    }
+    const ok = await confirmPrivateWorkspaceExport(taro2, {
+      isPrivate: opts.isPrivate,
+      fullName: opts.repoFullName,
+      targetLabel: "Board",
+      interactive: true
+    });
+    if (!ok) return null;
     const wsCfg = await taro2.config.getWorkspace();
     const boards = await taro2.workspace.listItems({ kind: "board" });
     const preferredId = opts.boardId || (typeof wsCfg.target_board === "string" ? wsCfg.target_board : "");
-    const board = boards.find((b) => b.id === preferredId) || boards[0];
+    const board = preferredId ? boards.find((b) => b.id === preferredId) : boards[0];
     if (!board) {
-      throw new Error("No Board found in this workspace. Create a Board or set a Target Board in GitHub settings first.");
+      throw new Error(
+        preferredId ? "The configured Target Board was not found. Pick another Target Board in GitHub settings." : "No Board found in this workspace. Create a Board or set a Target Board in GitHub settings first."
+      );
     }
     const existing = await taro2.workspace.boards.listElements(board.id);
     const baseY = existing.reduce((max, el) => Math.max(max, (el.y || 0) + (el.h || 0)), 0) + 32;
@@ -2776,10 +3253,13 @@ ${opts.details}
       throw new Error("Add a GitHub Repository item or set a Default repository in settings first.");
     }
     const repo = await gh2.getRepo(target.owner, target.repo);
-    if (repo.private && !taro2.context.isPersonalWorkspace) {
-      const ok = await taro2.ui.confirm(buildPrivateRepoSyncWarning(repo.full_name, "Spreadsheet"));
-      if (!ok) return null;
-    }
+    const ok = await confirmPrivateWorkspaceExport(taro2, {
+      isPrivate: repo.private,
+      fullName: repo.full_name,
+      targetLabel: "Spreadsheet",
+      interactive: true
+    });
+    if (!ok) return null;
     const [rawIssues, contributors] = await Promise.all([
       gh2.listIssues(target.owner, target.repo, { state: "all", perPage: 40 }).catch(() => []),
       gh2.getContributorsStats(target.owner, target.repo).catch(() => ({ status: 0, contributors: [] }))
@@ -2794,7 +3274,7 @@ ${opts.details}
     const issueStartRow = 4;
     const issueEndRow = issueStartRow + Math.max(0, itemsSlice.length - 1);
     const rows = [
-      ["Repository", repo.full_name, "Stars", String(repo.stargazers_count), "Forks", String(repo.forks_count), "Open", String(repo.open_issues_count)],
+      ["Repository", escapeSheetTextCell(repo.full_name), "Stars", String(repo.stargazers_count), "Forks", String(repo.forks_count), "Open", String(repo.open_issues_count)],
       itemsSlice.length ? [
         "Open items",
         `=COUNTIF(C${issueStartRow}:C${issueEndRow},"open")`,
@@ -2812,11 +3292,11 @@ ${opts.details}
         `#${it.number}`,
         it.pull_request ? "PR" : "Issue",
         it.state,
-        it.title,
-        it.user?.login || "",
-        it.labels.map((l) => l.name).join(", "),
+        escapeSheetTextCell(it.title),
+        escapeSheetTextCell(it.user?.login || ""),
+        escapeSheetTextCell(it.labels.map((l) => l.name).join(", ")),
         it.updated_at.slice(0, 10),
-        it.html_url
+        escapeSheetTextCell(it.html_url)
       ]);
     }
     if (contributors.contributors.length) {
@@ -2827,7 +3307,7 @@ ${opts.details}
       for (const c of sorted) {
         const adds = c.weeks.reduce((s, w) => s + w.a, 0);
         const dels = c.weeks.reduce((s, w) => s + w.d, 0);
-        rows.push([c.author?.login || "unknown", String(c.total), String(adds), String(dels)]);
+        rows.push([escapeSheetTextCell(c.author?.login || "unknown"), String(c.total), String(adds), String(dels)]);
       }
       const contribEndRow = rows.length;
       rows.push([
@@ -2867,20 +3347,25 @@ ${opts.details}
     const newFailureMsgs = [];
     const newReviewMsgs = [];
     const wsRepos = await listWorkspaceRepoItems(taro2);
-    for (const r of wsRepos.slice(0, 8)) {
+    await runWithConcurrency(wsRepos.slice(0, 8), 4, async (r) => {
       try {
         const repo = await gh2.getRepo(r.owner, r.repo);
-        const runs = await gh2.listWorkflowRuns(r.owner, r.repo, { branch: repo.default_branch, perPage: 3 });
-        const latest = runs[0];
-        if (latest && latest.conclusion === "failure" && !seenRuns.has(latest.id)) {
-          seenRuns.add(latest.id);
-          if (prev.initialised) {
-            newFailureMsgs.push(`${r.repo}: ${latest.display_title || latest.name || "Workflow"} failed`);
+        const runs = await gh2.listWorkflowRuns(r.owner, r.repo, { branch: repo.default_branch, perPage: 6 });
+        const seenWorkflows = /* @__PURE__ */ new Set();
+        for (const run of runs) {
+          const wfKey = run.name || String(run.id);
+          if (seenWorkflows.has(wfKey)) continue;
+          seenWorkflows.add(wfKey);
+          if (run.conclusion === "failure" && !seenRuns.has(run.id)) {
+            seenRuns.add(run.id);
+            if (prev.initialised) {
+              newFailureMsgs.push(`${r.repo}: ${run.display_title || run.name || "Workflow"} failed`);
+            }
           }
         }
       } catch {
       }
-    }
+    });
     if (signedIn) {
       try {
         const viewer = await gh2.getViewer();
@@ -2905,7 +3390,8 @@ ${opts.details}
     });
     if (newFailureMsgs.length) {
       await taro2.ui.toast(`GitHub CI failed: ${newFailureMsgs[0]}${newFailureMsgs.length > 1 ? ` (+${newFailureMsgs.length - 1} more)` : ""}`, "error");
-    } else if (newReviewMsgs.length) {
+    }
+    if (newReviewMsgs.length) {
       await taro2.ui.toast(`New GitHub review request: ${newReviewMsgs[0]}${newReviewMsgs.length > 1 ? ` (+${newReviewMsgs.length - 1} more)` : ""}`, "info");
     }
     return { newFailures: newFailureMsgs.length, newReviews: newReviewMsgs.length };
@@ -2940,11 +3426,14 @@ GitHub Issue: [#${created.number}](${created.html_url})`);
       return;
     }
     const repoMeta = await gh2.getRepo(target.owner, target.repo);
-    if (repoMeta.private && !taro2.context.isPersonalWorkspace) {
-      const ok = await taro2.ui.confirm(buildPrivateRepoSyncWarning(repoMeta.full_name, "Board"));
-      if (!ok) return;
-    }
-    const issues = (await gh2.listIssues(target.owner, target.repo, { state: "open", perPage: 12 })).filter((i) => !i.pull_request).slice(0, 9);
+    const ok = await confirmPrivateWorkspaceExport(taro2, {
+      isPrivate: repoMeta.private,
+      fullName: repoMeta.full_name,
+      targetLabel: "Board",
+      interactive: true
+    });
+    if (!ok) return;
+    const issues = (await gh2.listIssues(target.owner, target.repo, { state: "open", perPage: 30 })).filter((i) => !i.pull_request).slice(0, 9);
     if (!issues.length) {
       await taro2.ui.toast(`No open issues found in ${repoMeta.full_name}.`, "info");
       return;
@@ -2974,7 +3463,15 @@ ${iss.html_url}`,
   async function draftChangelogNote(taro2, gh2, explicitRepo, compare) {
     const target = explicitRepo || await resolveDefaultRepoSpec(taro2);
     if (!target) throw new Error("No repository configured for changelog generation.");
-    const fullName = repoFullName(target.owner, target.repo);
+    const repoMeta = await gh2.getRepo(target.owner, target.repo);
+    const ok = await confirmPrivateWorkspaceExport(taro2, {
+      isPrivate: repoMeta.private,
+      fullName: repoMeta.full_name,
+      targetLabel: "Note",
+      interactive: true
+    });
+    if (!ok) return null;
+    const fullName = repoMeta.full_name;
     let title = `${target.repo} changelog`;
     const lines = [];
     if (compare) {
@@ -3017,6 +3514,7 @@ ${iss.html_url}`,
     return { itemId: created.id };
   }
   async function handleTaskCompletedEvent(taro2, gh2, payload) {
+    if (payload.done === false) return;
     const wsCfg = await taro2.config.getWorkspace();
     if (!wsCfg.close_on_complete) return;
     const taskId = String(payload.taskId || "");
@@ -3032,10 +3530,17 @@ ${iss.html_url}`,
     const [key, rec] = matchEntry;
     const parsed = parseRepoSpec(rec.repo);
     if (!parsed) return;
-    await gh2.updateIssueState(parsed.owner, parsed.repo, rec.number, "closed");
-    syncMap[key] = { ...rec, state: "closed", updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
-    await taro2.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
-    await taro2.ui.toast(`Closed GitHub issue ${rec.repo}#${rec.number}.`, "success");
+    try {
+      await gh2.updateIssueState(parsed.owner, parsed.repo, rec.number, "closed");
+      syncMap[key] = { ...rec, state: "closed", updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+      await taro2.storage.workspace.set(STORAGE_TASK_MAP_KEY, syncMap);
+      await taro2.ui.toast(`Closed GitHub issue ${rec.repo}#${rec.number}.`, "success");
+    } catch (err) {
+      await taro2.ui.toast(
+        `Could not close ${rec.repo}#${rec.number} on GitHub: ${err instanceof Error ? err.message : "permission denied"}`,
+        "error"
+      );
+    }
   }
   function registerSproutTools(taro2, gh2) {
     const requireRepo = async (argRepo) => {
@@ -3239,7 +3744,10 @@ ${iss.html_url}`,
     if (val === "cancelled" || val === "skipped" || val === "neutral") return `<span class="gh-pill">${escapeHtml(val)}</span>`;
     return `<span class="gh-pill gh-pill-run">${escapeHtml(val.replace(/_/g, " "))}</span>`;
   }
+  var CLEANUP_KEY = "__ghRepoCleanup";
   async function mountRepoView(root, context, taro2, gh2) {
+    const rootAny = root;
+    rootAny[CLEANUP_KEY]?.();
     const isEmbedded = Boolean(context.embedded);
     const isPersonal = Boolean(context.isPersonalWorkspace);
     let cleanupAuth = null;
@@ -3250,6 +3758,18 @@ ${iss.html_url}`,
     let lastRefreshMs = Date.now();
     let repoLoadGen = 0;
     let searchGen = 0;
+    let graphGen = 0;
+    let commitGen = 0;
+    let compareGen = 0;
+    let codeTreeGen = 0;
+    let codeFileGen = 0;
+    let fileHistoryGen = 0;
+    let issuesGen = 0;
+    let issueDetailGen = 0;
+    let prsGen = 0;
+    let prDetailGen = 0;
+    let runsGen = 0;
+    let embedBranchGen = 0;
     let statsRetryTimer = null;
     let pendingChordG = false;
     let chordTimer = null;
@@ -3318,15 +3838,21 @@ ${iss.html_url}`,
       codeFilter: "",
       selectedFile: null,
       selectedFileContent: null,
+      selectedFileError: null,
       selectedFileImageUrl: null,
       selectedFileHighlightLine: null,
       editingFile: false,
       editingFileSha: null,
       editorDraft: "",
+      editFileMsg: "",
       editorTab: "edit",
       commitToNewBranch: false,
       newBranchName: "",
       creatingNewFile: false,
+      newFileDraft: { path: "", content: "", msg: "" },
+      newPrDraft: { title: "", body: "", draft: false },
+      dispatchInputsDraft: "",
+      prCommentDraft: "",
       committingFile: false,
       showFileHistory: false,
       fileHistoryCommits: [],
@@ -3346,6 +3872,7 @@ ${iss.html_url}`,
       repoAssignees: [],
       triageMetaLoaded: false,
       selectedIssueNum: null,
+      selectedIssueDetail: null,
       selectedIssueComments: [],
       loadingIssueDetail: false,
       prState: "open",
@@ -3384,6 +3911,19 @@ ${iss.html_url}`,
     };
     const resetRepoTransientState = () => {
       repoLoadGen++;
+      searchGen++;
+      graphGen++;
+      commitGen++;
+      compareGen++;
+      codeTreeGen++;
+      codeFileGen++;
+      fileHistoryGen++;
+      issuesGen++;
+      issueDetailGen++;
+      prsGen++;
+      prDetailGen++;
+      runsGen++;
+      embedBranchGen++;
       if (statsRetryTimer) {
         clearTimeout(statsRetryTimer);
         statsRetryTimer = null;
@@ -3399,38 +3939,75 @@ ${iss.html_url}`,
       state.readmeLoaded = false;
       state.branches = [];
       state.tags = [];
+      state.graphMode = "all";
       state.graphCommits = [];
+      state.graphSearch = "";
+      state.graphPage = 1;
       state.selectedCommitSha = null;
       state.selectedCommitDetail = null;
       state.graphCompareSha = null;
       state.graphCompareResult = null;
+      state.compareBase = "";
+      state.compareHead = "";
       state.compareResult = null;
+      state.showCreatePrForm = false;
+      state.newPrDraft = { title: "", body: "", draft: false };
       state.branchAheadBehind = {};
       state.milestones = [];
       state.releases = [];
       state.branchesLoaded = false;
+      state.codeRef = "";
       state.codeTree = [];
+      state.codeTreeTruncated = false;
       state.codeLoadedRef = null;
+      state.codeFilter = "";
       state.selectedFile = null;
       state.selectedFileContent = null;
+      state.selectedFileError = null;
       state.selectedFileImageUrl = null;
       state.selectedFileHighlightLine = null;
+      state.editingFile = false;
+      state.editingFileSha = null;
+      state.editorDraft = "";
+      state.editFileMsg = "";
+      state.commitToNewBranch = false;
+      state.newBranchName = "";
+      state.creatingNewFile = false;
+      state.newFileDraft = { path: "", content: "", msg: "" };
       state.showFileHistory = false;
       state.fileHistoryCommits = [];
       state.codePath = "";
+      state.repoSearchQuery = "";
+      state.repoSearchError = null;
+      state.searchCodeHits = [];
+      state.searchFileHits = [];
+      state.searchCommitHits = [];
+      state.searchIssueHits = [];
       state.issues = [];
       state.issuesLoaded = false;
+      state.showNewIssueForm = false;
       state.editingIssue = false;
       state.repoLabels = [];
       state.repoAssignees = [];
       state.triageMetaLoaded = false;
       state.selectedIssueNum = null;
+      state.selectedIssueDetail = null;
+      state.selectedIssueComments = [];
       state.prs = [];
       state.prsLoaded = false;
       state.selectedPrNum = null;
       state.selectedPrDetail = null;
       state.selectedPrReviews = [];
+      state.selectedPrReviewComments = [];
+      state.selectedPrComments = [];
+      state.selectedPrFiles = [];
+      state.selectedPrChecks = [];
+      state.replyingThreadId = null;
+      state.draftLineComment = null;
+      state.diffFileFilter = "";
+      state.prCommentDraft = "";
       state.runs = [];
+      state.runsBranch = "";
       state.runsLoaded = false;
       state.expandedRunId = null;
       state.runJobs = {};
@@ -3439,6 +4016,8 @@ ${iss.html_url}`,
       state.workflows = [];
       state.workflowsLoaded = false;
       state.showDispatchForm = false;
+      state.dispatchInputsDraft = "";
+      state.embedBranch = state.config.embedBranch || "";
     };
     const loadPickerRepos = async () => {
       if (!state.signedIn) return;
@@ -3612,7 +4191,7 @@ ${iss.html_url}`,
         }
       } catch (err) {
         if (unmounted || gen !== repoLoadGen) return;
-        if (err instanceof GitHubApiError && (err.isNotFound || err.isAuthError)) {
+        if (err instanceof GitHubApiError && (err.isNotFound || err.isAuthError || err.isForbidden)) {
           state.noAccess = true;
           state.repoError = err.message;
           if (context.canEdit && state.config.isPrivateHint) {
@@ -3647,17 +4226,21 @@ ${iss.html_url}`,
     };
     const loadGraphData = async () => {
       if (!state.repo) return;
+      const gGen = ++graphGen;
+      const rGen = repoLoadGen;
       const owner = state.repo.owner.login;
       const repoName = state.repo.name;
+      const defaultBranch = state.repo.default_branch;
       state.loadingGraph = true;
       render();
       try {
         if (state.graphMode === "all") {
           const branchList = state.branches.length ? state.branches : await gh2.listBranches(owner, repoName, 40);
+          if (unmounted || gGen !== graphGen || rGen !== repoLoadGen) return;
           state.branches = branchList;
           const sorted = [
-            ...branchList.filter((b) => b.name === state.repo.default_branch),
-            ...branchList.filter((b) => b.name !== state.repo.default_branch)
+            ...branchList.filter((b) => b.name === defaultBranch),
+            ...branchList.filter((b) => b.name !== defaultBranch)
           ].slice(0, 6);
           const perBranch = sorted.length > 2 ? 25 : 40;
           const lists = await Promise.all(
@@ -3665,6 +4248,7 @@ ${iss.html_url}`,
               (b) => gh2.listCommits(owner, repoName, { sha: b.name, perPage: perBranch, page: state.graphPage }).catch(() => [])
             )
           );
+          if (unmounted || gGen !== graphGen || rGen !== repoLoadGen) return;
           const merged = mergeBranchCommits(
             state.graphPage > 1 ? [state.graphCommits, ...lists] : lists,
             state.graphPage * 90
@@ -3676,17 +4260,24 @@ ${iss.html_url}`,
             perPage: 45,
             page: state.graphPage
           });
+          if (unmounted || gGen !== graphGen || rGen !== repoLoadGen) return;
           state.graphCommits = state.graphPage > 1 ? mergeBranchCommits([state.graphCommits, list], state.graphPage * 60) : list;
         }
       } catch (err) {
-        await taro2.ui.toast(err instanceof Error ? err.message : "Could not load commit graph.", "error");
+        if (gGen === graphGen && rGen === repoLoadGen) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Could not load commit graph.", "error");
+        }
       } finally {
-        state.loadingGraph = false;
-        render();
+        if (gGen === graphGen && rGen === repoLoadGen) {
+          state.loadingGraph = false;
+          render();
+        }
       }
     };
     const loadCommitDetail = async (sha) => {
       if (!state.repo) return;
+      const cGen = ++commitGen;
+      const rGen = repoLoadGen;
       state.selectedCommitSha = sha;
       state.selectedCommitDetail = null;
       state.graphCompareSha = null;
@@ -3694,92 +4285,130 @@ ${iss.html_url}`,
       state.loadingCommitDetail = true;
       render();
       try {
-        state.selectedCommitDetail = await gh2.getCommit(state.repo.owner.login, state.repo.name, sha);
+        const detail = await gh2.getCommit(state.repo.owner.login, state.repo.name, sha);
+        if (unmounted || cGen !== commitGen || rGen !== repoLoadGen) return;
+        state.selectedCommitDetail = detail;
       } catch (err) {
-        await taro2.ui.toast(err instanceof Error ? err.message : "Could not load commit diff.", "error");
+        if (cGen === commitGen && rGen === repoLoadGen) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Could not load commit diff.", "error");
+        }
       } finally {
-        state.loadingCommitDetail = false;
-        render();
+        if (cGen === commitGen && rGen === repoLoadGen) {
+          state.loadingCommitDetail = false;
+          render();
+        }
       }
     };
     const loadCommitCompare = async (baseSha, headSha) => {
       if (!state.repo || baseSha === headSha) return;
-      state.graphCompareSha = headSha;
+      const cGen = ++commitGen;
+      const rGen = repoLoadGen;
+      state.graphCompareSha = baseSha;
       state.graphCompareResult = null;
       state.loadingGraphCompare = true;
       render();
       try {
-        state.graphCompareResult = await gh2.compareRefs(state.repo.owner.login, state.repo.name, baseSha, headSha);
+        const cmp = await gh2.compareRefs(state.repo.owner.login, state.repo.name, baseSha, headSha);
+        if (unmounted || cGen !== commitGen || rGen !== repoLoadGen) return;
+        state.graphCompareResult = cmp;
       } catch (err) {
-        await taro2.ui.toast(err instanceof Error ? err.message : "Could not compare commits.", "error");
+        if (cGen === commitGen && rGen === repoLoadGen) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Could not compare commits.", "error");
+        }
       } finally {
-        state.loadingGraphCompare = false;
-        render();
+        if (cGen === commitGen && rGen === repoLoadGen) {
+          state.loadingGraphCompare = false;
+          render();
+        }
       }
     };
     const loadBranchesExtras = async () => {
       if (!state.repo) return;
+      const rGen = repoLoadGen;
       const owner = state.repo.owner.login;
       const repoName = state.repo.name;
+      const defaultBranch = state.repo.default_branch;
       const [milestones, releases] = await Promise.all([
         gh2.listMilestones(owner, repoName, "all").catch(() => []),
         gh2.listReleases(owner, repoName, 15).catch(() => [])
       ]);
+      if (unmounted || rGen !== repoLoadGen) return;
       state.milestones = milestones;
       state.releases = releases;
       state.branchesLoaded = true;
       render();
-      const others = state.branches.filter((b) => b.name !== state.repo.default_branch).slice(0, 6);
-      for (const b of others) {
-        if (state.branchAheadBehind[b.name]) continue;
+      const others = state.branches.filter((b) => b.name !== defaultBranch && !state.branchAheadBehind[b.name]).slice(0, 6);
+      if (!others.length) return;
+      let updatedAny = false;
+      await runWithConcurrency(others, 4, async (b) => {
         try {
-          const cmp = await gh2.compareRefs(owner, repoName, state.repo.default_branch, b.name);
+          const cmp = await gh2.compareRefs(owner, repoName, defaultBranch, b.name);
+          if (unmounted || rGen !== repoLoadGen) return;
           state.branchAheadBehind[b.name] = { ahead: cmp.ahead_by, behind: cmp.behind_by };
-          if (!unmounted) render();
+          updatedAny = true;
         } catch {
         }
+      });
+      if (updatedAny && !unmounted && rGen === repoLoadGen && !isUserTypingOrInspectingPopover()) {
+        render();
       }
     };
     const runCompare = async () => {
       if (!state.repo || !state.compareBase || !state.compareHead) return;
+      const cGen = ++compareGen;
+      const rGen = repoLoadGen;
       state.loadingCompare = true;
       state.compareResult = null;
       render();
       try {
-        state.compareResult = await gh2.compareRefs(
+        const res = await gh2.compareRefs(
           state.repo.owner.login,
           state.repo.name,
           state.compareBase,
           state.compareHead
         );
+        if (unmounted || cGen !== compareGen || rGen !== repoLoadGen) return;
+        state.compareResult = res;
       } catch (err) {
-        await taro2.ui.toast(err instanceof Error ? err.message : "Compare failed.", "error");
+        if (cGen === compareGen && rGen === repoLoadGen) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Compare failed.", "error");
+        }
       } finally {
-        state.loadingCompare = false;
-        render();
+        if (cGen === compareGen && rGen === repoLoadGen) {
+          state.loadingCompare = false;
+          render();
+        }
       }
     };
     const loadCodeTree = async (ref) => {
       if (!state.repo) return;
+      const tGen = ++codeTreeGen;
+      const rGen = repoLoadGen;
       state.codeRef = ref;
       try {
         const res = await gh2.getRepoTree(state.repo.owner.login, state.repo.name, ref);
+        if (unmounted || tGen !== codeTreeGen || rGen !== repoLoadGen) return;
         state.codeTree = res.tree;
         state.codeTreeTruncated = res.truncated;
         state.codeLoadedRef = ref;
       } catch (err) {
-        await taro2.ui.toast(err instanceof Error ? err.message : "Could not load repository tree.", "error");
+        if (tGen === codeTreeGen && rGen === repoLoadGen) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Could not load repository tree.", "error");
+        }
       }
-      render();
+      if (!unmounted && tGen === codeTreeGen && rGen === repoLoadGen) render();
     };
     const isImageFile = (filePath) => /\.(png|jpe?g|gif|webp|svg|ico)$/i.test(filePath);
     const loadCodeFile = async (filePath, highlightQuery) => {
       if (!state.repo) return;
+      const fGen = ++codeFileGen;
+      const rGen = repoLoadGen;
       const owner = state.repo.owner.login;
       const repoName = state.repo.name;
       const ref = state.codeRef || state.repo.default_branch;
       state.selectedFile = filePath;
       state.selectedFileContent = null;
+      state.selectedFileError = null;
       state.selectedFileImageUrl = null;
       state.selectedFileHighlightLine = null;
       state.editingFile = false;
@@ -3792,42 +4421,60 @@ ${iss.html_url}`,
         if (isImageFile(filePath)) {
           const cacheKey = `${owner}/${repoName}@${ref}:${filePath}`;
           const dataUrl = repoImgCache.get(cacheKey) || await gh2.getRepoImageDataUrl(owner, repoName, filePath, ref);
-          if (dataUrl) repoImgCache.set(cacheKey, dataUrl);
-          state.selectedFileImageUrl = dataUrl;
+          if (unmounted || fGen !== codeFileGen || rGen !== repoLoadGen) return;
+          if (dataUrl) {
+            repoImgCache.set(cacheKey, dataUrl);
+            state.selectedFileImageUrl = dataUrl;
+          } else {
+            state.selectedFileError = "Image preview is unavailable (file may exceed 1 MB or contain unsupported SVG content).";
+          }
         } else {
           const text = await gh2.getRawFile(owner, repoName, filePath, ref);
+          if (unmounted || fGen !== codeFileGen || rGen !== repoLoadGen) return;
           state.selectedFileContent = text;
           if (highlightQuery) {
             state.selectedFileHighlightLine = findFirstMatchingLine(text, highlightQuery);
           }
         }
       } catch (err) {
-        state.selectedFileContent = `Error loading file: ${err instanceof Error ? err.message : String(err)}`;
+        if (unmounted || fGen !== codeFileGen || rGen !== repoLoadGen) return;
+        state.selectedFileError = err instanceof Error ? err.message : String(err);
       } finally {
-        state.loadingFile = false;
-        render();
+        if (fGen === codeFileGen && rGen === repoLoadGen) {
+          state.loadingFile = false;
+          render();
+        }
       }
     };
     const loadFileHistory = async (filePath) => {
       if (!state.repo) return;
+      const hGen = ++fileHistoryGen;
+      const rGen = repoLoadGen;
       state.showFileHistory = true;
       state.loadingFileHistory = true;
       render();
       try {
-        state.fileHistoryCommits = await gh2.listCommits(state.repo.owner.login, state.repo.name, {
+        const list = await gh2.listCommits(state.repo.owner.login, state.repo.name, {
           sha: state.codeRef || state.repo.default_branch,
           path: filePath,
           perPage: 20
         });
+        if (unmounted || hGen !== fileHistoryGen || rGen !== repoLoadGen) return;
+        state.fileHistoryCommits = list;
       } catch (err) {
-        await taro2.ui.toast(err instanceof Error ? err.message : "Could not load file history.", "error");
+        if (hGen === fileHistoryGen && rGen === repoLoadGen) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Could not load file history.", "error");
+        }
       } finally {
-        state.loadingFileHistory = false;
-        render();
+        if (hGen === fileHistoryGen && rGen === repoLoadGen) {
+          state.loadingFileHistory = false;
+          render();
+        }
       }
     };
     const ensureTriageMeta = async () => {
       if (!state.repo || state.triageMetaLoaded) return;
+      const rGen = repoLoadGen;
       const owner = state.repo.owner.login;
       const repoName = state.repo.name;
       const [labels, assignees, milestones] = await Promise.all([
@@ -3835,14 +4482,17 @@ ${iss.html_url}`,
         gh2.listAssignees(owner, repoName).catch(() => []),
         state.milestones.length ? Promise.resolve(state.milestones) : gh2.listMilestones(owner, repoName, "open").catch(() => [])
       ]);
+      if (unmounted || rGen !== repoLoadGen) return;
       state.repoLabels = labels;
       state.repoAssignees = assignees;
       if (!state.milestones.length) state.milestones = milestones;
       state.triageMetaLoaded = true;
-      if (!unmounted) render();
+      if (!isUserTypingOrInspectingPopover()) render();
     };
     const loadIssues = async () => {
       if (!state.repo) return;
+      const iGen = ++issuesGen;
+      const rGen = repoLoadGen;
       state.loadingIssues = true;
       render();
       try {
@@ -3850,57 +4500,88 @@ ${iss.html_url}`,
           state: state.issueState,
           perPage: 60
         });
+        if (unmounted || iGen !== issuesGen || rGen !== repoLoadGen) return;
         state.issues = raw.filter((it) => !it.pull_request);
         state.issuesLoaded = true;
         void persistSafeRepoMeta(state.repo);
       } catch (err) {
-        await taro2.ui.toast(err instanceof Error ? err.message : "Could not load issues.", "error");
+        if (iGen === issuesGen && rGen === repoLoadGen) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Could not load issues.", "error");
+        }
       } finally {
-        state.loadingIssues = false;
-        render();
+        if (iGen === issuesGen && rGen === repoLoadGen) {
+          state.loadingIssues = false;
+          render();
+        }
       }
     };
     const loadIssueDetail = async (num) => {
       if (!state.repo) return;
+      const dGen = ++issueDetailGen;
+      const rGen = repoLoadGen;
+      const owner = state.repo.owner.login;
+      const repoName = state.repo.name;
       state.selectedIssueNum = num;
+      state.selectedIssueDetail = state.issues.find((i) => i.number === num) || null;
       state.editingIssue = false;
       state.selectedIssueComments = [];
       state.loadingIssueDetail = true;
       render();
       try {
-        state.selectedIssueComments = await gh2.listIssueComments(state.repo.owner.login, state.repo.name, num);
+        const needFetchIssue = !state.selectedIssueDetail;
+        const [fetchedIssue, comments] = await Promise.all([
+          needFetchIssue ? gh2.getIssue(owner, repoName, num).catch(() => null) : Promise.resolve(state.selectedIssueDetail),
+          gh2.listIssueComments(owner, repoName, num)
+        ]);
+        if (unmounted || dGen !== issueDetailGen || rGen !== repoLoadGen) return;
+        if (fetchedIssue) state.selectedIssueDetail = fetchedIssue;
+        state.selectedIssueComments = comments;
         if (state.signedIn && !state.triageMetaLoaded) {
           void ensureTriageMeta();
         }
       } catch {
-        state.selectedIssueComments = [];
+        if (dGen === issueDetailGen && rGen === repoLoadGen) {
+          state.selectedIssueComments = [];
+        }
       } finally {
-        state.loadingIssueDetail = false;
-        render();
+        if (dGen === issueDetailGen && rGen === repoLoadGen) {
+          state.loadingIssueDetail = false;
+          render();
+        }
       }
     };
     const loadPrs = async () => {
       if (!state.repo) return;
+      const pGen = ++prsGen;
+      const rGen = repoLoadGen;
       state.loadingPrs = true;
       render();
       try {
-        state.prs = await gh2.listPullRequests(state.repo.owner.login, state.repo.name, {
+        const list = await gh2.listPullRequests(state.repo.owner.login, state.repo.name, {
           state: state.prState,
           perPage: 40
         });
+        if (unmounted || pGen !== prsGen || rGen !== repoLoadGen) return;
+        state.prs = list;
         state.prsLoaded = true;
         if (state.prState === "open") {
           void persistSafeRepoMeta(state.repo, state.prs.length);
         }
       } catch (err) {
-        await taro2.ui.toast(err instanceof Error ? err.message : "Could not load pull requests.", "error");
+        if (pGen === prsGen && rGen === repoLoadGen) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Could not load pull requests.", "error");
+        }
       } finally {
-        state.loadingPrs = false;
-        render();
+        if (pGen === prsGen && rGen === repoLoadGen) {
+          state.loadingPrs = false;
+          render();
+        }
       }
     };
     const loadPrDetail = async (num) => {
       if (!state.repo) return;
+      const dGen = ++prDetailGen;
+      const rGen = repoLoadGen;
       const owner = state.repo.owner.login;
       const repoName = state.repo.name;
       state.selectedPrNum = num;
@@ -3908,6 +4589,8 @@ ${iss.html_url}`,
       state.selectedPrReviews = [];
       state.selectedPrReviewComments = [];
       state.replyingThreadId = null;
+      state.draftLineComment = null;
+      state.prCommentDraft = "";
       state.selectedPrComments = [];
       state.selectedPrFiles = [];
       state.selectedPrChecks = [];
@@ -3921,17 +4604,24 @@ ${iss.html_url}`,
           gh2.listPullRequestReviews(owner, repoName, num),
           gh2.listPullRequestReviewComments(owner, repoName, num)
         ]);
+        if (unmounted || dGen !== prDetailGen || rGen !== repoLoadGen) return;
         state.selectedPrDetail = detail;
         state.selectedPrComments = comments;
         state.selectedPrFiles = files;
         state.selectedPrReviews = reviews;
         state.selectedPrReviewComments = reviewComments;
-        state.selectedPrChecks = await gh2.listCheckRuns(owner, repoName, detail.head.sha);
+        const checks = await gh2.listCheckRuns(owner, repoName, detail.head.sha);
+        if (unmounted || dGen !== prDetailGen || rGen !== repoLoadGen) return;
+        state.selectedPrChecks = checks;
       } catch (err) {
-        await taro2.ui.toast(err instanceof Error ? err.message : "Could not load pull request.", "error");
+        if (dGen === prDetailGen && rGen === repoLoadGen) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Could not load pull request.", "error");
+        }
       } finally {
-        state.loadingPrDetail = false;
-        render();
+        if (dGen === prDetailGen && rGen === repoLoadGen) {
+          state.loadingPrDetail = false;
+          render();
+        }
       }
     };
     const loadJobLogs = async (jobId) => {
@@ -3941,6 +4631,7 @@ ${iss.html_url}`,
         render();
         return;
       }
+      const rGen = repoLoadGen;
       state.openLogJobId = jobId;
       if (state.jobLogs[jobId]) {
         render();
@@ -3949,43 +4640,52 @@ ${iss.html_url}`,
       state.loadingJobLogId = jobId;
       render();
       try {
-        state.jobLogs[jobId] = await gh2.getWorkflowJobLogs(state.repo.owner.login, state.repo.name, jobId);
+        const rawLog = await gh2.getWorkflowJobLogs(state.repo.owner.login, state.repo.name, jobId);
+        if (unmounted || rGen !== repoLoadGen) return;
+        state.jobLogs[jobId] = rawLog.length > 75e4 ? rawLog.slice(-75e4) : rawLog;
       } catch (err) {
+        if (unmounted || rGen !== repoLoadGen) return;
         state.jobLogs[jobId] = `Could not fetch job logs: ${err instanceof Error ? err.message : String(err)}`;
       } finally {
-        state.loadingJobLogId = null;
-        render();
+        if (rGen === repoLoadGen) {
+          state.loadingJobLogId = null;
+          render();
+        }
       }
     };
     const loadWorkflows = async () => {
       if (!state.repo || state.workflowsLoaded) return;
-      state.workflows = await gh2.listWorkflows(state.repo.owner.login, state.repo.name);
+      const rGen = repoLoadGen;
+      const wfs = await gh2.listWorkflows(state.repo.owner.login, state.repo.name);
+      if (unmounted || rGen !== repoLoadGen) return;
+      state.workflows = wfs;
       state.workflowsLoaded = true;
-      if (!unmounted) render();
+      render();
     };
     const loadRuns = async () => {
       if (!state.repo) return;
+      const aGen = ++runsGen;
+      const rGen = repoLoadGen;
       state.loadingRuns = true;
       render();
       try {
-        state.runs = await gh2.listWorkflowRuns(state.repo.owner.login, state.repo.name, {
+        const runs = await gh2.listWorkflowRuns(state.repo.owner.login, state.repo.name, {
           branch: state.runsBranch || void 0,
           perPage: 25
         });
+        if (unmounted || aGen !== runsGen || rGen !== repoLoadGen) return;
+        state.runs = runs;
         state.runsLoaded = true;
       } catch (err) {
-        await taro2.ui.toast(err instanceof Error ? err.message : "Could not load workflow runs.", "error");
+        if (aGen === runsGen && rGen === repoLoadGen) {
+          await taro2.ui.toast(err instanceof Error ? err.message : "Could not load workflow runs.", "error");
+        }
       } finally {
-        state.loadingRuns = false;
-        render();
+        if (aGen === runsGen && rGen === repoLoadGen) {
+          state.loadingRuns = false;
+          render();
+        }
       }
-    };
-    const highlightSearchText = (raw, query) => {
-      const safe = escapeHtml(raw);
-      const q = query.trim();
-      if (q.length < 2) return safe;
-      const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return safe.replace(new RegExp(`(${escaped})`, "gi"), '<mark class="gh-mark-hl">$1</mark>');
     };
     const computeLocalSearchHits = (q) => {
       const lower = q.toLowerCase();
@@ -4524,10 +5224,10 @@ ${iss.html_url}`,
     };
     const renderGraphTab = (repo) => {
       const query = state.graphSearch.trim().toLowerCase();
-      const visibleCommits = query ? state.graphCommits.filter(
-        (c) => c.sha.toLowerCase().includes(query) || c.commit.message.toLowerCase().includes(query) || (c.author?.login || c.commit.author.name || "").toLowerCase().includes(query)
-      ) : state.graphCommits;
-      const rows = buildGitGraph(visibleCommits, state.branches, state.tags, repo.default_branch);
+      const allRows = buildGitGraph(state.graphCommits, state.branches, state.tags, repo.default_branch);
+      const rows = query ? allRows.filter(
+        ({ commit: c }) => c.sha.toLowerCase().includes(query) || c.commit.message.toLowerCase().includes(query) || (c.author?.login || c.commit.author.name || "").toLowerCase().includes(query)
+      ) : allRows;
       const detailHtml = state.selectedCommitSha ? renderCommitInspector(repo) : "";
       return `
       <div class="gh-toolbar">
@@ -4551,7 +5251,7 @@ ${iss.html_url}`,
         const compared = c.sha === state.graphCompareSha;
         const author = c.author?.login || c.commit.author.name || "unknown";
         return `
-                  <div class="gh-graph-row ${selected ? "is-selected" : ""} ${compared ? "is-compared" : ""}" data-commit-sha="${escapeHtml(c.sha)}" title="Click to inspect · Shift+click another commit to compare">
+                  <div class="gh-graph-row ${selected ? "is-selected" : ""} ${compared ? "is-compared" : ""}" role="button" tabindex="0" data-commit-sha="${escapeHtml(c.sha)}" title="Click to inspect · Shift+click another commit to compare">
                     <div class="gh-graph-rail">${renderGraphRowSvg(row, 42, 14)}</div>
                     <div class="gh-graph-body">
                       <div class="gh-graph-msg">
@@ -4582,7 +5282,7 @@ ${iss.html_url}`,
     const renderCommitInspector = (repo) => {
       if (state.graphCompareSha && state.selectedCommitSha) {
         if (state.loadingGraphCompare || !state.graphCompareResult) {
-          return `<div class="taro-card gh-detail-pane"><div class="gh-empty taro-muted">Comparing ${shortSha(state.selectedCommitSha)}...${shortSha(state.graphCompareSha)}...</div></div>`;
+          return `<div class="taro-card gh-detail-pane"><div class="gh-empty taro-muted">Comparing ${shortSha(state.graphCompareSha)}...${shortSha(state.selectedCommitSha)}...</div></div>`;
         }
         const cmp = state.graphCompareResult;
         const files2 = cmp.files || [];
@@ -4590,9 +5290,9 @@ ${iss.html_url}`,
         <div class="taro-card gh-detail-pane">
           <div class="gh-detail-head">
             <div>
-              <div class="gh-strong">Compare <code class="gh-sha">${shortSha(state.selectedCommitSha)}</code> … <code class="gh-sha">${shortSha(state.graphCompareSha)}</code></div>
+              <div class="gh-strong">Compare <code class="gh-sha">${shortSha(state.graphCompareSha)}</code> … <code class="gh-sha">${shortSha(state.selectedCommitSha)}</code></div>
               <div class="gh-row-sub taro-muted">
-                <span>${cmp.status}</span>
+                <span>${escapeHtml(cmp.status)}</span>
                 <span>· ${cmp.total_commits} commit(s)</span>
                 <span>· ${files2.length} file(s) changed</span>
               </div>
@@ -4695,11 +5395,11 @@ ${iss.html_url}`,
           ${state.showCreatePrForm && state.compareResult ? `
             <div class="gh-form-card gh-mt-8">
               <div class="gh-small gh-strong">Create Pull Request: <code>${escapeHtml(state.compareHead)}</code> → <code>${escapeHtml(state.compareBase)}</code></div>
-              <input id="gh-new-pr-title" class="taro-input" value="${escapeHtml(state.compareResult.commits[0] ? firstLine(state.compareResult.commits[state.compareResult.commits.length - 1].commit.message) : `Merge ${state.compareHead} into ${state.compareBase}`)}" placeholder="Pull request title" />
-              <textarea id="gh-new-pr-body" class="taro-input" rows="4" placeholder="Description in Markdown (optional)"></textarea>
+              <input id="gh-new-pr-title" class="taro-input" value="${escapeHtml(state.newPrDraft.title || (state.compareResult.commits[0] ? firstLine(state.compareResult.commits[state.compareResult.commits.length - 1].commit.message) : `Merge ${state.compareHead} into ${state.compareBase}`))}" placeholder="Pull request title" />
+              <textarea id="gh-new-pr-body" class="taro-input" rows="4" placeholder="Description in Markdown (optional)">${escapeHtml(state.newPrDraft.body)}</textarea>
               <div class="gh-row-inline">
                 <label class="gh-privacy-toggle">
-                  <input type="checkbox" id="gh-new-pr-draft" />
+                  <input type="checkbox" id="gh-new-pr-draft" ${state.newPrDraft.draft ? "checked" : ""} />
                   <span>Open as draft</span>
                 </label>
                 <button type="button" class="taro-btn taro-btn-primary gh-btn-sm" id="gh-new-pr-submit" ${state.creatingPr ? "disabled" : ""}>${state.creatingPr ? "Creating..." : "Create Pull Request"}</button>
@@ -4777,7 +5477,7 @@ ${iss.html_url}`,
                           <span class="taro-muted gh-small">${pct}% (${m.closed_issues}/${total})</span>
                         </div>
                         <div class="gh-contrib-bar"><span style="width:${pct}%"></span></div>
-                        <div class="taro-muted gh-small">${m.due_on ? `Due ${formatShortDate(m.due_on)}` : "No due date"} · ${m.state}</div>
+                        <div class="taro-muted gh-small">${m.due_on ? `Due ${formatShortDate(m.due_on)}` : "No due date"} · ${escapeHtml(m.state)}</div>
                       </div>
                     `;
       }).join("")}
@@ -4841,10 +5541,17 @@ ${iss.html_url}`,
       }
       const crumbs = state.codePath ? state.codePath.split("/") : [];
       const isMd = Boolean(state.selectedFile && /\.md$/i.test(state.selectedFile));
+      const currentCodeRef = state.codeRef || repo.default_branch;
+      const branchNames = state.branches.map((b) => b.name);
+      if (currentCodeRef && !branchNames.includes(currentCodeRef)) {
+        branchNames.unshift(currentCodeRef);
+      }
+      const isSelImg = Boolean(state.selectedFile && isImageFile(state.selectedFile));
+      const canOperateOnTextFile = !isSelImg && !state.selectedFileError && state.selectedFileContent !== null && !state.loadingFile;
       return `
       <div class="gh-toolbar">
-        <select id="gh-code-ref" class="taro-input gh-select-sm">
-          ${state.branches.map((b) => `<option value="${escapeHtml(b.name)}" ${(state.codeRef || repo.default_branch) === b.name ? "selected" : ""}>${escapeHtml(b.name)}</option>`).join("")}
+        <select id="gh-code-ref" class="taro-input gh-select-sm" aria-label="Code branch">
+          ${branchNames.map((name) => `<option value="${escapeHtml(name)}" ${currentCodeRef === name ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}
         </select>
         <input id="gh-code-filter" class="taro-input gh-search-sm" placeholder="Find file by path..." value="${escapeHtml(state.codeFilter)}" />
         ${state.signedIn ? `<button type="button" class="taro-btn gh-btn-sm" id="gh-new-file-toggle">${state.creatingNewFile ? "Cancel" : "+ New file"}</button>` : ""}
@@ -4853,11 +5560,11 @@ ${iss.html_url}`,
 
       ${state.creatingNewFile ? `
         <div class="taro-card gh-form-card">
-          <div class="gh-small gh-strong">Create new file on <code>${escapeHtml(state.codeRef || repo.default_branch)}</code></div>
-          <input id="gh-new-file-path" class="taro-input" value="${escapeHtml(state.codePath ? `${state.codePath}/` : "")}" placeholder="path/to/file.md" />
-          <textarea id="gh-new-file-content" class="taro-input gh-code-editor" rows="8" spellcheck="false" placeholder="File contents..."></textarea>
+          <div class="gh-small gh-strong">Create new file on <code>${escapeHtml(currentCodeRef)}</code></div>
+          <input id="gh-new-file-path" class="taro-input" value="${escapeHtml(state.newFileDraft.path || (state.codePath ? `${state.codePath}/` : ""))}" placeholder="path/to/file.md" />
+          <textarea id="gh-new-file-content" class="taro-input gh-code-editor" rows="8" spellcheck="false" placeholder="File contents...">${escapeHtml(state.newFileDraft.content)}</textarea>
           <div class="gh-row-inline">
-            <input id="gh-new-file-msg" class="taro-input gh-search-sm" placeholder="Commit message (e.g. Add docs/guide.md)" />
+            <input id="gh-new-file-msg" class="taro-input gh-search-sm" value="${escapeHtml(state.newFileDraft.msg)}" placeholder="Commit message (e.g. Add docs/guide.md)" />
             <button type="button" class="taro-btn taro-btn-primary gh-btn-sm" id="gh-new-file-commit" ${state.committingFile ? "disabled" : ""}>${state.committingFile ? "Creating..." : "Commit new file"}</button>
           </div>
         </div>
@@ -4890,12 +5597,12 @@ ${iss.html_url}`,
             <div class="gh-detail-head">
               <code class="gh-strong">${escapeHtml(state.selectedFile)}</code>
               <div class="gh-row-inline">
-                ${isMd && !state.editingFile ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-md-view">${state.renderMdPreview ? "Raw code" : "Rendered"}</button>` : ""}
-                ${state.signedIn && !state.selectedFileImageUrl && !state.loadingFile ? `<button type="button" class="taro-btn gh-btn-xs ${state.editingFile ? "taro-btn-primary" : ""}" id="gh-edit-file-toggle">${state.editingFile ? "Cancel edit" : "Edit"}</button>` : ""}
-                ${state.signedIn && !state.editingFile && !state.loadingFile ? `<button type="button" class="taro-btn gh-btn-xs gh-btn-danger" id="gh-delete-file-btn">Delete</button>` : ""}
+                ${isMd && canOperateOnTextFile && !state.editingFile ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-md-view">${state.renderMdPreview ? "Raw code" : "Rendered"}</button>` : ""}
+                ${state.signedIn && canOperateOnTextFile ? `<button type="button" class="taro-btn gh-btn-xs ${state.editingFile ? "taro-btn-primary" : ""}" id="gh-edit-file-toggle">${state.editingFile ? "Cancel edit" : "Edit"}</button>` : ""}
+                ${state.signedIn && !state.editingFile && !state.loadingFile && !state.selectedFileError ? `<button type="button" class="taro-btn gh-btn-xs gh-btn-danger" id="gh-delete-file-btn">Delete</button>` : ""}
                 <button type="button" class="taro-btn gh-btn-xs ${state.showFileHistory ? "taro-btn-primary" : ""}" id="gh-toggle-file-history">History</button>
-                ${!state.selectedFileImageUrl && !state.editingFile ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-copy-file">Copy</button>` : ""}
-                ${!state.selectedFileImageUrl && !state.editingFile ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-file-to-note">Save to Note</button>` : ""}
+                ${canOperateOnTextFile && !state.editingFile ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-copy-file">Copy</button>` : ""}
+                ${canOperateOnTextFile && !state.editingFile ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-file-to-note">Save to Note</button>` : ""}
               </div>
             </div>
             ${state.editingFile ? (() => {
@@ -4932,7 +5639,7 @@ ${iss.html_url}`,
                       ${state.commitToNewBranch ? `<input id="gh-new-branch-input" class="taro-input gh-select-sm" value="${escapeHtml(state.newBranchName)}" placeholder="patch-branch-name" />` : ""}
                     </div>
                     <div class="gh-row-inline">
-                      <input id="gh-edit-file-msg" class="taro-input gh-search-sm" value="Update ${escapeHtml(state.selectedFile.split("/").pop() || state.selectedFile)}" placeholder="Commit message" />
+                      <input id="gh-edit-file-msg" class="taro-input gh-search-sm" value="${escapeHtml(state.editFileMsg || `Update ${state.selectedFile.split("/").pop() || state.selectedFile}`)}" placeholder="Commit message" />
                       <button type="button" class="taro-btn taro-btn-primary gh-btn-sm" id="gh-edit-file-commit" ${state.committingFile || !isDirty ? "disabled" : ""}>
                         ${state.committingFile ? "Committing..." : state.commitToNewBranch ? "Propose changes (PR)" : `Commit to ${escapeHtml(activeBranch)}`}
                       </button>
@@ -4956,7 +5663,7 @@ ${iss.html_url}`,
                     `).join("")}
                 </div>
               </div>
-            ` : state.loadingFile ? '<div class="gh-empty taro-muted">Loading file...</div>' : state.selectedFileImageUrl ? `<div class="gh-code-img-wrap"><img src="${state.selectedFileImageUrl}" alt="${escapeHtml(state.selectedFile)}" class="gh-code-img" /></div>` : isMd && state.renderMdPreview ? renderMarkdown(state.selectedFileContent) : renderCodeViewerHtml(state.selectedFileContent || "", state.selectedFile, 1200, state.selectedFileHighlightLine)}
+            ` : state.loadingFile ? '<div class="gh-empty taro-muted">Loading file...</div>' : state.selectedFileError ? `<div class="gh-alert gh-alert-danger gh-mt-8">${escapeHtml(state.selectedFileError)}</div>` : state.selectedFileImageUrl ? `<div class="gh-code-img-wrap"><img src="${escapeHtml(state.selectedFileImageUrl)}" alt="${escapeHtml(state.selectedFile)}" class="gh-code-img" /></div>` : isMd && state.renderMdPreview ? renderMarkdown(state.selectedFileContent) : renderCodeViewerHtml(state.selectedFileContent || "", state.selectedFile, 1200, state.selectedFileHighlightLine)}
           ` : '<div class="gh-empty taro-muted">Select a file from the repository tree to inspect its contents.</div>'}
         </div>
       </div>
@@ -4973,7 +5680,7 @@ ${iss.html_url}`,
         if (q && !iss.title.toLowerCase().includes(q) && !String(iss.number).includes(q)) return false;
         return true;
       });
-      const selected = state.selectedIssueNum ? state.issues.find((i) => i.number === state.selectedIssueNum) : null;
+      const selected = state.selectedIssueNum ? state.issues.find((i) => i.number === state.selectedIssueNum) || (state.selectedIssueDetail?.number === state.selectedIssueNum ? state.selectedIssueDetail : null) : null;
       return `
       <div class="gh-toolbar">
         <select id="gh-issue-state" class="taro-input gh-select-xs">
@@ -5006,7 +5713,7 @@ ${iss.html_url}`,
           ${!state.loadingIssues && !filtered.length ? '<div class="gh-empty taro-muted">No matching issues.</div>' : ""}
           <div class="gh-list">
             ${filtered.map((iss) => `
-                <div class="gh-list-row ${iss.number === state.selectedIssueNum ? "is-selected" : ""}" data-issue-num="${iss.number}">
+                <div class="gh-list-row ${iss.number === state.selectedIssueNum ? "is-selected" : ""}" role="button" tabindex="0" data-issue-num="${iss.number}">
                   <div class="gh-list-main">
                     <div class="gh-row-title">
                       <span class="gh-state-dot ${iss.state === "open" ? "is-open" : "is-closed"}"></span>
@@ -5031,7 +5738,7 @@ ${iss.html_url}`,
               <div>
                 <div class="gh-strong"><span class="gh-num">#${selected.number}</span> ${escapeHtml(selected.title)}</div>
                 <div class="gh-row-sub taro-muted">
-                  <span class="gh-pill ${selected.state === "open" ? "gh-pill-ok" : ""}">${selected.state}</span>
+                  <span class="gh-pill ${selected.state === "open" ? "gh-pill-ok" : ""}">${escapeHtml(selected.state)}</span>
                   <span>Opened by ${escapeHtml(selected.user?.login || "unknown")} · ${relativeTime(selected.created_at)}</span>
                 </div>
               </div>
@@ -5042,7 +5749,7 @@ ${iss.html_url}`,
                 ${state.signedIn ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-issue-edit-toggle">${state.editingIssue ? "Cancel" : "Edit"}</button>` : ""}
                 ${state.signedIn ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-issue-toggle-state">${selected.state === "open" ? "Close" : "Reopen"}</button>` : ""}
                 <button type="button" class="taro-btn gh-btn-xs" data-ext-url="${escapeHtml(selected.html_url)}">GitHub</button>
-                <button type="button" class="taro-btn gh-btn-xs" id="gh-close-issue-pane">✕</button>
+                <button type="button" class="taro-btn gh-btn-xs" id="gh-close-issue-pane" aria-label="Close issue detail">✕</button>
               </div>
             </div>
             ${selected.labels.length ? `<div class="gh-topics">${selected.labels.map((l) => renderLabelPill(l.name, l.color)).join("")}</div>` : ""}
@@ -5070,7 +5777,7 @@ ${iss.html_url}`,
                       <div class="gh-topics">
                         ${state.repoLabels.slice(0, 24).map((l) => {
         const active = selected.labels.some((sl) => sl.name === l.name);
-        return `<button type="button" class="gh-triage-chip ${active ? "is-on" : ""}" data-triage-label="${escapeHtml(l.name)}" style="--lbl:#${escapeHtml(l.color)}">${active ? "✓ " : ""}${escapeHtml(l.name)}</button>`;
+        return `<button type="button" class="gh-triage-chip ${active ? "is-on" : ""}" data-triage-label="${escapeHtml(l.name)}" style="--lbl:${normalizeHexColor(l.color, "#64748b")}">${active ? "✓ " : ""}${escapeHtml(l.name)}</button>`;
       }).join("")}
                       </div>
                     </div>
@@ -5234,7 +5941,7 @@ ${iss.html_url}`,
                 </div>
                 ${state.signedIn ? `
                   <div id="gh-pr-comment-form" class="gh-mt-10">
-                    <textarea id="gh-pr-comment-input" class="taro-input" rows="3" placeholder="Leave a review comment..."></textarea>
+                    <textarea id="gh-pr-comment-input" class="taro-input" rows="3" placeholder="Leave a review comment...">${escapeHtml(state.prCommentDraft)}</textarea>
                     <button type="button" id="gh-pr-comment-submit" class="taro-btn taro-btn-primary gh-btn-sm gh-mt-8">Post comment</button>
                   </div>
                 ` : ""}
@@ -5370,7 +6077,7 @@ ${iss.html_url}`,
               </select>
               <button type="button" class="taro-btn taro-btn-primary gh-btn-sm" id="gh-dispatch-submit" ${state.dispatchingWorkflow ? "disabled" : ""}>${state.dispatchingWorkflow ? "Starting..." : "Run"}</button>
             </div>
-            <input id="gh-dispatch-inputs" class="taro-input" placeholder='Optional JSON inputs, e.g. {"environment":"staging"}' />
+            <input id="gh-dispatch-inputs" class="taro-input" value="${escapeHtml(state.dispatchInputsDraft)}" placeholder='Optional JSON inputs, e.g. {"environment":"staging"}' />
           `}
         </div>
       ` : ""}
@@ -5541,8 +6248,8 @@ ${iss.html_url}`,
                 <kbd class="gh-kbd-hint">/</kbd>
               </div>
               <button type="button" class="taro-btn gh-btn-sm" id="gh-sync-repo-tasks">Sync tasks</button>
-              <button type="button" class="taro-btn gh-btn-sm gh-btn-icon" id="gh-refresh-all" title="Refresh from GitHub">${uiIcon("refresh", 14)}</button>
-              <button type="button" class="taro-btn gh-btn-sm gh-btn-icon" id="gh-shortcuts-btn" title="Keyboard shortcuts (?)">?</button>
+              <button type="button" class="taro-btn gh-btn-sm gh-btn-icon" id="gh-refresh-all" title="Refresh from GitHub" aria-label="Refresh from GitHub">${uiIcon("refresh", 14)}</button>
+              <button type="button" class="taro-btn gh-btn-sm gh-btn-icon" id="gh-shortcuts-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
               <button type="button" class="taro-btn gh-btn-sm" data-ext-url="${escapeHtml(repo.html_url)}">GitHub ${uiIcon("external", 12)}</button>
               ${context.canEdit ? '<button type="button" class="taro-btn gh-btn-sm" id="gh-change-repo-btn">Switch</button>' : ""}
             </div>
@@ -5567,14 +6274,14 @@ ${iss.html_url}`,
           ` : ""}
 
           <nav class="gh-tabs gh-tabs-underline" role="tablist">
-            ${tabs.map(([id, label, icon, count]) => `<button type="button" role="tab" class="gh-tab ${state.activeTab === id ? "is-active" : ""}" data-repo-tab="${id}">${uiIcon(icon, 14)}<span>${label}</span>${count !== null ? `<span class="gh-tab-count">${count}</span>` : ""}</button>`).join("")}
+            ${tabs.map(([id, label, icon, count]) => `<button type="button" role="tab" aria-selected="${state.activeTab === id}" class="gh-tab ${state.activeTab === id ? "is-active" : ""}" data-repo-tab="${id}">${uiIcon(icon, 14)}<span>${label}</span>${count !== null ? `<span class="gh-tab-count">${count}</span>` : ""}</button>`).join("")}
           </nav>
         </div>
 
         <main class="gh-main">${tabBody}</main>
 
         ${state.showShortcuts ? `
-          <div class="gh-modal-backdrop" id="gh-shortcuts-backdrop" role="dialog" aria-label="Keyboard shortcuts">
+          <div class="gh-modal-backdrop" id="gh-shortcuts-backdrop" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
             <div class="taro-card gh-shortcuts-modal">
               <div class="gh-section-head">
                 <h3 class="gh-section-title">Keyboard shortcuts</h3>
@@ -5608,14 +6315,15 @@ ${iss.html_url}`,
       const owner = state.repo.owner.login;
       const repoName = state.repo.name;
       const ref = state.activeTab === "code" ? state.codeRef || state.repo.default_branch : state.repo.default_branch;
+      const baseDir = state.activeTab === "code" && state.selectedFile && state.selectedFile.includes("/") ? state.selectedFile.slice(0, state.selectedFile.lastIndexOf("/")) : void 0;
       const slots = Array.from(root.querySelectorAll("[data-repo-img]"));
       for (const slot of slots.slice(0, 12)) {
         const imgPath = slot.dataset.repoImg || "";
         if (!imgPath) continue;
-        const cacheKey = `${owner}/${repoName}@${ref}:${imgPath}`;
+        const cacheKey = `${owner}/${repoName}@${ref}:${baseDir || ""}:${imgPath}`;
         let dataUrl = repoImgCache.get(cacheKey);
         if (dataUrl === void 0) {
-          dataUrl = await gh2.getRepoImageDataUrl(owner, repoName, imgPath, ref);
+          dataUrl = await gh2.getRepoImageDataUrl(owner, repoName, imgPath, ref, baseDir);
           if (dataUrl) repoImgCache.set(cacheKey, dataUrl);
         }
         if (unmounted || !slot.isConnected) return;
@@ -5697,15 +6405,26 @@ ${iss.html_url}`,
           void submitManualRepo();
         }
       });
-      const pickerSearch = root.querySelector("#gh-picker-search");
-      pickerSearch?.addEventListener("input", () => {
-        state.pickerFilter = pickerSearch.value;
-        render();
-        const restored = root.querySelector("#gh-picker-search");
+      const restoreInputFocus = (selector, start, end) => {
+        const restored = root.querySelector(selector);
         if (restored) {
           restored.focus();
-          restored.setSelectionRange(state.pickerFilter.length, state.pickerFilter.length);
+          const s = start ?? restored.value.length;
+          const e = end ?? s;
+          try {
+            restored.setSelectionRange(s, e);
+          } catch {
+          }
         }
+      };
+      const pickerSearch = root.querySelector("#gh-picker-search");
+      pickerSearch?.addEventListener("input", (ev) => {
+        if (ev.isComposing) return;
+        const start = pickerSearch.selectionStart;
+        const end = pickerSearch.selectionEnd;
+        state.pickerFilter = pickerSearch.value;
+        render();
+        restoreInputFocus("#gh-picker-search", start, end);
       });
       root.querySelector("#gh-reload-picker")?.addEventListener("click", () => {
         gh2.clearCache();
@@ -5754,7 +6473,10 @@ ${iss.html_url}`,
           submitPageSearch();
         }
       });
-      searchPageInput?.addEventListener("input", () => {
+      searchPageInput?.addEventListener("input", (ev) => {
+        if (ev.isComposing) return;
+        const start = searchPageInput.selectionStart;
+        const end = searchPageInput.selectionEnd;
         const val = searchPageInput.value;
         state.repoSearchQuery = val;
         if (val.trim()) {
@@ -5766,11 +6488,7 @@ ${iss.html_url}`,
           state.searchIssueHits = [];
         }
         render();
-        const restored = root.querySelector("#gh-search-page-input");
-        if (restored) {
-          restored.focus();
-          restored.setSelectionRange(val.length, val.length);
-        }
+        restoreInputFocus("#gh-search-page-input", start, end);
       });
       root.querySelectorAll("[data-search-scope]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -5906,6 +6624,8 @@ ${iss.html_url}`,
       });
       root.querySelector("#gh-embed-branch")?.addEventListener("change", async (ev) => {
         const nextBranch = ev.target.value;
+        const eGen = ++embedBranchGen;
+        const rGen = repoLoadGen;
         state.embedBranch = nextBranch;
         if (context.canEdit) void taro2.item.setData({ embedBranch: nextBranch || void 0 }).catch(() => {
         });
@@ -5916,6 +6636,7 @@ ${iss.html_url}`,
             gh2.listCommits(owner, repoName, { sha: nextBranch || state.repo.default_branch, perPage: 10 }).catch(() => state.graphCommits),
             gh2.listWorkflowRuns(owner, repoName, { branch: nextBranch || void 0, perPage: 6 }).catch(() => state.runs)
           ]);
+          if (unmounted || eGen !== embedBranchGen || rGen !== repoLoadGen) return;
           state.graphCommits = commits;
           state.activityWeeks = synthesizeWeeklyActivityFromCommits(commits);
           state.runs = runs;
@@ -5961,14 +6682,13 @@ ${iss.html_url}`,
         void loadGraphData();
       });
       const graphSearch = root.querySelector("#gh-graph-search");
-      graphSearch?.addEventListener("input", () => {
+      graphSearch?.addEventListener("input", (ev) => {
+        if (ev.isComposing) return;
+        const start = graphSearch.selectionStart;
+        const end = graphSearch.selectionEnd;
         state.graphSearch = graphSearch.value;
         render();
-        const restored = root.querySelector("#gh-graph-search");
-        if (restored) {
-          restored.focus();
-          restored.setSelectionRange(state.graphSearch.length, state.graphSearch.length);
-        }
+        restoreInputFocus("#gh-graph-search", start, end);
       });
       root.querySelector("#gh-graph-reload")?.addEventListener("click", () => {
         gh2.clearCache();
@@ -6022,6 +6742,14 @@ By ${c.author?.login || c.commit.author.name}${c.stats ? ` (+${c.stats.additions
       });
       root.querySelector("#gh-commit-to-note")?.addEventListener("click", async () => {
         if (!state.repo || !state.selectedCommitDetail) return;
+        const ok = await confirmPrivateWorkspaceExport(taro2, {
+          isPrivate: state.repo.private,
+          fullName: state.repo.full_name,
+          targetLabel: "Note",
+          allowOptIn: Boolean(state.config.allowPrivateWorkspaceSync),
+          interactive: true
+        });
+        if (!ok) return;
         const c = state.selectedCommitDetail;
         const note = await taro2.workspace.createItem({
           kind: "note",
@@ -6071,6 +6799,7 @@ ${filesList}`
         const title = (root.querySelector("#gh-new-pr-title")?.value || "").trim();
         const body = root.querySelector("#gh-new-pr-body")?.value || "";
         const draft = Boolean(root.querySelector("#gh-new-pr-draft")?.checked);
+        state.newPrDraft = { title, body, draft };
         if (!title) {
           await taro2.ui.toast("Enter a title for the pull request.", "error");
           return;
@@ -6086,6 +6815,7 @@ ${filesList}`
             draft
           });
           state.showCreatePrForm = false;
+          state.newPrDraft = { title: "", body: "", draft: false };
           await taro2.ui.toast(`Opened PR #${created.number}.`, "success");
           state.activeTab = "prs";
           await loadPrs();
@@ -6132,14 +6862,13 @@ ${filesList}`
         void loadCodeTree(ev.target.value);
       });
       const codeFilter = root.querySelector("#gh-code-filter");
-      codeFilter?.addEventListener("input", () => {
+      codeFilter?.addEventListener("input", (ev) => {
+        if (ev.isComposing) return;
+        const start = codeFilter.selectionStart;
+        const end = codeFilter.selectionEnd;
         state.codeFilter = codeFilter.value;
         render();
-        const restored = root.querySelector("#gh-code-filter");
-        if (restored) {
-          restored.focus();
-          restored.setSelectionRange(state.codeFilter.length, state.codeFilter.length);
-        }
+        restoreInputFocus("#gh-code-filter", start, end);
       });
       root.querySelectorAll("[data-code-dir]").forEach((el) => {
         el.addEventListener("click", () => {
@@ -6175,7 +6904,9 @@ ${filesList}`
         if (!state.repo) return;
         const filePath = (root.querySelector("#gh-new-file-path")?.value || "").trim().replace(/^\/+/, "");
         const content = root.querySelector("#gh-new-file-content")?.value ?? "";
-        const message = (root.querySelector("#gh-new-file-msg")?.value || "").trim() || `Create ${filePath}`;
+        const rawMsg = (root.querySelector("#gh-new-file-msg")?.value || "").trim();
+        const message = rawMsg || `Create ${filePath}`;
+        state.newFileDraft = { path: filePath, content, msg: rawMsg };
         if (!filePath || filePath.endsWith("/")) {
           await taro2.ui.toast("Enter a file path (e.g. docs/notes.md).", "error");
           return;
@@ -6191,6 +6922,7 @@ ${filesList}`
             branch
           });
           state.creatingNewFile = false;
+          state.newFileDraft = { path: "", content: "", msg: "" };
           await taro2.ui.toast(`Created ${filePath} on ${branch}.`, "success");
           await loadCodeTree(branch);
           await loadCodeFile(filePath);
@@ -6238,6 +6970,7 @@ ${filesList}`
           const fresh = await gh2.getFileWithSha(state.repo.owner.login, state.repo.name, state.selectedFile, ref);
           state.selectedFileContent = fresh.content;
           state.editorDraft = fresh.content;
+          state.editFileMsg = `Update ${state.selectedFile.split("/").pop() || state.selectedFile}`;
           state.editorTab = "edit";
           state.commitToNewBranch = false;
           state.newBranchName = `patch-${state.selectedFile.split("/").pop()?.replace(/[^a-z0-9]+/gi, "-").toLowerCase() || "edit"}-${Date.now().toString(36).slice(-4)}`;
@@ -6253,6 +6986,8 @@ ${filesList}`
         btn.addEventListener("click", () => {
           const ta = root.querySelector("#gh-edit-file-content");
           if (ta) state.editorDraft = ta.value;
+          const msgInp = root.querySelector("#gh-edit-file-msg");
+          if (msgInp) state.editFileMsg = msgInp.value;
           state.editorTab = btn.dataset.editorTab || "edit";
           render();
         });
@@ -6260,8 +6995,13 @@ ${filesList}`
       root.querySelector("#gh-commit-new-branch")?.addEventListener("change", (ev) => {
         const ta = root.querySelector("#gh-edit-file-content");
         if (ta) state.editorDraft = ta.value;
+        const msgInp = root.querySelector("#gh-edit-file-msg");
+        if (msgInp) state.editFileMsg = msgInp.value;
         state.commitToNewBranch = ev.target.checked;
         render();
+      });
+      root.querySelector("#gh-edit-file-msg")?.addEventListener("input", (ev) => {
+        state.editFileMsg = ev.target.value;
       });
       root.querySelector("#gh-new-branch-input")?.addEventListener("input", (ev) => {
         state.newBranchName = ev.target.value;
@@ -6381,22 +7121,23 @@ ${filesList}`
       });
       root.querySelector("#gh-copy-file")?.addEventListener("click", async () => {
         if (!state.selectedFileContent) return;
-        try {
-          if (typeof taro2.ui.copyText === "function") {
-            const r = await taro2.ui.copyText(state.selectedFileContent);
-            if (r?.ok) {
-              await taro2.ui.toast("Copied file contents.", "success");
-              return;
-            }
-          }
-          await navigator.clipboard.writeText(state.selectedFileContent);
+        const copied = await copyTextViaHost(taro2.ui, state.selectedFileContent);
+        if (copied) {
           await taro2.ui.toast("Copied file contents.", "success");
-        } catch {
+        } else {
           await taro2.ui.toast("Clipboard unavailable in this browser context.", "info");
         }
       });
       root.querySelector("#gh-file-to-note")?.addEventListener("click", async () => {
         if (!state.repo || !state.selectedFile || state.selectedFileContent === null) return;
+        const ok = await confirmPrivateWorkspaceExport(taro2, {
+          isPrivate: state.repo.private,
+          fullName: state.repo.full_name,
+          targetLabel: "Note",
+          allowOptIn: Boolean(state.config.allowPrivateWorkspaceSync),
+          interactive: true
+        });
+        if (!ok) return;
         const created = await taro2.workspace.createItem({ kind: "note", title: state.selectedFile });
         const ext = state.selectedFile.split(".").pop() || "";
         const md = `# ${state.selectedFile}
@@ -6420,14 +7161,13 @@ ${state.selectedFileContent.slice(0, 3e4)}
         render();
       });
       const issueSearch = root.querySelector("#gh-issue-search");
-      issueSearch?.addEventListener("input", () => {
+      issueSearch?.addEventListener("input", (ev) => {
+        if (ev.isComposing) return;
+        const start = issueSearch.selectionStart;
+        const end = issueSearch.selectionEnd;
         state.issueSearch = issueSearch.value;
         render();
-        const restored = root.querySelector("#gh-issue-search");
-        if (restored) {
-          restored.focus();
-          restored.setSelectionRange(state.issueSearch.length, state.issueSearch.length);
-        }
+        restoreInputFocus("#gh-issue-search", start, end);
       });
       root.querySelector("#gh-new-issue-toggle")?.addEventListener("click", () => {
         state.showNewIssueForm = !state.showNewIssueForm;
@@ -6474,8 +7214,16 @@ ${state.selectedFileContent.slice(0, 3e4)}
       });
       root.querySelector("#gh-issue-to-task")?.addEventListener("click", async () => {
         if (!state.repo || !state.selectedIssueNum) return;
-        const iss = state.issues.find((i) => i.number === state.selectedIssueNum);
+        const iss = state.issues.find((i) => i.number === state.selectedIssueNum) || state.selectedIssueDetail;
         if (!iss) return;
+        const ok = await confirmPrivateWorkspaceExport(taro2, {
+          isPrivate: state.repo.private,
+          fullName: state.repo.full_name,
+          targetLabel: "Task List",
+          allowOptIn: Boolean(state.config.allowPrivateWorkspaceSync),
+          interactive: true
+        });
+        if (!ok) return;
         const wsCfg = await taro2.config.getWorkspace();
         const listId = typeof wsCfg.target_tasklist === "string" ? wsCfg.target_tasklist : "";
         if (!listId) {
@@ -6580,8 +7328,16 @@ Labels: ${iss.labels.map((l) => l.name).join(", ")}` : "";
       });
       root.querySelector("#gh-issue-to-note")?.addEventListener("click", async () => {
         if (!state.repo || !state.selectedIssueNum) return;
-        const iss = state.issues.find((i) => i.number === state.selectedIssueNum);
+        const iss = state.issues.find((i) => i.number === state.selectedIssueNum) || state.selectedIssueDetail;
         if (!iss) return;
+        const ok = await confirmPrivateWorkspaceExport(taro2, {
+          isPrivate: state.repo.private,
+          fullName: state.repo.full_name,
+          targetLabel: "Note",
+          allowOptIn: Boolean(state.config.allowPrivateWorkspaceSync),
+          interactive: true
+        });
+        if (!ok) return;
         const note = await taro2.workspace.createItem({ kind: "note", title: `#${iss.number} ${iss.title}` });
         await taro2.workspace.notes.replaceText(
           note.id,
@@ -6635,14 +7391,13 @@ ${iss.body || ""}`
         void loadPrs();
       });
       const prSearch = root.querySelector("#gh-pr-search");
-      prSearch?.addEventListener("input", () => {
+      prSearch?.addEventListener("input", (ev) => {
+        if (ev.isComposing) return;
+        const start = prSearch.selectionStart;
+        const end = prSearch.selectionEnd;
         state.prSearch = prSearch.value;
         render();
-        const restored = root.querySelector("#gh-pr-search");
-        if (restored) {
-          restored.focus();
-          restored.setSelectionRange(state.prSearch.length, state.prSearch.length);
-        }
+        restoreInputFocus("#gh-pr-search", start, end);
       });
       root.querySelectorAll("[data-pr-num]").forEach((el) => {
         el.addEventListener("click", () => {
@@ -6662,14 +7417,13 @@ ${iss.body || ""}`
         });
       });
       const diffFilter = root.querySelector("#gh-diff-file-filter");
-      diffFilter?.addEventListener("input", () => {
+      diffFilter?.addEventListener("input", (ev) => {
+        if (ev.isComposing) return;
+        const start = diffFilter.selectionStart;
+        const end = diffFilter.selectionEnd;
         state.diffFileFilter = diffFilter.value;
         render();
-        const restored = root.querySelector("#gh-diff-file-filter");
-        if (restored) {
-          restored.focus();
-          restored.setSelectionRange(state.diffFileFilter.length, state.diffFileFilter.length);
-        }
+        restoreInputFocus("#gh-diff-file-filter", start, end);
       });
       root.querySelector("#gh-diff-expand-all")?.addEventListener("click", () => {
         root.querySelectorAll(".gh-file-diff").forEach((d) => {
@@ -6776,6 +7530,7 @@ ${iss.body || ""}`
       root.querySelector("#gh-pr-approve-btn")?.addEventListener("click", async () => {
         if (!state.repo || !state.selectedPrNum) return;
         const body = (root.querySelector("#gh-pr-comment-input")?.value || "").trim();
+        state.prCommentDraft = body;
         state.prActionBusy = true;
         render();
         try {
@@ -6783,6 +7538,7 @@ ${iss.body || ""}`
             event: "APPROVE",
             body
           });
+          state.prCommentDraft = "";
           await taro2.ui.toast(`Approved PR #${state.selectedPrNum}.`, "success");
           await loadPrDetail(state.selectedPrNum);
         } catch (err) {
@@ -6795,6 +7551,7 @@ ${iss.body || ""}`
       root.querySelector("#gh-pr-reqchanges-btn")?.addEventListener("click", async () => {
         if (!state.repo || !state.selectedPrNum) return;
         const body = (root.querySelector("#gh-pr-comment-input")?.value || "").trim();
+        state.prCommentDraft = body;
         if (!body) {
           await taro2.ui.toast("Write a note in the comment box first before requesting changes.", "info");
           root.querySelector("#gh-pr-comment-input")?.focus();
@@ -6807,6 +7564,7 @@ ${iss.body || ""}`
             event: "REQUEST_CHANGES",
             body
           });
+          state.prCommentDraft = "";
           await taro2.ui.toast(`Requested changes on PR #${state.selectedPrNum}.`, "success");
           await loadPrDetail(state.selectedPrNum);
         } catch (err) {
@@ -6838,6 +7596,14 @@ ${iss.body || ""}`
       });
       root.querySelector("#gh-pr-to-task")?.addEventListener("click", async () => {
         if (!state.repo || !state.selectedPrDetail) return;
+        const ok = await confirmPrivateWorkspaceExport(taro2, {
+          isPrivate: state.repo.private,
+          fullName: state.repo.full_name,
+          targetLabel: "Task List",
+          allowOptIn: Boolean(state.config.allowPrivateWorkspaceSync),
+          interactive: true
+        });
+        if (!ok) return;
         const wsCfg = await taro2.config.getWorkspace();
         const listId = typeof wsCfg.target_tasklist === "string" ? wsCfg.target_tasklist : "";
         if (!listId) {
@@ -6922,6 +7688,7 @@ ${iss.body || ""}`
         const wfId = Number(root.querySelector("#gh-dispatch-wf")?.value || 0);
         const ref = root.querySelector("#gh-dispatch-ref")?.value || state.repo.default_branch;
         const rawInputs = (root.querySelector("#gh-dispatch-inputs")?.value || "").trim();
+        state.dispatchInputsDraft = rawInputs;
         let inputs;
         if (rawInputs) {
           try {
@@ -6937,6 +7704,7 @@ ${iss.body || ""}`
         try {
           await gh2.dispatchWorkflow(state.repo.owner.login, state.repo.name, wfId, ref, inputs);
           state.showDispatchForm = false;
+          state.dispatchInputsDraft = "";
           await taro2.ui.toast(`Dispatched workflow on ${ref}.`, "success");
           setTimeout(() => {
             gh2.clearCache();
@@ -6972,17 +7740,10 @@ ${iss.body || ""}`
           const jobId = Number(btn.dataset.logCopy);
           const text = state.jobLogs[jobId];
           if (!text) return;
-          try {
-            if (typeof taro2.ui.copyText === "function") {
-              const r = await taro2.ui.copyText(text);
-              if (r?.ok) {
-                await taro2.ui.toast("Copied job log.", "success");
-                return;
-              }
-            }
-            await navigator.clipboard.writeText(text);
+          const copied = await copyTextViaHost(taro2.ui, text);
+          if (copied) {
             await taro2.ui.toast("Copied job log.", "success");
-          } catch {
+          } else {
             await taro2.ui.toast("Clipboard unavailable.", "info");
           }
         });
@@ -7010,15 +7771,20 @@ ${iss.body || ""}`
         });
       });
     };
-    taro2.item.onDataChange((next) => {
+    const unsubItemData = taro2.item.onDataChange((next) => {
+      if (unmounted) return;
       const incoming = next || {};
       const repoChanged = incoming.owner !== state.config.owner || incoming.repo !== state.config.repo;
       const lensChanged = Boolean(incoming.embedLens && incoming.embedLens !== state.embedLens);
+      const branchChanged = (incoming.embedBranch || "") !== state.embedBranch;
       const privSyncChanged = Boolean(incoming.allowPrivateWorkspaceSync) !== Boolean(state.config.allowPrivateWorkspaceSync);
       state.config = incoming;
       if (incoming.embedLens) state.embedLens = incoming.embedLens;
+      if (branchChanged) state.embedBranch = incoming.embedBranch || "";
       if (repoChanged) {
         resetRepoTransientState();
+        void loadRepoCore(false);
+      } else if (branchChanged && isEmbedded) {
         void loadRepoCore(false);
       } else if (lensChanged || privSyncChanged) {
         render();
@@ -7153,18 +7919,44 @@ ${iss.body || ""}`
       a: "actions",
       s: "search"
     };
-    document.addEventListener("keydown", (ev) => {
-      if (isEmbedded || state.configuring || !state.repo) return;
+    const onKeyDown = (ev) => {
+      if (unmounted || isEmbedded || state.configuring || !state.repo) return;
       if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
       const active = document.activeElement;
       const isTyping = Boolean(active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT"));
+      if ((ev.key === "Enter" || ev.key === " ") && active?.getAttribute("role") === "button" && !isTyping) {
+        ev.preventDefault();
+        active.click();
+        return;
+      }
       if (ev.key === "Escape") {
         if (isTyping) {
-          active.blur();
+          active?.blur();
           return;
         }
         if (state.showShortcuts) {
           state.showShortcuts = false;
+          render();
+        } else if (state.draftLineComment) {
+          state.draftLineComment = null;
+          render();
+        } else if (state.replyingThreadId) {
+          state.replyingThreadId = null;
+          render();
+        } else if (state.editingFile) {
+          state.editingFile = false;
+          render();
+        } else if (state.creatingNewFile) {
+          state.creatingNewFile = false;
+          render();
+        } else if (state.showNewIssueForm) {
+          state.showNewIssueForm = false;
+          render();
+        } else if (state.showCreatePrForm) {
+          state.showCreatePrForm = false;
+          render();
+        } else if (state.showDispatchForm) {
+          state.showDispatchForm = false;
           render();
         } else if (state.graphCompareSha) {
           state.graphCompareSha = null;
@@ -7179,6 +7971,7 @@ ${iss.body || ""}`
           render();
         } else if (state.selectedIssueNum) {
           state.selectedIssueNum = null;
+          state.selectedIssueDetail = null;
           render();
         } else if (state.selectedPrNum) {
           state.selectedPrNum = null;
@@ -7233,29 +8026,48 @@ ${iss.body || ""}`
       if (lower === "j" || lower === "k") {
         const dir = lower === "j" ? 1 : -1;
         if (state.activeTab === "graph" && state.graphCommits.length) {
-          ev.preventDefault();
-          const idx = state.graphCommits.findIndex((c) => c.sha === state.selectedCommitSha);
-          const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(state.graphCommits.length - 1, idx + dir));
-          void loadCommitDetail(state.graphCommits[nextIdx].sha);
+          const q = state.graphSearch.trim().toLowerCase();
+          const visible = q ? state.graphCommits.filter(
+            (c) => c.sha.toLowerCase().includes(q) || c.commit.message.toLowerCase().includes(q) || (c.author?.login || c.commit.author.name || "").toLowerCase().includes(q)
+          ) : state.graphCommits;
+          if (visible.length) {
+            ev.preventDefault();
+            const idx = visible.findIndex((c) => c.sha === state.selectedCommitSha);
+            const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(visible.length - 1, idx + dir));
+            void loadCommitDetail(visible[nextIdx].sha);
+          }
         } else if (state.activeTab === "issues" && state.issues.length) {
-          ev.preventDefault();
-          const idx = state.issues.findIndex((i) => i.number === state.selectedIssueNum);
-          const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(state.issues.length - 1, idx + dir));
-          void loadIssueDetail(state.issues[nextIdx].number);
+          const q = state.issueSearch.trim().toLowerCase();
+          const visible = state.issues.filter((iss) => {
+            if (state.issueLabelFilter && !iss.labels.some((l) => l.name === state.issueLabelFilter)) return false;
+            if (q && !iss.title.toLowerCase().includes(q) && !String(iss.number).includes(q)) return false;
+            return true;
+          });
+          if (visible.length) {
+            ev.preventDefault();
+            const idx = visible.findIndex((i) => i.number === state.selectedIssueNum);
+            const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(visible.length - 1, idx + dir));
+            void loadIssueDetail(visible[nextIdx].number);
+          }
         } else if (state.activeTab === "prs" && state.prs.length) {
-          ev.preventDefault();
-          const idx = state.prs.findIndex((p) => p.number === state.selectedPrNum);
-          const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(state.prs.length - 1, idx + dir));
-          void loadPrDetail(state.prs[nextIdx].number);
+          const q = state.prSearch.trim().toLowerCase();
+          const visible = q ? state.prs.filter((p) => p.title.toLowerCase().includes(q) || String(p.number).includes(q)) : state.prs;
+          if (visible.length) {
+            ev.preventDefault();
+            const idx = visible.findIndex((p) => p.number === state.selectedPrNum);
+            const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(visible.length - 1, idx + dir));
+            void loadPrDetail(visible[nextIdx].number);
+          }
         }
       }
-    });
+    };
+    document.addEventListener("keydown", onKeyDown);
     const restartAutoRefreshTimer = () => {
       if (autoRefreshTimer) {
         clearInterval(autoRefreshTimer);
         autoRefreshTimer = null;
       }
-      if (autoRefreshSec >= 15) {
+      if (!unmounted && autoRefreshSec >= 15) {
         autoRefreshTimer = setInterval(() => {
           void silentRefresh();
         }, autoRefreshSec * 1e3);
@@ -7271,12 +8083,14 @@ ${iss.body || ""}`
       }
       restartAutoRefreshTimer();
     };
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && autoRefreshSec > 0 && Date.now() - lastRefreshMs > Math.max(25e3, autoRefreshSec * 500)) {
+    const onVisibilityChange = () => {
+      if (!unmounted && document.visibilityState === "visible" && autoRefreshSec > 0 && Date.now() - lastRefreshMs > Math.max(25e3, autoRefreshSec * 500)) {
         void silentRefresh();
       }
-    });
-    taro2.config.onChange(async ({ scope }) => {
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const unsubConfig = taro2.config.onChange(async ({ scope }) => {
+      if (unmounted) return;
       if (scope === "user") {
         await loadUserAutoRefreshSetting();
         const nextSignedIn = await gh2.hasToken();
@@ -7293,6 +8107,27 @@ ${iss.body || ""}`
         }
       }
     });
+    rootAny[CLEANUP_KEY] = () => {
+      unmounted = true;
+      cleanupAuth?.();
+      cleanupAuth = null;
+      if (autoRefreshTimer) {
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+      }
+      if (statsRetryTimer) {
+        clearTimeout(statsRetryTimer);
+        statsRetryTimer = null;
+      }
+      if (chordTimer) {
+        clearTimeout(chordTimer);
+        chordTimer = null;
+      }
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      unsubItemData();
+      unsubConfig();
+    };
     await loadUserAutoRefreshSetting();
     if (state.configuring) {
       render();
@@ -7303,7 +8138,10 @@ ${iss.body || ""}`
   }
 
   // plugins/github/src/settingsView.ts
+  var CLEANUP_KEY2 = "__ghSettingsCleanup";
   async function mountSettingsView(root, taro2, gh2) {
+    const rootAny = root;
+    rootAny[CLEANUP_KEY2]?.();
     let signedIn = await gh2.hasToken();
     let viewer = null;
     let viewerError = null;
@@ -7318,9 +8156,11 @@ ${iss.body || ""}`
     let calMapCount = 0;
     let syncing = false;
     let cleanupAuth = null;
+    let unmounted = false;
     const updateHeight = () => {
+      if (unmounted) return;
       requestAnimationFrame(() => {
-        taro2.ui.setHeight(Math.max(150, root.scrollHeight + 12));
+        if (!unmounted) taro2.ui.setHeight(Math.max(150, root.scrollHeight + 12));
       });
     };
     const loadDiagnostics = async () => {
@@ -7346,7 +8186,7 @@ ${iss.body || ""}`
         viewer = await gh2.getViewer();
         loadingRepos = true;
         render();
-        userRepos = await gh2.listUserRepos(1, 40);
+        userRepos = await gh2.listUserRepos(1, 50);
       } catch (err) {
         viewerError = err instanceof Error ? err.message : "Connection failed.";
       } finally {
@@ -7354,18 +8194,67 @@ ${iss.body || ""}`
         render();
       }
     };
-    const render = () => {
-      cleanupAuth?.();
-      cleanupAuth = null;
-      const rl = gh2.getRateLimit();
-      const rlInfo = rl ? formatRateLimitDetails(rl) : null;
-      const rlText = rlInfo ? `${rlInfo.short} GitHub API requests left · ${rlInfo.resetText}` : "";
+    const renderPickerRowsHtml = () => {
       const existingSlugs = new Set(wsRepos.map((r) => r.fullName.toLowerCase()));
       const filteredRepos = userRepos.filter((r) => {
         if (!repoSearch.trim()) return true;
         const q = repoSearch.trim().toLowerCase();
         return r.full_name.toLowerCase().includes(q) || (r.description || "").toLowerCase().includes(q);
       });
+      if (loadingRepos) return `<div class="gh-empty taro-muted">Loading repositories...</div>`;
+      if (filteredRepos.length === 0) return `<div class="gh-empty taro-muted">No matching repositories.</div>`;
+      return filteredRepos.slice(0, 12).map((r) => {
+        const added = existingSlugs.has(r.full_name.toLowerCase());
+        return `
+          <div class="gh-picker-row">
+            <div class="gh-picker-main">
+              <div class="gh-strong gh-small">
+                ${escapeHtml(r.full_name)}
+                ${r.private ? '<span class="gh-pill gh-pill-private">Private</span>' : ""}
+              </div>
+              <div class="taro-muted gh-small">
+                ${r.language ? `${escapeHtml(r.language)} · ` : ""}${formatCompactNumber(r.stargazers_count)} stars · ${relativeTime(r.pushed_at)}
+              </div>
+            </div>
+            ${added ? `<span class="gh-pill gh-pill-ok">Added</span>` : `<button type="button" class="taro-btn gh-btn-xs" data-add-repo="${escapeHtml(r.full_name)}" data-private="${r.private ? "1" : "0"}">+ Add</button>`}
+          </div>
+        `;
+      }).join("");
+    };
+    const bindPickerButtons = (container) => {
+      container?.querySelectorAll("[data-add-repo]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const slug = btn.dataset.addRepo || "";
+          const [owner, repo] = slug.split("/");
+          if (!owner || !repo) return;
+          const isPriv = btn.dataset.private === "1";
+          btn.disabled = true;
+          try {
+            const created = await taro2.workspace.createItem({ kind: "repo", title: repo });
+            await taro2.workspace.pluginItems.setData(created.id, {
+              owner,
+              repo,
+              defaultTab: "overview",
+              embedLens: "overview",
+              isPrivateHint: isPriv
+            });
+            await loadDiagnostics();
+            await taro2.ui.toast(`Added ${slug} to workspace.`, "success");
+            render();
+          } catch (err) {
+            await taro2.ui.toast(err instanceof Error ? err.message : "Could not add repository item.", "error");
+            btn.disabled = false;
+          }
+        });
+      });
+    };
+    const render = () => {
+      if (unmounted) return;
+      cleanupAuth?.();
+      cleanupAuth = null;
+      const rl = gh2.getRateLimit();
+      const rlInfo = rl ? formatRateLimitDetails(rl) : null;
+      const rlText = rlInfo ? `${rlInfo.short} GitHub API requests left · ${rlInfo.resetText}` : "";
       const sectionMode = String(wsCfg.sync_section_mode || "repo");
       const includePrs = Boolean(wsCfg.sync_include_prs);
       const includeReleases = wsCfg.sync_include_releases !== false;
@@ -7374,7 +8263,7 @@ ${iss.body || ""}`
       const priorityLabels = String(
         wsCfg.priority_labels || "urgent:urgent,p0:urgent,critical:urgent,high:high,p1:high,bug:medium,p2:medium,low:low,p3:low"
       );
-      const customClientId = String(wsCfg.oauth_client_id || "");
+      const customClientId = String(userCfg.oauth_client_id || "");
       const autoRefreshSec = typeof userCfg.auto_refresh_sec === "number" && Number.isFinite(userCfg.auto_refresh_sec) ? Math.round(userCfg.auto_refresh_sec) : 60;
       const enableAlerts = userCfg.enable_alerts !== false;
       root.innerHTML = `
@@ -7407,26 +8296,8 @@ ${iss.body || ""}`
               <span class="taro-muted gh-small">${wsRepos.length} linked</span>
             </div>
             <input id="gh-repo-filter" class="taro-input" placeholder="Search your GitHub repositories..." value="${escapeHtml(repoSearch)}" />
-            <div class="gh-picker-list gh-picker-compact">
-              ${loadingRepos ? `<div class="gh-empty taro-muted">Loading repositories...</div>` : ""}
-              ${!loadingRepos && filteredRepos.length === 0 ? `<div class="gh-empty taro-muted">No matching repositories.</div>` : ""}
-              ${filteredRepos.slice(0, 12).map((r) => {
-        const added = existingSlugs.has(r.full_name.toLowerCase());
-        return `
-                    <div class="gh-picker-row">
-                      <div class="gh-picker-main">
-                        <div class="gh-strong gh-small">
-                          ${escapeHtml(r.full_name)}
-                          ${r.private ? '<span class="gh-pill gh-pill-private">Private</span>' : ""}
-                        </div>
-                        <div class="taro-muted gh-small">
-                          ${r.language ? `${escapeHtml(r.language)} · ` : ""}${formatCompactNumber(r.stargazers_count)} stars · ${relativeTime(r.pushed_at)}
-                        </div>
-                      </div>
-                      ${added ? `<span class="gh-pill gh-pill-ok">Added</span>` : `<button type="button" class="taro-btn gh-btn-xs" data-add-repo="${escapeHtml(r.full_name)}" data-private="${r.private ? "1" : "0"}">+ Add</button>`}
-                    </div>
-                  `;
-      }).join("")}
+            <div id="gh-picker-list" class="gh-picker-list gh-picker-compact">
+              ${renderPickerRowsHtml()}
             </div>
           </div>
         ` : ""}
@@ -7451,6 +8322,11 @@ ${iss.body || ""}`
             <label class="gh-privacy-toggle">
               <input type="checkbox" id="gh-adv-alerts" ${enableAlerts ? "checked" : ""} />
               <span>Show toast alerts for new default-branch CI failures and PR review requests</span>
+            </label>
+            <label class="gh-field">
+              <span class="gh-small gh-strong">Personal GitHub OAuth Client ID (optional override)</span>
+              <input id="gh-adv-cid" class="taro-input" value="${escapeHtml(customClientId)}" placeholder="Leave blank to use Taro's built-in GitHub app" />
+              <span class="taro-muted gh-small">Stored per user only so workspace collaborators cannot override your sign-in app.</span>
             </label>
             ${taro2.context.canEdit ? `
               <label class="gh-field">
@@ -7482,16 +8358,12 @@ ${iss.body || ""}`
                 <span class="gh-small gh-strong">Label-to-priority mapping</span>
                 <input id="gh-adv-prio" class="taro-input" value="${escapeHtml(priorityLabels)}" />
               </label>
-              <label class="gh-field">
-                <span class="gh-small gh-strong">Custom GitHub OAuth Client ID (optional override)</span>
-                <input id="gh-adv-cid" class="taro-input" value="${escapeHtml(customClientId)}" placeholder="Leave blank to use Taro's built-in GitHub app" />
-              </label>
             ` : ""}
             <div class="gh-row-inline gh-mt-8">
-              <button type="button" class="taro-btn taro-btn-primary gh-btn-xs" id="gh-sync-now-btn" ${syncing ? "disabled" : ""}>
+              <button type="button" class="taro-btn taro-btn-primary gh-btn-xs" id="gh-sync-now-btn" ${syncing || !taro2.context.canEdit ? "disabled" : ""}>
                 ${syncing ? "Syncing..." : "Sync now"}
               </button>
-              ${taro2.context.canEdit ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-save-adv-btn">Save options</button>` : ""}
+              <button type="button" class="taro-btn gh-btn-xs" id="gh-save-adv-btn">Save options</button>
               ${taro2.context.canEdit ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-reset-map-btn">Reset sync cache (${taskMapCount + calMapCount})</button>` : ""}
             </div>
           </div>
@@ -7521,47 +8393,24 @@ ${iss.body || ""}`
         const ok = await taro2.ui.confirm("Sign out of GitHub in this plugin on your devices?");
         if (!ok) return;
         await taro2.auth.clearSecret(GITHUB_SECRET_KEY);
-        gh2.clearCache();
+        await clearAllGitHubUserCaches(taro2, gh2);
         signedIn = false;
         viewer = null;
         userRepos = [];
+        lastSyncAt = null;
         await taro2.ui.toast("Signed out of GitHub.", "info");
         render();
       });
       const filterInput = root.querySelector("#gh-repo-filter");
+      const pickerList = root.querySelector("#gh-picker-list");
+      bindPickerButtons(pickerList);
       filterInput?.addEventListener("input", () => {
         repoSearch = filterInput.value;
-        render();
-        const restored = root.querySelector("#gh-repo-filter");
-        if (restored) {
-          restored.focus();
-          restored.setSelectionRange(repoSearch.length, repoSearch.length);
+        if (pickerList) {
+          pickerList.innerHTML = renderPickerRowsHtml();
+          bindPickerButtons(pickerList);
+          updateHeight();
         }
-      });
-      root.querySelectorAll("[data-add-repo]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const slug = btn.dataset.addRepo || "";
-          const [owner, repo] = slug.split("/");
-          if (!owner || !repo) return;
-          const isPriv = btn.dataset.private === "1";
-          btn.disabled = true;
-          try {
-            const created = await taro2.workspace.createItem({ kind: "repo", title: repo });
-            await taro2.workspace.pluginItems.setData(created.id, {
-              owner,
-              repo,
-              defaultTab: "overview",
-              embedLens: "overview",
-              isPrivateHint: isPriv
-            });
-            await loadDiagnostics();
-            await taro2.ui.toast(`Added ${slug} to workspace.`, "success");
-            render();
-          } catch (err) {
-            await taro2.ui.toast(err instanceof Error ? err.message : "Could not add repository item.", "error");
-            btn.disabled = false;
-          }
-        });
       });
       root.querySelector("#gh-adv-autorefresh")?.addEventListener("change", async (ev) => {
         const val = Number(ev.target.value);
@@ -7576,17 +8425,21 @@ ${iss.body || ""}`
         await taro2.ui.toast(checked ? "GitHub CI & review alerts enabled." : "GitHub alerts paused.", "info");
       });
       root.querySelector("#gh-save-adv-btn")?.addEventListener("click", async () => {
-        const patch = {
-          default_repo: (root.querySelector("#gh-adv-default-repo")?.value || "").trim(),
-          sync_section_mode: root.querySelector("#gh-adv-section")?.value || "repo",
-          sync_include_prs: Boolean(root.querySelector("#gh-adv-prs")?.checked),
-          sync_include_releases: Boolean(root.querySelector("#gh-adv-releases")?.checked),
-          close_on_complete: Boolean(root.querySelector("#gh-adv-close")?.checked),
-          priority_labels: (root.querySelector("#gh-adv-prio")?.value || "").trim(),
-          oauth_client_id: (root.querySelector("#gh-adv-cid")?.value || "").trim()
-        };
-        await taro2.config.setWorkspace(patch);
-        wsCfg = { ...wsCfg, ...patch };
+        const cidVal = (root.querySelector("#gh-adv-cid")?.value || "").trim();
+        await taro2.config.setUser({ oauth_client_id: cidVal });
+        userCfg = { ...userCfg, oauth_client_id: cidVal };
+        if (taro2.context.canEdit) {
+          const patch = {
+            default_repo: (root.querySelector("#gh-adv-default-repo")?.value || "").trim(),
+            sync_section_mode: root.querySelector("#gh-adv-section")?.value || "repo",
+            sync_include_prs: Boolean(root.querySelector("#gh-adv-prs")?.checked),
+            sync_include_releases: Boolean(root.querySelector("#gh-adv-releases")?.checked),
+            close_on_complete: Boolean(root.querySelector("#gh-adv-close")?.checked),
+            priority_labels: (root.querySelector("#gh-adv-prio")?.value || "").trim()
+          };
+          await taro2.config.setWorkspace(patch);
+          wsCfg = { ...wsCfg, ...patch };
+        }
         await taro2.ui.toast("Saved GitHub options.", "success");
       });
       root.querySelector("#gh-sync-now-btn")?.addEventListener("click", async () => {
@@ -7627,14 +8480,22 @@ ${iss.body || ""}`
       });
       updateHeight();
     };
-    taro2.config.onChange(async ({ scope }) => {
+    const unsubConfig = taro2.config.onChange(async ({ scope }) => {
+      if (unmounted) return;
       if (scope === "user") {
+        userCfg = await taro2.config.getUser();
         await testConnection();
       } else {
         wsCfg = await taro2.config.getWorkspace();
         render();
       }
     });
+    rootAny[CLEANUP_KEY2] = () => {
+      unmounted = true;
+      cleanupAuth?.();
+      cleanupAuth = null;
+      unsubConfig();
+    };
     await loadDiagnostics();
     render();
     if (signedIn) {
@@ -7643,10 +8504,13 @@ ${iss.body || ""}`
   }
 
   // plugins/github/src/widgetView.ts
+  var CLEANUP_KEY3 = "__ghWidgetCleanup";
   async function mountWidgetView(root, taro2, gh2) {
+    const rootAny = root;
+    rootAny[CLEANUP_KEY3]?.();
     let activeTab = "repos";
     let signedIn = await gh2.hasToken();
-    let inbox = await taro2.storage.user.get(STORAGE_INBOX_CACHE_KEY);
+    let inbox = signedIn ? await taro2.storage.user.get(STORAGE_INBOX_CACHE_KEY) : null;
     let wsRepos = [];
     let loading = false;
     let errorMsg = null;
@@ -7654,15 +8518,17 @@ ${iss.body || ""}`
     let autoRefreshSec = 60;
     let autoRefreshTimer = null;
     let lastRefreshMs = Date.now();
+    let unmounted = false;
     const updateHeight = () => {
+      if (unmounted) return;
       requestAnimationFrame(() => {
-        taro2.ui.setHeight(Math.max(180, root.scrollHeight + 10));
+        if (!unmounted) taro2.ui.setHeight(Math.max(180, root.scrollHeight + 10));
       });
     };
     const loadWorkspaceRepos = async () => {
       const entries = await listWorkspaceRepoItems(taro2);
-      const rows = [];
-      for (const entry of entries.slice(0, 12)) {
+      const slice = entries.slice(0, 12);
+      const rows = await runWithConcurrency(slice, 4, async (entry) => {
         try {
           const live = await gh2.getRepo(entry.owner, entry.repo);
           let latestCi = null;
@@ -7671,18 +8537,20 @@ ${iss.body || ""}`
             if (runs[0]) latestCi = runs[0].conclusion || runs[0].status;
           } catch {
           }
-          rows.push({ entry, live, noAccess: false, latestCi });
+          return { entry, live, noAccess: false, latestCi };
         } catch (err) {
-          const noAccess = err instanceof GitHubApiError && (err.isNotFound || err.isAuthError);
-          rows.push({ entry, live: null, noAccess, latestCi: null });
+          const noAccess = err instanceof GitHubApiError && (err.isNotFound || err.isAuthError || err.isForbidden);
+          return { entry, live: null, noAccess, latestCi: null };
         }
-      }
-      wsRepos = rows;
+      });
+      if (!unmounted) wsRepos = rows;
     };
     const refreshAll = async (forceInbox = false) => {
+      if (unmounted) return;
       loading = true;
       errorMsg = null;
       signedIn = await gh2.hasToken();
+      if (!signedIn) inbox = null;
       render();
       try {
         await loadWorkspaceRepos();
@@ -7723,7 +8591,7 @@ ${iss.body || ""}`
                     <span>${relativeTime(it.updated_at)}</span>
                   </div>
                 </div>
-                <button type="button" class="taro-btn gh-btn-xs" data-send-task="${it.id}" title="Add to configured Task List">+ Task</button>
+                ${taro2.context.canEdit ? `<button type="button" class="taro-btn gh-btn-xs" data-send-task="${it.id}" title="Add to configured Task List">+ Task</button>` : ""}
               </div>
             `;
       }).join("")}
@@ -7742,7 +8610,7 @@ ${iss.body || ""}`
       return `
       <div class="gh-list">
         ${wsRepos.map(({ entry, live, noAccess, latestCi }) => {
-        const ciDot = latestCi === "success" ? '<span class="gh-ci-dot is-ok" title="Latest CI passed"></span>' : latestCi === "failure" ? '<span class="gh-ci-dot is-fail" title="Latest CI failed"></span>' : latestCi ? '<span class="gh-ci-dot is-run" title="CI running"></span>' : "";
+        const ciDot = renderCiDot(latestCi);
         const meta = live ? `${live.private ? "Private · " : ""}${live.language ? `${escapeHtml(live.language)} · ` : ""}${formatCompactNumber(live.stargazers_count)} stars · ${live.open_issues_count} open` : noAccess ? signedIn ? "Private repo (no GitHub access on your account)" : "Private repo (sign in with GitHub to view)" : "Offline / unavailable";
         return `
               <div class="gh-list-row">
@@ -7761,11 +8629,12 @@ ${iss.body || ""}`
     `;
     };
     const render = () => {
+      if (unmounted) return;
       cleanupAuth?.();
       cleanupAuth = null;
-      const revCount = inbox?.reviews?.length ?? 0;
-      const asgCount = inbox?.assigned?.length ?? 0;
-      const prCount = inbox?.myPrs?.length ?? 0;
+      const revCount = signedIn ? inbox?.reviews?.length ?? 0 : 0;
+      const asgCount = signedIn ? inbox?.assigned?.length ?? 0 : 0;
+      const prCount = signedIn ? inbox?.myPrs?.length ?? 0 : 0;
       let bodyHtml = "";
       if (activeTab === "repos") bodyHtml = renderReposTab();
       else if (activeTab === "reviews") bodyHtml = renderIssueRows(inbox?.reviews || [], "No open review requests.");
@@ -7776,12 +8645,12 @@ ${iss.body || ""}`
         <div class="gh-widget-head">
           <div class="gh-row-inline">
             ${renderGitHubMarkSvg(16)}
-            <div class="gh-tabs gh-tabs-compact">
-            <button type="button" class="gh-tab ${activeTab === "repos" ? "is-active" : ""}" data-tab="repos">Repos (${wsRepos.length})</button>
-            <button type="button" class="gh-tab ${activeTab === "reviews" ? "is-active" : ""}" data-tab="reviews">Reviews (${revCount})</button>
-            <button type="button" class="gh-tab ${activeTab === "assigned" ? "is-active" : ""}" data-tab="assigned">Assigned (${asgCount})</button>
-            <button type="button" class="gh-tab ${activeTab === "myPrs" ? "is-active" : ""}" data-tab="myPrs">My PRs (${prCount})</button>
-          </div>
+            <div class="gh-tabs gh-tabs-compact" role="tablist" aria-label="GitHub widget views">
+              <button type="button" role="tab" aria-selected="${activeTab === "repos"}" class="gh-tab ${activeTab === "repos" ? "is-active" : ""}" data-tab="repos">Repos (${wsRepos.length})</button>
+              <button type="button" role="tab" aria-selected="${activeTab === "reviews"}" class="gh-tab ${activeTab === "reviews" ? "is-active" : ""}" data-tab="reviews">Reviews (${revCount})</button>
+              <button type="button" role="tab" aria-selected="${activeTab === "assigned"}" class="gh-tab ${activeTab === "assigned" ? "is-active" : ""}" data-tab="assigned">Assigned (${asgCount})</button>
+              <button type="button" role="tab" aria-selected="${activeTab === "myPrs"}" class="gh-tab ${activeTab === "myPrs" ? "is-active" : ""}" data-tab="myPrs">My PRs (${prCount})</button>
+            </div>
           </div>
           <button type="button" class="taro-btn gh-btn-xs" id="gh-widget-refresh" ${loading ? "disabled" : ""}>
             ${loading ? "Syncing..." : "Refresh"}
@@ -7789,7 +8658,7 @@ ${iss.body || ""}`
         </div>
         ${errorMsg ? `<div class="gh-alert gh-alert-danger">${escapeHtml(errorMsg)}</div>` : ""}
         <div class="gh-widget-body">${bodyHtml}</div>
-        ${inbox?.updatedAt ? `<div class="gh-widget-foot taro-muted">Signed in as @${escapeHtml(inbox.login)} · updated ${relativeTime(inbox.updatedAt)}</div>` : ""}
+        ${signedIn && inbox?.updatedAt ? `<div class="gh-widget-foot taro-muted">Signed in as @${escapeHtml(inbox.login)} · updated ${relativeTime(inbox.updatedAt)}</div>` : ""}
       </div>
     `;
       root.querySelectorAll("[data-tab]").forEach((btn) => {
@@ -7834,6 +8703,21 @@ ${iss.body || ""}`
           if (!spec) return;
           btn.disabled = true;
           try {
+            let isPrivate = true;
+            let fullName = `${spec.owner}/${spec.repo}`;
+            try {
+              const repoMeta = await gh2.getRepo(spec.owner, spec.repo);
+              isPrivate = Boolean(repoMeta.private);
+              fullName = repoMeta.full_name;
+            } catch {
+            }
+            const ok = await confirmPrivateWorkspaceExport(taro2, {
+              isPrivate,
+              fullName,
+              targetLabel: "Task List",
+              interactive: true
+            });
+            if (!ok) return;
             await syncIssueToTaskList(taro2, listId, spec.owner, spec.repo, item);
             await taro2.ui.toast(`Added #${item.number} to your Task List.`, "success");
           } catch (err) {
@@ -7861,9 +8745,11 @@ ${iss.body || ""}`
       }
       updateHeight();
     };
-    taro2.storage.onChange(async ({ scope }) => {
+    const unsubStorage = taro2.storage.onChange(async ({ scope }) => {
+      if (unmounted) return;
       if (scope === "user") {
-        inbox = await taro2.storage.user.get(STORAGE_INBOX_CACHE_KEY);
+        signedIn = await gh2.hasToken();
+        inbox = signedIn ? await taro2.storage.user.get(STORAGE_INBOX_CACHE_KEY) : null;
         render();
       }
     });
@@ -7877,7 +8763,7 @@ ${iss.body || ""}`
       inbox?.myPrs?.[0]?.updated_at ?? ""
     ]);
     const silentRefreshWidget = async () => {
-      if (loading || document.visibilityState !== "visible") return;
+      if (unmounted || loading || document.visibilityState !== "visible") return;
       const before = widgetSnapshotKey();
       gh2.expireTtl();
       try {
@@ -7886,7 +8772,7 @@ ${iss.body || ""}`
           inbox = await refreshPersonalInbox(taro2, gh2);
         }
         lastRefreshMs = Date.now();
-        if (widgetSnapshotKey() !== before) {
+        if (!unmounted && widgetSnapshotKey() !== before) {
           render();
         }
       } catch {
@@ -7904,24 +8790,39 @@ ${iss.body || ""}`
         }
       } catch {
       }
-      if (autoRefreshSec >= 15) {
+      if (!unmounted && autoRefreshSec >= 15) {
         const ms = Math.max(6e4, autoRefreshSec * 1e3);
         autoRefreshTimer = setInterval(() => {
           void silentRefreshWidget();
         }, ms);
       }
     };
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && autoRefreshSec > 0 && Date.now() - lastRefreshMs > 45e3) {
+    const onVisibilityChange = () => {
+      if (!unmounted && document.visibilityState === "visible" && autoRefreshSec > 0 && Date.now() - lastRefreshMs > 45e3) {
         void silentRefreshWidget();
       }
-    });
-    taro2.config.onChange(async () => {
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const unsubConfig = taro2.config.onChange(async () => {
+      if (unmounted) return;
       await syncWidgetAutoTimer();
       signedIn = await gh2.hasToken();
+      if (!signedIn) inbox = null;
       gh2.clearCache();
       void refreshAll(true);
     });
+    rootAny[CLEANUP_KEY3] = () => {
+      unmounted = true;
+      cleanupAuth?.();
+      cleanupAuth = null;
+      if (autoRefreshTimer) {
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+      }
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      unsubStorage();
+      unsubConfig();
+    };
     await syncWidgetAutoTimer();
     render();
     void refreshAll(false);
@@ -7960,7 +8861,9 @@ ${iss.body || ""}`
   });
   taro.register.onCommand("draft_changelog", async () => {
     const res = await draftChangelogNote(taro, gh);
-    await taro.ui.toast("Drafted GitHub changelog Note.", "success");
+    if (res) {
+      await taro.ui.toast("Drafted GitHub changelog Note.", "success");
+    }
     return res;
   });
   taro.register.onCommand("export_to_sheet", async () => {

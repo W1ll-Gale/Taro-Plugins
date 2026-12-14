@@ -1,11 +1,12 @@
 import type { TaroPluginSdk } from '../../../sdk/index';
 import {
+  DEFAULT_GITHUB_OAUTH_CLIENT_ID,
   GITHUB_DEVICE_CODE_URL,
   GITHUB_SECRET_KEY,
   GITHUB_TOKEN_URL,
   GitHubClient,
 } from './githubApi';
-import { escapeHtml, renderGitHubMarkSvg } from './utils';
+import { copyTextViaHost, escapeHtml, renderGitHubMarkSvg } from './utils';
 
 export interface AuthPanelOptions {
   taro: TaroPluginSdk;
@@ -25,10 +26,21 @@ interface ActiveDeviceFlow {
   verificationUriComplete?: string;
   intervalSec: number;
   expiresAt: number;
+  lastPollAt: number;
   scopeLabel: string;
   timer: ReturnType<typeof setTimeout> | null;
   polling: boolean;
   cancelled: boolean;
+}
+
+function isGitHubVerificationUri(raw?: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && (u.hostname === 'github.com' || u.hostname.endsWith('.github.com'));
+  } catch {
+    return false;
+  }
 }
 
 export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
@@ -37,21 +49,9 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
   let statusError: string | null = null;
   let busy = false;
   let includePrivate = true;
-  let clientId = '';
+  let clientId = DEFAULT_GITHUB_OAUTH_CLIENT_ID;
   let copiedBanner = false;
   let unmounted = false;
-
-  const copyViaHost = async (text: string): Promise<boolean> => {
-    try {
-      if (typeof taro.ui.copyText === 'function') {
-        const res = await taro.ui.copyText(text);
-        if (res?.ok) return true;
-      }
-    } catch {
-      // Ignore if running on an older host without copyText.
-    }
-    return false;
-  };
 
   const stopFlow = () => {
     if (active) {
@@ -65,8 +65,14 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
     opts.onHeightChange?.();
   };
 
-  const pollOnce = async (flow: ActiveDeviceFlow) => {
+  const pollOnce = async (flow: ActiveDeviceFlow, manual = false) => {
     if (flow.cancelled || unmounted || flow.polling) return;
+    const minWaitMs = manual ? 3000 : flow.intervalSec * 1000;
+    const elapsed = Date.now() - flow.lastPollAt;
+    if (flow.lastPollAt > 0 && elapsed < minWaitMs) {
+      schedulePoll(flow, Math.max(1000, flow.intervalSec * 1000 - elapsed));
+      return;
+    }
     if (flow.timer) {
       clearTimeout(flow.timer);
       flow.timer = null;
@@ -78,6 +84,7 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
       return;
     }
     flow.polling = true;
+    flow.lastPollAt = Date.now();
     try {
       // Explicitly use 'relay' so the browser never sends a CORS-blocked direct
       // POST to github.com/login/oauth/access_token that would consume the code.
@@ -92,7 +99,14 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
         active = null;
         gh.clearCache();
         await taro.ui.toast('Signed in to GitHub.', 'success');
-        await opts.onAuthorized();
+        try {
+          await opts.onAuthorized();
+        } catch (cbErr) {
+          if (!unmounted) {
+            statusError = cbErr instanceof Error ? cbErr.message : 'Signed in, but refreshing GitHub data failed.';
+            render();
+          }
+        }
         return;
       }
       if (res.status === 'pending') {
@@ -119,62 +133,73 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
     }
   };
 
-  const schedulePoll = (flow: ActiveDeviceFlow) => {
+  const schedulePoll = (flow: ActiveDeviceFlow, delayMs?: number) => {
     if (flow.cancelled || unmounted) return;
     if (flow.timer) clearTimeout(flow.timer);
     flow.timer = setTimeout(() => {
       void pollOnce(flow);
-    }, flow.intervalSec * 1000);
+    }, delayMs ?? flow.intervalSec * 1000);
   };
 
-  // Immediately check authorisation when the user returns from github.com.
+  // Check authorisation when the user returns from github.com (respecting interval cooldown).
   const onReturnToTab = () => {
     if (document.visibilityState === 'visible' && active && !active.cancelled) {
-      void pollOnce(active);
+      void pollOnce(active, false);
     }
   };
   document.addEventListener('visibilitychange', onReturnToTab);
   window.addEventListener('focus', onReturnToTab);
 
   const startFlow = async () => {
-    const cid = clientId.trim();
-    if (!cid) {
-      statusError = 'No GitHub OAuth Client ID is configured. Set one under Advanced options or paste a Personal Access Token.';
-      render();
-      return;
-    }
     stopFlow();
     statusError = null;
     copiedBanner = false;
     busy = true;
     render();
     try {
+      const resolvedCid = (await gh.getOAuthClientId()).trim();
+      if (unmounted) return;
+      clientId = resolvedCid;
+      if (!resolvedCid) {
+        busy = false;
+        statusError = 'No GitHub OAuth Client ID is configured. Set one under Advanced options or paste a Personal Access Token.';
+        render();
+        return;
+      }
       const scope = includePrivate ? 'repo read:user' : 'public_repo read:user';
       const scopeLabel = includePrivate ? 'private & public repos' : 'public repos only';
       const started = await taro.auth.startDeviceFlow({
         deviceCodeUrl: GITHUB_DEVICE_CODE_URL,
-        clientId: cid,
+        clientId: resolvedCid,
         scope,
         mode: 'relay',
       });
       if (unmounted) return;
+      const safeUri = isGitHubVerificationUri(started.verificationUri)
+        ? started.verificationUri
+        : 'https://github.com/login/device';
+      const safeCompleteUri = isGitHubVerificationUri(started.verificationUriComplete)
+        ? started.verificationUriComplete
+        : undefined;
       active = {
         flowId: started.flowId,
         userCode: started.userCode,
-        verificationUri: started.verificationUri,
-        verificationUriComplete: started.verificationUriComplete,
+        verificationUri: safeUri,
+        verificationUriComplete: safeCompleteUri,
         intervalSec: Math.max(5, started.interval || 5),
         expiresAt: Date.now() + (started.expiresIn || 900) * 1000,
+        lastPollAt: Date.now(),
         scopeLabel,
         timer: null,
         polling: false,
         cancelled: false,
       };
       busy = false;
-      copiedBanner = await copyViaHost(started.userCode);
+      copiedBanner = await copyTextViaHost(taro.ui, started.userCode);
       render();
       schedulePoll(active);
     } catch (err) {
+      if (unmounted) return;
       busy = false;
       statusError = err instanceof Error ? err.message : 'Could not start GitHub sign-in.';
       render();
@@ -187,6 +212,7 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
     const subtitle =
       opts.subtitle ||
       'Stored encrypted in your personal workspace only. Never shared with other workspace members.';
+    const usingCustomCid = Boolean(clientId && clientId !== DEFAULT_GITHUB_OAUTH_CLIENT_ID);
 
     if (active) {
       const flow = active;
@@ -208,7 +234,7 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
         </div>
       `;
       container.querySelector('#gh-copy-open')?.addEventListener('click', async () => {
-        const ok = await copyViaHost(flow.userCode);
+        const ok = await copyTextViaHost(taro.ui, flow.userCode);
         if (ok) {
           copiedBanner = true;
           await taro.ui.toast(`Copied ${flow.userCode}`, 'info');
@@ -216,7 +242,7 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
         await taro.ui.openExternal(flow.verificationUriComplete || flow.verificationUri);
       });
       container.querySelector('#gh-check-now')?.addEventListener('click', () => {
-        if (active) void pollOnce(active);
+        if (active) void pollOnce(active, true);
       });
       container.querySelector('#gh-cancel-flow')?.addEventListener('click', () => {
         stopFlow();
@@ -237,6 +263,7 @@ export function mountGitHubAuthPanel(opts: AuthPanelOptions): () => void {
             ${renderGitHubMarkSvg(15)}<span>${busy ? 'Starting...' : 'Sign in with GitHub'}</span>
           </button>
         </div>
+        ${usingCustomCid ? `<div class="taro-muted gh-small">Using personal custom OAuth Client ID: <code>${escapeHtml(clientId)}</code></div>` : ''}
         ${statusError ? `<div class="gh-alert gh-alert-danger">${escapeHtml(statusError)}</div>` : ''}
         <label class="gh-privacy-toggle">
           <input type="checkbox" id="gh-scope-private" ${includePrivate ? 'checked' : ''} />

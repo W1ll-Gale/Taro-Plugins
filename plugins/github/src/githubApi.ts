@@ -24,6 +24,7 @@ import type {
   GitHubWorkflowRun,
   RateLimitInfo,
 } from './types';
+import { decodeBase64Utf8, encodeBase64Utf8 } from './utils';
 
 export const GITHUB_API_BASE = 'https://api.github.com';
 export const GITHUB_DEVICE_CODE_URL = 'https://github.com/login/device/code';
@@ -38,25 +39,81 @@ export const DEFAULT_GITHUB_OAUTH_CLIENT_ID = "Ov23ct7tNcE8EK7PCNJD";
 
 interface CacheEntry<T> {
   etag?: string;
+  headers?: Record<string, string>;
   data: T;
   fetchedAt: number;
+}
+
+const MAX_CACHED_RAW_TEXT_BYTES = 512 * 1024;
+
+function normalizeHeaders(headers?: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!headers) return out;
+  for (const [k, v] of Object.entries(headers)) {
+    out[k.toLowerCase()] = v;
+  }
+  return out;
+}
+
+function encodeRefPath(ref: string): string {
+  return ref
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
+/**
+ * Resolves a relative repository file path (optionally relative to `baseDir`, e.g. `docs/`)
+ * and returns null if the normalised path escapes above the repository root.
+ */
+export function resolveRepoRelativePath(filePath: string, baseDir?: string): string | null {
+  const clean = String(filePath || '').split(/[?#]/)[0].trim();
+  if (!clean) return null;
+  const combined = clean.startsWith('/')
+    ? clean.slice(1)
+    : baseDir
+      ? `${baseDir.replace(/\/+$/, '')}/${clean}`
+      : clean;
+  const out: string[] = [];
+  for (const seg of combined.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (out.length === 0) return null;
+      out.pop();
+    } else {
+      out.push(seg);
+    }
+  }
+  return out.length > 0 ? out.join('/') : null;
+}
+
+function isSafeInlineSvg(raw: string): boolean {
+  const cleaned = raw.replace(/<!--[\s\S]*?-->/g, '').trim();
+  if (!cleaned || cleaned.length > 256_000) return false;
+  if (!/<svg\b/i.test(cleaned) || !/<\/svg\s*>/i.test(cleaned)) return false;
+  if (/<(?:script|foreignObject|iframe|object|embed|audio|video)\b/i.test(cleaned)) return false;
+  if (/\bon[a-z]+\s*=/i.test(cleaned)) return false;
+  if (/(?:javascript|vbscript|data\s*:\s*text\/html)\s*:/i.test(cleaned)) return false;
+  return true;
 }
 
 export class GitHubApiError extends Error {
   status: number;
   url: string;
   isAuthError: boolean;
+  isForbidden: boolean;
   isNotFound: boolean;
   isRateLimited: boolean;
 
-  constructor(message: string, status: number, url: string) {
+  constructor(message: string, status: number, url: string, opts: { isRateLimited?: boolean } = {}) {
     super(message);
     this.name = 'GitHubApiError';
     this.status = status;
     this.url = url;
     this.isAuthError = status === 401;
     this.isNotFound = status === 404;
-    this.isRateLimited = status === 403 || status === 429;
+    this.isRateLimited = opts.isRateLimited ?? status === 429;
+    this.isForbidden = status === 403 && !this.isRateLimited;
   }
 }
 
@@ -72,7 +129,9 @@ export function parseNextLink(linkHeader?: string): string | null {
 export class GitHubClient {
   private cache = new Map<string, CacheEntry<unknown>>();
   private inFlight = new Map<string, Promise<{ data: unknown; status: number; headers: Record<string, string>; fromCache: boolean }>>();
+  private cacheEpoch = 0;
   private rateLimit: RateLimitInfo | null = null;
+  private searchRateLimit: RateLimitInfo | null = null;
   private maxCacheEntries = 180;
 
   constructor(private taro: TaroPluginSdk) {}
@@ -81,8 +140,14 @@ export class GitHubClient {
     return this.rateLimit;
   }
 
+  getSearchRateLimit(): RateLimitInfo | null {
+    return this.searchRateLimit;
+  }
+
   clearCache(): void {
+    this.cacheEpoch++;
     this.cache.clear();
+    this.inFlight.clear();
   }
 
   /**
@@ -119,24 +184,33 @@ export class GitHubClient {
     return this.taro.config.hasSecret(GITHUB_SECRET_KEY);
   }
 
+  /**
+   * Resolves the OAuth Client ID strictly from personal user config (or the built-in default).
+   * Shared workspace config is deliberately ignored so collaborators cannot hijack Device Flow.
+   */
   async getOAuthClientId(): Promise<string> {
-    const ws = await this.taro.config.getWorkspace();
     const user = await this.taro.config.getUser();
-    const configured = String(user.oauth_client_id || ws.oauth_client_id || DEFAULT_GITHUB_OAUTH_CLIENT_ID).trim();
+    const configured = String(user.oauth_client_id || DEFAULT_GITHUB_OAUTH_CLIENT_ID).trim();
     return configured;
   }
 
-  private updateRateLimit(headers: Record<string, string>): void {
+  private updateRateLimit(headers: Record<string, string>, url: string): void {
     const remaining = Number(headers['x-ratelimit-remaining'] ?? headers['x-rate-limit-remaining']);
     const limit = Number(headers['x-ratelimit-limit'] ?? headers['x-rate-limit-limit']);
     const reset = Number(headers['x-ratelimit-reset'] ?? headers['x-rate-limit-reset']);
-    if (Number.isFinite(remaining) && Number.isFinite(limit) && limit > 0) {
-      this.rateLimit = {
-        limit,
-        remaining,
-        reset: Number.isFinite(reset) ? reset : 0,
-        updatedAt: Date.now(),
-      };
+    if (!Number.isFinite(remaining) || !Number.isFinite(limit) || limit <= 0) return;
+    const info: RateLimitInfo = {
+      limit,
+      remaining,
+      reset: Number.isFinite(reset) ? reset : 0,
+      updatedAt: Date.now(),
+    };
+    const resource = (headers['x-ratelimit-resource'] || '').toLowerCase();
+    const isSearch = resource === 'search' || /\/search\//i.test(url);
+    if (isSearch) {
+      this.searchRateLimit = info;
+    } else {
+      this.rateLimit = info;
     }
   }
 
@@ -175,7 +249,7 @@ export class GitHubClient {
       opts.cacheTtlMs &&
       Date.now() - existing.fetchedAt < opts.cacheTtlMs
     ) {
-      return { data: existing.data, status: 200, headers: {}, fromCache: true };
+      return { data: existing.data, status: 200, headers: existing.headers || {}, fromCache: true };
     }
 
     // Coalesce concurrent identical GET requests into a single network fetch.
@@ -185,6 +259,8 @@ export class GitHubClient {
         return pending as Promise<{ data: T; status: number; headers: Record<string, string>; fromCache: boolean }>;
       }
     }
+
+    const requestEpoch = this.cacheEpoch;
 
     const run = async (): Promise<{ data: T; status: number; headers: Record<string, string>; fromCache: boolean }> => {
       const signedIn = await this.hasToken();
@@ -209,15 +285,19 @@ export class GitHubClient {
         mode: opts.mode || 'auto',
       });
 
-      this.updateRateLimit(res.headers || {});
+      const respHeaders = normalizeHeaders(res.headers);
+      this.updateRateLimit(respHeaders, url);
 
       if (res.status === 304 && existing) {
-        existing.fetchedAt = Date.now();
-        return { data: existing.data, status: 304, headers: res.headers || {}, fromCache: true };
+        if (requestEpoch === this.cacheEpoch) {
+          existing.fetchedAt = Date.now();
+          if (respHeaders.link) existing.headers = { ...(existing.headers || {}), ...respHeaders };
+        }
+        return { data: existing.data, status: 304, headers: existing.headers || respHeaders, fromCache: true };
       }
 
       if (res.status === 202 && opts.allow202) {
-        return { data: null as unknown as T, status: 202, headers: res.headers || {}, fromCache: false };
+        return { data: null as unknown as T, status: 202, headers: respHeaders, fromCache: false };
       }
 
       if (!res.ok) {
@@ -230,33 +310,59 @@ export class GitHubClient {
         } catch {
           // Ignore non-JSON error body.
         }
+        const remHeader = respHeaders['x-ratelimit-remaining'] ?? respHeaders['x-rate-limit-remaining'];
+        const retryAfterSec = Number(respHeaders['retry-after']);
+        const isSecondaryRateLimit = /secondary rate limit|abuse detection/i.test(msg);
+        const isRateLimited =
+          res.status === 429 ||
+          isSecondaryRateLimit ||
+          (res.status === 403 && (remHeader === '0' || (Number.isFinite(retryAfterSec) && retryAfterSec > 0)));
+
         if (res.status === 401) {
           msg = 'GitHub token is invalid or expired. Sign in again in GitHub settings.';
-        } else if (res.status === 403 && this.rateLimit && this.rateLimit.remaining === 0) {
-          const mins = Math.max(1, Math.ceil((this.rateLimit.reset * 1000 - Date.now()) / 60_000));
+        } else if (isRateLimited) {
+          const resetTs = Number(respHeaders['x-ratelimit-reset'] ?? respHeaders['x-rate-limit-reset']);
+          const mins = Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.max(1, Math.ceil(retryAfterSec / 60))
+            : Number.isFinite(resetTs) && resetTs > 0
+              ? Math.max(1, Math.ceil((resetTs * 1000 - Date.now()) / 60_000))
+              : 1;
           msg = signedIn
-            ? `GitHub API rate limit reached. Resets in ~${mins} min.`
+            ? `GitHub API rate limit reached. Try again in ~${mins} min.`
             : `Unauthenticated GitHub rate limit (60 req/hr) reached. Sign in with GitHub for 5,000 req/hr (resets in ~${mins} min).`;
         }
-        throw new GitHubApiError(msg, res.status, url);
+        throw new GitHubApiError(msg, res.status, url, { isRateLimited });
       }
 
-      const data = opts.rawText
-        ? (res.body as unknown as T)
-        : (res.body ? (JSON.parse(res.body) as T) : (null as unknown as T));
+      let data: T;
+      if (opts.rawText) {
+        data = res.body as unknown as T;
+      } else if (!res.body) {
+        data = null as unknown as T;
+      } else {
+        try {
+          data = JSON.parse(res.body) as T;
+        } catch {
+          throw new GitHubApiError('Unexpected non-JSON response from GitHub API.', res.status, url);
+        }
+      }
 
       if (method === 'GET') {
-        this.setCache(cacheKey, {
-          etag: res.headers?.etag,
-          data,
-          fetchedAt: Date.now(),
-        });
+        const isOversizedRaw = opts.rawText && typeof data === 'string' && data.length > MAX_CACHED_RAW_TEXT_BYTES;
+        if (requestEpoch === this.cacheEpoch && !isOversizedRaw) {
+          this.setCache(cacheKey, {
+            etag: respHeaders.etag,
+            headers: respHeaders.link ? { link: respHeaders.link } : undefined,
+            data,
+            fetchedAt: Date.now(),
+          });
+        }
       } else {
-        // Mutating call: clear cached reads so UI reflects fresh server state.
+        // Mutating call: clear cached reads and bump epoch so in-flight reads cannot write stale data.
         this.clearCache();
       }
 
-      return { data, status: res.status, headers: res.headers || {}, fromCache: false };
+      return { data, status: res.status, headers: respHeaders, fromCache: false };
     };
 
     if (method === 'GET' && !opts.bypassCache) {
@@ -400,7 +506,7 @@ export class GitHubClient {
 
   async compareRefs(owner: string, repo: string, base: string, head: string): Promise<GitHubCompareResult> {
     const { data } = await this.request<GitHubCompareResult>(
-      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${encodeRefPath(base)}...${encodeRefPath(head)}`,
       { cacheTtlMs: 45_000 }
     );
     return data;
@@ -410,7 +516,7 @@ export class GitHubClient {
 
   async getRepoTree(owner: string, repo: string, ref: string): Promise<{ truncated: boolean; tree: GitHubTreeEntry[] }> {
     const { data } = await this.request<{ truncated: boolean; tree: GitHubTreeEntry[] }>(
-      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeRefPath(ref)}?recursive=1`,
       { cacheTtlMs: 120_000 }
     );
     return { truncated: Boolean(data?.truncated), tree: Array.isArray(data?.tree) ? data.tree : [] };
@@ -419,17 +525,14 @@ export class GitHubClient {
   async getFileWithSha(owner: string, repo: string, filePath: string, ref?: string): Promise<{ content: string; sha: string }> {
     const encodedPath = filePath.split('/').map((s) => encodeURIComponent(s)).join('/');
     const q = ref ? `?ref=${encodeURIComponent(ref)}` : '';
-    const { data } = await this.request<{ content?: string; encoding?: string; sha: string }>(
+    const { data } = await this.request<{ content?: string; encoding?: string; size?: number; sha: string }>(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}${q}`,
       { bypassCache: true }
     );
-    let content = '';
-    if (data?.content && data.encoding === 'base64') {
-      const bin = atob(data.content.replace(/\s+/g, ''));
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      content = new TextDecoder().decode(bytes);
+    if (data?.encoding === 'none' || (!data?.content && Number(data?.size || 0) > 1_000_000)) {
+      throw new Error('This file is larger than 1 MB and cannot be edited inline via the GitHub Contents API.');
     }
+    const content = data?.content && data.encoding === 'base64' ? decodeBase64Utf8(data.content) : '';
     return { content, sha: data.sha };
   }
 
@@ -440,10 +543,7 @@ export class GitHubClient {
     input: { content: string; sha: string; message: string; branch: string }
   ): Promise<{ commitSha: string; newBlobSha: string }> {
     const encodedPath = filePath.split('/').map((s) => encodeURIComponent(s)).join('/');
-    const bytes = new TextEncoder().encode(input.content);
-    let bin = '';
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    const b64 = btoa(bin);
+    const b64 = encodeBase64Utf8(input.content);
     const { data } = await this.request<{ commit?: { sha?: string }; content?: { sha?: string } }>(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}`,
       {
@@ -510,17 +610,24 @@ export class GitHubClient {
    * (`data:image/...;base64,...`) so README/Markdown images render inside Taro's
    * `img-src data: blob:` sandbox.
    */
-  async getRepoImageDataUrl(owner: string, repo: string, filePath: string, ref?: string): Promise<string | null> {
-    const clean = filePath.replace(/^\.?\//, '').split(/[?#]/)[0];
-    if (!clean || clean.includes('..')) return null;
+  async getRepoImageDataUrl(
+    owner: string,
+    repo: string,
+    filePath: string,
+    ref?: string,
+    baseDir?: string
+  ): Promise<string | null> {
+    const clean = resolveRepoRelativePath(filePath, baseDir);
+    if (!clean) return null;
     const ext = (clean.split('.').pop() || '').toLowerCase();
     const mime =
       ext === 'png' ? 'image/png'
         : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg'
           : ext === 'gif' ? 'image/gif'
             : ext === 'webp' ? 'image/webp'
-              : ext === 'svg' ? 'image/svg+xml'
-                : null;
+              : ext === 'ico' ? 'image/x-icon'
+                : ext === 'svg' ? 'image/svg+xml'
+                  : null;
     if (!mime) return null;
     try {
       const encodedPath = clean.split('/').map(encodeURIComponent).join('/');
@@ -532,7 +639,13 @@ export class GitHubClient {
       if (!data || data.encoding !== 'base64' || !data.content || (data.size && data.size > 1_000_000)) {
         return null;
       }
-      return `data:${mime};base64,${data.content.replace(/\s+/g, '')}`;
+      const cleanB64 = data.content.replace(/\s+/g, '');
+      if (!/^[A-Za-z0-9+/=]+$/.test(cleanB64)) return null;
+      if (mime === 'image/svg+xml') {
+        const decodedSvg = decodeBase64Utf8(cleanB64);
+        if (!isSafeInlineSvg(decodedSvg)) return null;
+      }
+      return `data:${mime};base64,${cleanB64}`;
     } catch {
       return null;
     }
@@ -543,13 +656,22 @@ export class GitHubClient {
   async listIssues(
     owner: string,
     repo: string,
-    opts: { state?: 'open' | 'closed' | 'all'; labels?: string; perPage?: number; page?: number } = {}
+    opts: {
+      state?: 'open' | 'closed' | 'all';
+      labels?: string;
+      sort?: 'created' | 'updated' | 'comments';
+      direction?: 'asc' | 'desc';
+      perPage?: number;
+      page?: number;
+    } = {}
   ): Promise<GitHubIssue[]> {
     const q = new URLSearchParams();
     q.set('state', opts.state || 'open');
     q.set('per_page', String(opts.perPage ?? 50));
     if (opts.page) q.set('page', String(opts.page));
     if (opts.labels) q.set('labels', opts.labels);
+    if (opts.sort) q.set('sort', opts.sort);
+    if (opts.direction) q.set('direction', opts.direction);
     const { data } = await this.request<GitHubIssue[]>(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?${q.toString()}`,
       { cacheTtlMs: 25_000 }
@@ -565,7 +687,7 @@ export class GitHubClient {
     return data;
   }
 
-  async listIssueComments(owner: string, repo: string, number: number, perPage = 40): Promise<GitHubComment[]> {
+  async listIssueComments(owner: string, repo: string, number: number, perPage = 100): Promise<GitHubComment[]> {
     const { data } = await this.request<GitHubComment[]>(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${number}/comments?per_page=${perPage}`,
       { cacheTtlMs: 20_000 }

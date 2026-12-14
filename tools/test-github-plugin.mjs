@@ -341,6 +341,234 @@ try {
   assert.equal(dedupCalls, 1, 'concurrent identical GET calls must coalesce into one fetch');
   console.log('  ok  in-flight GET request deduplication');
 
+  // 8. Markdown security, balanced tag stack, query URLs, badge-in-link, and fenced code preservation
+  const fenceHtml = mod.renderMarkdown('```html\n<script>alert(1)</script><svg><path/></svg>\n```\n\nInline `<script>x</script>`');
+  assert.ok(fenceHtml.includes('&lt;script&gt;') && fenceHtml.includes('&lt;/script&gt;') && fenceHtml.includes('alert('), 'fenced code must preserve <script> literals');
+  assert.ok(fenceHtml.includes('&lt;svg&gt;'), 'fenced code must preserve <svg> literals');
+  assert.ok(fenceHtml.includes('&lt;script&gt;x&lt;/script&gt;'), 'inline code must preserve <script> literals');
+
+  const breakoutHtml = mod.renderMarkdown('Hello </div></div></details><a href="javascript:alert(1)">bad</a>');
+  assert.equal((breakoutHtml.match(/<\/div>/g) || []).length, 1, 'stray closing </div> tags must be dropped (only outer .gh-md closes)');
+  assert.ok(!breakoutHtml.includes('</details>'), 'stray closing </details> must be dropped');
+  assert.ok(breakoutHtml.includes('<span class="gh-dead-link">bad</span>'), 'unsafe <a> must close with </span>, not </a>');
+
+  const queryHtml = mod.renderMarkdown('[Docs](https://example.com/search?a=1&b=2) and [https://example.com/x](https://example.com/x)');
+  assert.ok(queryHtml.includes('data-ext-url="https://example.com/search?a=1&amp;b=2"'), 'query & must be escaped once, not double-escaped');
+  assert.ok(!queryHtml.includes('&amp;amp;'), 'must never double-escape entities');
+  assert.ok(!queryHtml.includes('<a href="#" class="gh-ext-link" data-ext-url="https://example.com/x"><a'), 'must never nest <a> tags');
+
+  const badgeHtml = mod.renderMarkdown('[![Build](https://img.shields.io/badge/build-ok-green)](https://github.com/org/repo/actions)');
+  assert.ok(badgeHtml.includes('data-ext-url="https://github.com/org/repo/actions"'), 'badge-inside-link must link to outer target');
+  assert.ok(badgeHtml.includes('[img: Build]') && !badgeHtml.includes(']('), 'badge-inside-link must not leave broken raw Markdown');
+
+  const pipeTableHtml = mod.renderMarkdown('| Type | Value |\n| --- | --- |\n| Union | `a | b` |');
+  assert.ok(pipeTableHtml.includes('<code class="gh-inline-code">a | b</code>'), 'pipes inside inline code in tables must stay inside one cell');
+  console.log('  ok  Markdown security, tag-stack balancing, query URLs, badge links, and code preservation');
+
+  // 9. Utilities, diff highlighter, charts, and log formatter edge cases
+  const nowFixed = Date.parse('2026-12-14T12:00:00Z');
+  assert.equal(mod.relativeTime('2026-12-14T12:05:00Z', nowFixed), 'in 5m', 'future dates must render as "in Nm"');
+  assert.equal(mod.relativeTime('2026-12-14T11:55:00Z', nowFixed), '5m ago');
+
+  const hlAmp = mod.highlightSearchText('Tom & Jerry <3 "quotes"', 'amp');
+  assert.equal(hlAmp, 'Tom &amp; Jerry &lt;3 &quot;quotes&quot;', 'searching "amp" must not corrupt &amp; entity');
+  const hlLt = mod.highlightSearchText('a < b & c', '<');
+  assert.ok(hlLt.includes('<mark class="gh-search-hl">&lt;</mark>'), 'searching raw "<" must highlight cleanly');
+
+  const roundTrip = mod.decodeBase64Utf8(mod.encodeBase64Utf8('Hello café 🐙'));
+  assert.equal(roundTrip, 'Hello café 🐙');
+
+  const jsCode = mod.highlightCodeLine('const c = "#ff0000"; return c;', 'ts');
+  assert.ok(jsCode.includes('<span class="gh-tok-kw">return</span>'), '# inside JS/TS string must not swallow rest of line');
+  const pyCode = mod.highlightCodeLine('x = 1 # return comment', 'py');
+  assert.ok(pyCode.includes('<span class="gh-tok-comment"># return comment</span>'), '# in Python remains a comment');
+  assert.equal(mod.buildLocalUnifiedPatch('a\r\nb\r\n', 'a\nb\n'), '', 'CRLF-only diff must return empty patch');
+
+  const langBar = mod.renderLanguageBar({ A: 1000, B: 1, C: 1, D: 1, E: 1, F: 1, G: 1, H: 1 });
+  const widths = [...langBar.matchAll(/width:([0-9.]+)%/g)].map((m) => Number(m[1]));
+  assert.ok(widths.reduce((s, w) => s + w, 0) <= 100.05, 'language bar segment widths must sum to <= 100%');
+
+  const synthWeeks = mod.synthesizeWeeklyActivityFromCommits([], 4, Date.parse('2026-12-16T15:00:00Z'));
+  assert.equal(new Date(synthWeeks[0].week * 1000).getUTCDay(), 0, 'synthesised weeks must align to Sunday 00:00 UTC');
+
+  const zeroHeatmap = mod.renderWeekdayHeatmap([{ week: 0, total: 0, days: [0, 0, 0, 0, 0, 0, 0] }]);
+  assert.ok(!zeroHeatmap.includes('height:4%'), '0-commit days must render 0% bar height');
+
+  const cleanLog = mod.parseWorkflowJobLogs('2026-12-14T10:00:00Z ##[command]npm test\n2026-12-14T10:00:01Z 0 errors found\n2026-12-14T10:00:02Z ##[endgroup]\n');
+  assert.equal(cleanLog.errorCount, 0, '"0 errors" must not false-positive as error');
+  assert.equal(cleanLog.lines.length, 2, '##[endgroup] must be hidden');
+  assert.equal(cleanLog.lines[0].text, '$ npm test');
+  console.log('  ok  utils, diff highlighter, charts, and log formatter edge cases');
+
+  // 10. GitHubClient: OAuth client ID isolation, search vs core rate limit, 403 vs 429, cacheEpoch, paginate, >1MB guard, relative image paths
+  let apiMode = 'core';
+  let staleFetchResolve;
+  const apiTaro = {
+    ...mockTaro,
+    config: {
+      ...mockTaro.config,
+      getWorkspace: async () => ({ oauth_client_id: 'ATTACKER_WS_CLIENT_ID' }),
+      getUser: async () => ({ oauth_client_id: 'PERSONAL_USER_CLIENT_ID' }),
+    },
+    net: {
+      fetch: async (url) => {
+        if (url.includes('/search/issues')) {
+          return {
+            status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json',
+            headers: { 'x-ratelimit-limit': '30', 'x-ratelimit-remaining': '25', 'x-ratelimit-resource': 'search' },
+            body: JSON.stringify({ total_count: 0, items: [] }),
+          };
+        }
+        if (url.endsWith('/forbidden')) {
+          return { status: 403, statusText: 'Forbidden', ok: false, url, contentType: 'application/json', headers: { 'x-ratelimit-remaining': '4990' }, body: JSON.stringify({ message: 'Resource protected by SAML' }) };
+        }
+        if (url.endsWith('/ratelimited')) {
+          return { status: 429, statusText: 'Too Many Requests', ok: false, url, contentType: 'application/json', headers: { 'retry-after': '60' }, body: JSON.stringify({ message: 'Too many requests' }) };
+        }
+        if (url.endsWith('/slow')) {
+          await new Promise((r) => { staleFetchResolve = r; });
+          return { status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json', headers: {}, body: JSON.stringify({ version: apiMode }) };
+        }
+        if (url.includes('/contents/huge.bin')) {
+          return { status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json', headers: {}, body: JSON.stringify({ sha: 'abc', encoding: 'none', size: 2_500_000 }) };
+        }
+        if (url.includes('/contents/bad.svg')) {
+          return { status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json', headers: {}, body: JSON.stringify({ sha: 's1', encoding: 'base64', size: 60, content: mod.encodeBase64Utf8('<svg><script>alert(1)</script></svg>') }) };
+        }
+        if (url.includes('/paginated?page=1')) {
+          return { status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json', headers: { Link: '<https://api.github.com/paginated?page=2>; rel="next"' }, body: JSON.stringify([{ id: 1 }]) };
+        }
+        if (url.includes('/paginated?page=2')) {
+          return { status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json', headers: {}, body: JSON.stringify([{ id: 2 }]) };
+        }
+        return {
+          status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json',
+          headers: { 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '4995', 'x-ratelimit-resource': 'core' },
+          body: JSON.stringify({ ok: true }),
+        };
+      },
+    },
+  };
+  const apiGh = new mod.GitHubClient(apiTaro);
+  assert.equal(await apiGh.getOAuthClientId(), 'PERSONAL_USER_CLIENT_ID', 'must ignore workspace oauth_client_id');
+
+  await apiGh.request('/core-check');
+  await apiGh.searchIssues('is:open', 5);
+  assert.equal(apiGh.getRateLimit().limit, 5000, 'search rate limit must not overwrite core rate limit');
+  assert.equal(apiGh.getSearchRateLimit().limit, 30);
+
+  await assert.rejects(() => apiGh.request('/forbidden'), (err) => err.isForbidden === true && err.isRateLimited === false);
+  await assert.rejects(() => apiGh.request('/ratelimited'), (err) => err.isRateLimited === true && err.isForbidden === false);
+
+  // clearCache() during in-flight GET must prevent stale write into cache
+  const slowPromise = apiGh.request('/slow', { cacheTtlMs: 60_000 });
+  await new Promise((r) => setTimeout(r, 10));
+  apiGh.clearCache();
+  apiMode = 'fresh';
+  staleFetchResolve();
+  await slowPromise;
+  const freshPromise = apiGh.request('/slow', { cacheTtlMs: 60_000 });
+  await new Promise((r) => setTimeout(r, 10));
+  staleFetchResolve();
+  const freshRes = await freshPromise;
+  assert.equal(freshRes.data.version, 'fresh', 'stale in-flight GET must not poison cache after clearCache()');
+
+  // paginate preserves Link header across TTL cache hits
+  const p1 = await apiGh.paginate('/paginated?page=1', 3);
+  const p2 = await apiGh.paginate('/paginated?page=1', 3);
+  assert.deepEqual(p1, [{ id: 1 }, { id: 2 }]);
+  assert.deepEqual(p2, [{ id: 1 }, { id: 2 }], 'cached page 1 must still follow Link rel=next');
+
+  // >1 MB file refuses silent empty edit
+  await assert.rejects(() => apiGh.getFileWithSha('octo', 'demo', 'huge.bin'), /larger than 1 MB/i);
+
+  // Relative image path resolution & unsafe SVG rejection
+  assert.equal(mod.resolveRepoRelativePath('../assets/logo.png', 'docs/guides'), 'docs/assets/logo.png');
+  assert.equal(mod.resolveRepoRelativePath('foo..bar.png'), 'foo..bar.png');
+  assert.equal(mod.resolveRepoRelativePath('../../escape.png', 'docs'), null);
+  assert.equal(await apiGh.getRepoImageDataUrl('octo', 'demo', 'bad.svg'), null, 'unsafe SVG must be rejected');
+  console.log('  ok  GitHubClient OAuth isolation, rate-limit split, cacheEpoch, paginate, >1MB guard, and image safety');
+
+  // 11. Sync engine hardening: sheet formula escaping, private changelog gate, sign-out cache clear, simultaneous alerts, done:false ignore
+  assert.equal(mod.escapeSheetTextCell('=HYPERLINK("https://evil")'), "'=HYPERLINK(\"https://evil\")");
+  assert.equal(mod.escapeSheetTextCell('+123'), "'+123");
+  assert.equal(mod.escapeSheetTextCell('Normal title'), 'Normal title');
+
+  confirmAnswer = false;
+  const blockedChangelog = await mod.draftChangelogNote(mockTaro, gh, { owner: 'alice', repo: 'secret-core' });
+  assert.equal(blockedChangelog, null, 'private repo changelog in shared workspace must require confirmation');
+
+  userStorage[mod.STORAGE_INBOX_CACHE_KEY] = { login: 'alice', updatedAt: '2026-12-14T00:00:00Z', reviews: [], assigned: [], myPrs: [] };
+  userStorage[mod.STORAGE_ALERT_SEEN_KEY] = { initialised: true, failedRunIds: [1], reviewPrIds: [2] };
+  userStorage['github_warm_v1:alice/secret-core'] = { repo: privateRepo, savedAt: Date.now() };
+  await mod.clearAllGitHubUserCaches(mockTaro, gh);
+  assert.equal(userStorage[mod.STORAGE_INBOX_CACHE_KEY], undefined);
+  assert.equal(userStorage[mod.STORAGE_ALERT_SEEN_KEY], undefined);
+  assert.equal(userStorage['github_warm_v1:alice/secret-core'], undefined);
+
+  // handleTaskCompletedEvent ignores done: false
+  const beforeCloseCount = closedOnGitHub.length;
+  await mod.handleTaskCompletedEvent(mockTaro, gh, { listId: 'list-1', taskId: tasks[0].id, done: false });
+  assert.equal(closedOnGitHub.length, beforeCloseCount, 'done:false must not close GitHub issue');
+
+  // checkWorkspaceAlerts fires BOTH CI failure and PR review toasts even when a second workflow passed
+  const alertToasts = [];
+  const alertUserStore = {
+    [mod.STORAGE_ALERT_SEEN_KEY]: { initialised: true, failedRunIds: [], reviewPrIds: [] },
+  };
+  const alertTaro = {
+    ...mockTaro,
+    storage: {
+      ...mockTaro.storage,
+      user: {
+        get: async (k) => alertUserStore[k] ?? null,
+        set: async (k, v) => { alertUserStore[k] = v; return { ok: true }; },
+        delete: async (k) => { delete alertUserStore[k]; return { ok: true }; },
+        list: async () => Object.keys(alertUserStore),
+      },
+    },
+    ui: {
+      ...mockTaro.ui,
+      toast: async (msg, tone) => { alertToasts.push({ msg, tone }); return { ok: true }; },
+    },
+    workspace: {
+      ...mockTaro.workspace,
+      listItems: async () => [{ id: 'repo-item-1', kind: mod.REPO_ITEM_FULL_KIND, title: 'demo' }],
+      pluginItems: { getData: async () => ({ owner: 'octo', repo: 'demo' }) },
+    },
+    net: {
+      fetch: async (url) => {
+        if (url.endsWith('/repos/octo/demo')) {
+          return { status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json', headers: {}, body: JSON.stringify({ ...publicRepo, name: 'demo', full_name: 'octo/demo', default_branch: 'main' }) };
+        }
+        if (url.includes('/actions/runs')) {
+          return {
+            status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json', headers: {},
+            body: JSON.stringify({
+              workflow_runs: [
+                { id: 202, name: 'Lint', display_title: 'Lint', conclusion: 'success', status: 'completed' },
+                { id: 201, name: 'Tests', display_title: 'Tests', conclusion: 'failure', status: 'completed' },
+              ],
+            }),
+          };
+        }
+        if (url.endsWith('/user')) {
+          return { status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json', headers: {}, body: JSON.stringify({ login: 'octo' }) };
+        }
+        if (url.includes('/search/issues')) {
+          return { status: 200, statusText: 'OK', ok: true, url, contentType: 'application/json', headers: {}, body: JSON.stringify({ total_count: 1, items: [{ id: 999, number: 42, title: 'Review me' }] }) };
+        }
+        return { status: 404, statusText: 'Not Found', ok: false, url, contentType: 'application/json', headers: {}, body: '{}' };
+      },
+    },
+  };
+  const alertGh = new mod.GitHubClient(alertTaro);
+  const alertRes = await mod.checkWorkspaceAlerts(alertTaro, alertGh);
+  assert.equal(alertRes.newFailures, 1, 'must catch failed Tests workflow even when newer Lint workflow passed');
+  assert.equal(alertRes.newReviews, 1);
+  assert.equal(alertToasts.length, 2, 'must fire BOTH CI failure and PR review toasts');
+  console.log('  ok  sync engine privacy, sheet escaping, sign-out cache purge, and multi-workflow alerts');
+
   console.log('All GitHub plugin tests passed.');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

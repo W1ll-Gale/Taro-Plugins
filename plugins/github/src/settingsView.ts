@@ -2,6 +2,7 @@ import type { TaroPluginSdk } from '../../../sdk/index';
 import { mountGitHubAuthPanel } from './authUi';
 import { GITHUB_SECRET_KEY, GitHubClient } from './githubApi';
 import {
+  clearAllGitHubUserCaches,
   listWorkspaceRepoItems,
   STORAGE_CAL_MAP_KEY,
   STORAGE_LAST_SYNC_KEY,
@@ -13,7 +14,12 @@ import {
 import type { GitHubRepo, GitHubUser, SyncCalendarRecord, SyncTaskRecord } from './types';
 import { escapeHtml, formatCompactNumber, formatRateLimitDetails, relativeTime, renderAvatarBadge, renderGitHubMarkSvg } from './utils';
 
+const CLEANUP_KEY = '__ghSettingsCleanup';
+
 export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, gh: GitHubClient): Promise<void> {
+  const rootAny = root as HTMLElement & { [CLEANUP_KEY]?: () => void };
+  rootAny[CLEANUP_KEY]?.();
+
   let signedIn = await gh.hasToken();
   let viewer: GitHubUser | null = null;
   let viewerError: string | null = null;
@@ -28,10 +34,12 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
   let calMapCount = 0;
   let syncing = false;
   let cleanupAuth: (() => void) | null = null;
+  let unmounted = false;
 
   const updateHeight = () => {
+    if (unmounted) return;
     requestAnimationFrame(() => {
-      taro.ui.setHeight(Math.max(150, root.scrollHeight + 12));
+      if (!unmounted) taro.ui.setHeight(Math.max(150, root.scrollHeight + 12));
     });
   };
 
@@ -59,7 +67,7 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
       viewer = await gh.getViewer();
       loadingRepos = true;
       render();
-      userRepos = await gh.listUserRepos(1, 40);
+      userRepos = await gh.listUserRepos(1, 50);
     } catch (err) {
       viewerError = err instanceof Error ? err.message : 'Connection failed.';
     } finally {
@@ -68,20 +76,75 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
     }
   };
 
-  const render = () => {
-    cleanupAuth?.();
-    cleanupAuth = null;
-
-    const rl = gh.getRateLimit();
-    const rlInfo = rl ? formatRateLimitDetails(rl) : null;
-    const rlText = rlInfo ? `${rlInfo.short} GitHub API requests left · ${rlInfo.resetText}` : '';
-
+  const renderPickerRowsHtml = (): string => {
     const existingSlugs = new Set(wsRepos.map((r) => r.fullName.toLowerCase()));
     const filteredRepos = userRepos.filter((r) => {
       if (!repoSearch.trim()) return true;
       const q = repoSearch.trim().toLowerCase();
       return r.full_name.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q);
     });
+    if (loadingRepos) return `<div class="gh-empty taro-muted">Loading repositories...</div>`;
+    if (filteredRepos.length === 0) return `<div class="gh-empty taro-muted">No matching repositories.</div>`;
+    return filteredRepos
+      .slice(0, 12)
+      .map((r) => {
+        const added = existingSlugs.has(r.full_name.toLowerCase());
+        return `
+          <div class="gh-picker-row">
+            <div class="gh-picker-main">
+              <div class="gh-strong gh-small">
+                ${escapeHtml(r.full_name)}
+                ${r.private ? '<span class="gh-pill gh-pill-private">Private</span>' : ''}
+              </div>
+              <div class="taro-muted gh-small">
+                ${r.language ? `${escapeHtml(r.language)} · ` : ''}${formatCompactNumber(r.stargazers_count)} stars · ${relativeTime(r.pushed_at)}
+              </div>
+            </div>
+            ${added
+              ? `<span class="gh-pill gh-pill-ok">Added</span>`
+              : `<button type="button" class="taro-btn gh-btn-xs" data-add-repo="${escapeHtml(r.full_name)}" data-private="${r.private ? '1' : '0'}">+ Add</button>`}
+          </div>
+        `;
+      })
+      .join('');
+  };
+
+  const bindPickerButtons = (container: HTMLElement | null) => {
+    container?.querySelectorAll<HTMLButtonElement>('[data-add-repo]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slug = btn.dataset.addRepo || '';
+        const [owner, repo] = slug.split('/');
+        if (!owner || !repo) return;
+        const isPriv = btn.dataset.private === '1';
+        btn.disabled = true;
+        try {
+          const created = await taro.workspace.createItem({ kind: 'repo', title: repo });
+          await taro.workspace.pluginItems.setData(created.id, {
+            owner,
+            repo,
+            defaultTab: 'overview',
+            embedLens: 'overview',
+            isPrivateHint: isPriv,
+          });
+          await loadDiagnostics();
+          await taro.ui.toast(`Added ${slug} to workspace.`, 'success');
+          render();
+        } catch (err) {
+          await taro.ui.toast(err instanceof Error ? err.message : 'Could not add repository item.', 'error');
+          btn.disabled = false;
+        }
+      });
+    });
+  };
+
+  const render = () => {
+    if (unmounted) return;
+    cleanupAuth?.();
+    cleanupAuth = null;
+
+    const rl = gh.getRateLimit();
+    const rlInfo = rl ? formatRateLimitDetails(rl) : null;
+    const rlText = rlInfo ? `${rlInfo.short} GitHub API requests left · ${rlInfo.resetText}` : '';
 
     const sectionMode = String(wsCfg.sync_section_mode || 'repo');
     const includePrs = Boolean(wsCfg.sync_include_prs);
@@ -91,7 +154,8 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
     const priorityLabels = String(
       wsCfg.priority_labels || 'urgent:urgent,p0:urgent,critical:urgent,high:high,p1:high,bug:medium,p2:medium,low:low,p3:low'
     );
-    const customClientId = String(wsCfg.oauth_client_id || '');
+    // Custom OAuth Client ID is strictly per-user so workspace collaborators cannot override Device Flow.
+    const customClientId = String(userCfg.oauth_client_id || '');
     const autoRefreshSec =
       typeof userCfg.auto_refresh_sec === 'number' && Number.isFinite(userCfg.auto_refresh_sec)
         ? Math.round(userCfg.auto_refresh_sec)
@@ -128,31 +192,8 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
               <span class="taro-muted gh-small">${wsRepos.length} linked</span>
             </div>
             <input id="gh-repo-filter" class="taro-input" placeholder="Search your GitHub repositories..." value="${escapeHtml(repoSearch)}" />
-            <div class="gh-picker-list gh-picker-compact">
-              ${loadingRepos ? `<div class="gh-empty taro-muted">Loading repositories...</div>` : ''}
-              ${!loadingRepos && filteredRepos.length === 0 ? `<div class="gh-empty taro-muted">No matching repositories.</div>` : ''}
-              ${filteredRepos
-                .slice(0, 12)
-                .map((r) => {
-                  const added = existingSlugs.has(r.full_name.toLowerCase());
-                  return `
-                    <div class="gh-picker-row">
-                      <div class="gh-picker-main">
-                        <div class="gh-strong gh-small">
-                          ${escapeHtml(r.full_name)}
-                          ${r.private ? '<span class="gh-pill gh-pill-private">Private</span>' : ''}
-                        </div>
-                        <div class="taro-muted gh-small">
-                          ${r.language ? `${escapeHtml(r.language)} · ` : ''}${formatCompactNumber(r.stargazers_count)} stars · ${relativeTime(r.pushed_at)}
-                        </div>
-                      </div>
-                      ${added
-                        ? `<span class="gh-pill gh-pill-ok">Added</span>`
-                        : `<button type="button" class="taro-btn gh-btn-xs" data-add-repo="${escapeHtml(r.full_name)}" data-private="${r.private ? '1' : '0'}">+ Add</button>`}
-                    </div>
-                  `;
-                })
-                .join('')}
+            <div id="gh-picker-list" class="gh-picker-list gh-picker-compact">
+              ${renderPickerRowsHtml()}
             </div>
           </div>
         ` : ''}
@@ -177,6 +218,11 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
             <label class="gh-privacy-toggle">
               <input type="checkbox" id="gh-adv-alerts" ${enableAlerts ? 'checked' : ''} />
               <span>Show toast alerts for new default-branch CI failures and PR review requests</span>
+            </label>
+            <label class="gh-field">
+              <span class="gh-small gh-strong">Personal GitHub OAuth Client ID (optional override)</span>
+              <input id="gh-adv-cid" class="taro-input" value="${escapeHtml(customClientId)}" placeholder="Leave blank to use Taro's built-in GitHub app" />
+              <span class="taro-muted gh-small">Stored per user only so workspace collaborators cannot override your sign-in app.</span>
             </label>
             ${taro.context.canEdit ? `
               <label class="gh-field">
@@ -208,16 +254,12 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
                 <span class="gh-small gh-strong">Label-to-priority mapping</span>
                 <input id="gh-adv-prio" class="taro-input" value="${escapeHtml(priorityLabels)}" />
               </label>
-              <label class="gh-field">
-                <span class="gh-small gh-strong">Custom GitHub OAuth Client ID (optional override)</span>
-                <input id="gh-adv-cid" class="taro-input" value="${escapeHtml(customClientId)}" placeholder="Leave blank to use Taro's built-in GitHub app" />
-              </label>
             ` : ''}
             <div class="gh-row-inline gh-mt-8">
-              <button type="button" class="taro-btn taro-btn-primary gh-btn-xs" id="gh-sync-now-btn" ${syncing ? 'disabled' : ''}>
+              <button type="button" class="taro-btn taro-btn-primary gh-btn-xs" id="gh-sync-now-btn" ${syncing || !taro.context.canEdit ? 'disabled' : ''}>
                 ${syncing ? 'Syncing...' : 'Sync now'}
               </button>
-              ${taro.context.canEdit ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-save-adv-btn">Save options</button>` : ''}
+              <button type="button" class="taro-btn gh-btn-xs" id="gh-save-adv-btn">Save options</button>
               ${taro.context.canEdit ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-reset-map-btn">Reset sync cache (${taskMapCount + calMapCount})</button>` : ''}
             </div>
           </div>
@@ -251,49 +293,26 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
       const ok = await taro.ui.confirm('Sign out of GitHub in this plugin on your devices?');
       if (!ok) return;
       await taro.auth.clearSecret(GITHUB_SECRET_KEY);
-      gh.clearCache();
+      await clearAllGitHubUserCaches(taro, gh);
       signedIn = false;
       viewer = null;
       userRepos = [];
+      lastSyncAt = null;
       await taro.ui.toast('Signed out of GitHub.', 'info');
       render();
     });
 
+    // Update only the picker rows subtree on filter input so caret & IME composition stay intact.
     const filterInput = root.querySelector<HTMLInputElement>('#gh-repo-filter');
+    const pickerList = root.querySelector<HTMLElement>('#gh-picker-list');
+    bindPickerButtons(pickerList);
     filterInput?.addEventListener('input', () => {
       repoSearch = filterInput.value;
-      render();
-      const restored = root.querySelector<HTMLInputElement>('#gh-repo-filter');
-      if (restored) {
-        restored.focus();
-        restored.setSelectionRange(repoSearch.length, repoSearch.length);
+      if (pickerList) {
+        pickerList.innerHTML = renderPickerRowsHtml();
+        bindPickerButtons(pickerList);
+        updateHeight();
       }
-    });
-
-    root.querySelectorAll<HTMLButtonElement>('[data-add-repo]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const slug = btn.dataset.addRepo || '';
-        const [owner, repo] = slug.split('/');
-        if (!owner || !repo) return;
-        const isPriv = btn.dataset.private === '1';
-        btn.disabled = true;
-        try {
-          const created = await taro.workspace.createItem({ kind: 'repo', title: repo });
-          await taro.workspace.pluginItems.setData(created.id, {
-            owner,
-            repo,
-            defaultTab: 'overview',
-            embedLens: 'overview',
-            isPrivateHint: isPriv,
-          });
-          await loadDiagnostics();
-          await taro.ui.toast(`Added ${slug} to workspace.`, 'success');
-          render();
-        } catch (err) {
-          await taro.ui.toast(err instanceof Error ? err.message : 'Could not add repository item.', 'error');
-          btn.disabled = false;
-        }
-      });
     });
 
     root.querySelector<HTMLSelectElement>('#gh-adv-autorefresh')?.addEventListener('change', async (ev) => {
@@ -311,17 +330,22 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
     });
 
     root.querySelector('#gh-save-adv-btn')?.addEventListener('click', async () => {
-      const patch = {
-        default_repo: (root.querySelector<HTMLInputElement>('#gh-adv-default-repo')?.value || '').trim(),
-        sync_section_mode: root.querySelector<HTMLSelectElement>('#gh-adv-section')?.value || 'repo',
-        sync_include_prs: Boolean(root.querySelector<HTMLInputElement>('#gh-adv-prs')?.checked),
-        sync_include_releases: Boolean(root.querySelector<HTMLInputElement>('#gh-adv-releases')?.checked),
-        close_on_complete: Boolean(root.querySelector<HTMLInputElement>('#gh-adv-close')?.checked),
-        priority_labels: (root.querySelector<HTMLInputElement>('#gh-adv-prio')?.value || '').trim(),
-        oauth_client_id: (root.querySelector<HTMLInputElement>('#gh-adv-cid')?.value || '').trim(),
-      };
-      await taro.config.setWorkspace(patch);
-      wsCfg = { ...wsCfg, ...patch };
+      const cidVal = (root.querySelector<HTMLInputElement>('#gh-adv-cid')?.value || '').trim();
+      await taro.config.setUser({ oauth_client_id: cidVal });
+      userCfg = { ...userCfg, oauth_client_id: cidVal };
+
+      if (taro.context.canEdit) {
+        const patch = {
+          default_repo: (root.querySelector<HTMLInputElement>('#gh-adv-default-repo')?.value || '').trim(),
+          sync_section_mode: root.querySelector<HTMLSelectElement>('#gh-adv-section')?.value || 'repo',
+          sync_include_prs: Boolean(root.querySelector<HTMLInputElement>('#gh-adv-prs')?.checked),
+          sync_include_releases: Boolean(root.querySelector<HTMLInputElement>('#gh-adv-releases')?.checked),
+          close_on_complete: Boolean(root.querySelector<HTMLInputElement>('#gh-adv-close')?.checked),
+          priority_labels: (root.querySelector<HTMLInputElement>('#gh-adv-prio')?.value || '').trim(),
+        };
+        await taro.config.setWorkspace(patch);
+        wsCfg = { ...wsCfg, ...patch };
+      }
       await taro.ui.toast('Saved GitHub options.', 'success');
     });
 
@@ -366,14 +390,23 @@ export async function mountSettingsView(root: HTMLElement, taro: TaroPluginSdk, 
     updateHeight();
   };
 
-  taro.config.onChange(async ({ scope }) => {
+  const unsubConfig = taro.config.onChange(async ({ scope }) => {
+    if (unmounted) return;
     if (scope === 'user') {
+      userCfg = await taro.config.getUser();
       await testConnection();
     } else {
       wsCfg = await taro.config.getWorkspace();
       render();
     }
   });
+
+  rootAny[CLEANUP_KEY] = () => {
+    unmounted = true;
+    cleanupAuth?.();
+    cleanupAuth = null;
+    unsubConfig();
+  };
 
   await loadDiagnostics();
   render();

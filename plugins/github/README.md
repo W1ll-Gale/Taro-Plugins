@@ -20,9 +20,13 @@ Explore multiple GitHub repositories directly inside a Taro workspace with an in
 - Members without GitHub access to a private repository see an access-denied prompt with zero leaked data.
 - Syncing issues or milestones from a private repository into a shared workspace Task List, Calendar, or Board requires explicit confirmation or per-item opt-in.
 
-## Setting up free "Sign in with GitHub"
+## Sign in with GitHub
+
+Click **Sign in with GitHub** in plugin settings or on any GitHub Repository item to connect using Taro's built-in OAuth Device Flow (no setup or manual API key required).
+
+If you prefer to use your own GitHub OAuth App:
 
 1. In GitHub, open **Settings > Developer settings > OAuth Apps > New OAuth App**.
 2. Set Homepage URL and Authorisation callback URL to `https://plugins.taro.gay` (or your Taro instance URL).
 3. Tick **Enable Device Flow** and save.
-4. Copy the public **Client ID** (no client secret is needed) into **GitHub plugin settings > GitHub OAuth App Client ID**.
+4. Paste the public **Client ID** (no client secret is needed) into **GitHub plugin settings > Sync options & advanced > Personal GitHub OAuth Client ID**. This override is stored strictly per user so workspace collaborators cannot alter your sign-in app.

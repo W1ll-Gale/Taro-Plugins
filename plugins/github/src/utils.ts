@@ -94,8 +94,8 @@ export function relativeTime(iso?: string | null, nowMs = Date.now()): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return '';
   const diffSec = Math.round((nowMs - ts) / 1000);
-  if (diffSec < 45) return 'just now';
   const abs = Math.abs(diffSec);
+  if (abs < 45) return 'just now';
   const future = diffSec < 0;
   const fmt = (n: number, unit: string) => (future ? `in ${n}${unit}` : `${n}${unit} ago`);
   if (abs < 3600) return fmt(Math.round(abs / 60), 'm');
@@ -210,14 +210,6 @@ export function normalizeHexColor(hex?: string | null, fallback = '#64748b'): st
   return fallback;
 }
 
-export function isLightHex(hex: string): boolean {
-  const clean = normalizeHexColor(hex).slice(1);
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return (0.299 * r + 0.587 * g + 0.114 * b) > 155;
-}
-
 export function renderLabelPill(name: string, hexColor?: string | null): string {
   const hex = normalizeHexColor(hexColor, '#64748b');
   return `<span class="gh-label" style="--lbl:${hex}">${escapeHtml(name)}</span>`;
@@ -229,6 +221,87 @@ export function decodeBase64Utf8(b64: string): string {
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+}
+
+export function encodeBase64Utf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  const chunks: string[] = [];
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(chunks.join(''));
+}
+
+/**
+ * Highlights case-insensitive occurrences of `query` in `raw` text without
+ * corrupting HTML entities (matches raw characters first, then escapes each segment).
+ */
+export function highlightSearchText(raw: string, query: string): string {
+  const text = String(raw ?? '');
+  const q = String(query ?? '').trim();
+  if (!q) return escapeHtml(text);
+  const escapedRe = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(escapedRe, 'gi');
+  let out = '';
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m[0].length === 0) {
+      re.lastIndex++;
+      continue;
+    }
+    if (m.index > lastIdx) out += escapeHtml(text.slice(lastIdx, m.index));
+    out += `<mark class="gh-search-hl">${escapeHtml(m[0])}</mark>`;
+    lastIdx = m.index + m[0].length;
+  }
+  if (lastIdx < text.length) out += escapeHtml(text.slice(lastIdx));
+  return out;
+}
+
+/** Renders a small coloured CI status indicator dot. */
+export function renderCiDot(status?: string | null): string {
+  if (!status) return '';
+  if (status === 'success') return '<span class="gh-ci-dot is-ok" title="Latest CI passed" aria-label="CI passed"></span>';
+  if (status === 'failure' || status === 'timed_out' || status === 'action_required') {
+    return '<span class="gh-ci-dot is-fail" title="Latest CI failed" aria-label="CI failed"></span>';
+  }
+  return `<span class="gh-ci-dot is-run" title="CI ${escapeHtml(status)}" aria-label="CI ${escapeHtml(status)}"></span>`;
+}
+
+/** Copies text through Taro's host clipboard bridge. */
+export async function copyTextViaHost(
+  ui: { copyText?: (text: string) => Promise<{ ok: boolean }> },
+  text: string
+): Promise<boolean> {
+  try {
+    if (typeof ui.copyText === 'function') {
+      const res = await ui.copyText(text);
+      return Boolean(res?.ok);
+    }
+  } catch {
+    // Ignore on older hosts without clipboard bridge.
+  }
+  return false;
+}
+
+/** Runs an async worker over `items` with a bounded concurrency limit. */
+export async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  const max = Math.max(1, Math.min(limit, items.length || 1));
+  let cursor = 0;
+  const runners = Array.from({ length: max }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
 }
 
 export function parsePriorityRules(raw: unknown): Array<{ label: string; priority: 'low' | 'medium' | 'high' | 'urgent' }> {

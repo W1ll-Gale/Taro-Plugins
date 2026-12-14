@@ -54,7 +54,9 @@ taro.register.onCommand('sync_milestones', async () => {
 
 taro.register.onCommand('draft_changelog', async () => {
   const res = await draftChangelogNote(taro, gh);
-  await taro.ui.toast('Drafted GitHub changelog Note.', 'success');
+  if (res) {
+    await taro.ui.toast('Drafted GitHub changelog Note.', 'success');
+  }
   return res;
 });
 
