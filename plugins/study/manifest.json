@@ -1,0 +1,75 @@
+{
+  "$schema": "../../sdk/schema/manifest.schema.json",
+  "apiVersion": 1,
+  "id": "org.taro.study",
+  "name": "Study",
+  "version": "1.0.0",
+  "description": "Offline, encrypted spaced-repetition study modules with lessons, Markdown cheat sheets, flashcards, 7 interactive question types, timed mock exams, AI-chat JSON import, streaks, and daily quests.",
+  "author": "Taro Contributors",
+  "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/study",
+  "icon": "🎓",
+  "iconUrl": "icon.svg",
+  "entry": "plugin.js",
+  "styles": "styles.css",
+  "permissions": [
+    "workspace:tree",
+    "storage:user"
+  ],
+  "settings": [
+    {
+      "key": "daily_xp_goal",
+      "label": "Daily XP goal",
+      "description": "Target XP per day shown in your Study Home widget and Overview tab.",
+      "type": "number",
+      "scope": "user",
+      "default": 50
+    },
+    {
+      "key": "sound_enabled",
+      "label": "Study sound effects",
+      "description": "Play subtle audio feedback when flipping cards, answering questions, and finishing sessions.",
+      "type": "boolean",
+      "scope": "user",
+      "default": true
+    },
+    {
+      "key": "default_module",
+      "label": "Default Study Module (optional)",
+      "description": "Opened by the Study command and highlighted first in the Home widget.",
+      "type": "item",
+      "scope": "workspace",
+      "itemKinds": ["plugin:org.taro.study:module"]
+    }
+  ],
+  "itemKinds": [
+    {
+      "id": "module",
+      "label": "Study Module",
+      "description": "Encrypted spaced-repetition study module with units, lessons, cheat sheets, flashcards, 7 question types, and mock exams.",
+      "icon": "🎓",
+      "embeddable": true
+    }
+  ],
+  "widgets": [
+    {
+      "id": "study_hub",
+      "title": "Study",
+      "description": "Track your streak, daily XP goal, and due reviews across all Study Modules in this workspace.",
+      "minHeight": 260
+    }
+  ],
+  "commands": [
+    {
+      "id": "new_study_module",
+      "title": "Study: New study module",
+      "description": "Creates a new Study Module item in this workspace.",
+      "keywords": ["study", "flashcards", "quiz", "revision", "srs", "module", "new"]
+    },
+    {
+      "id": "open_study_module",
+      "title": "Study: Open study module",
+      "description": "Opens the workspace's default Study Module (or creates one if none exists).",
+      "keywords": ["study", "flashcards", "quiz", "revision", "open", "module"]
+    }
+  ]
+}

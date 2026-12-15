@@ -1,0 +1,404 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import esbuild from 'esbuild';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(__dirname, '..');
+const studyDir = path.join(root, 'plugins', 'study');
+const studySrc = path.join(studyDir, 'src');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'taro-study-test-'));
+
+async function loadTsBundle() {
+  const entry = path.join(tmp, 'harness.ts');
+  const outfile = path.join(tmp, 'harness.mjs');
+  fs.writeFileSync(
+    entry,
+    `
+    export * from ${JSON.stringify(path.join(studySrc, 'srs.ts'))};
+    export * from ${JSON.stringify(path.join(studySrc, 'profile.ts'))};
+    export * from ${JSON.stringify(path.join(studySrc, 'grading.ts'))};
+    export * from ${JSON.stringify(path.join(studySrc, 'importer.ts'))};
+    export * from ${JSON.stringify(path.join(studySrc, 'rich.ts'))};
+    export * from ${JSON.stringify(path.join(studySrc, 'store.ts'))};
+    export { initStudyPlugin } from ${JSON.stringify(path.join(studySrc, 'index.ts'))};
+    `,
+    'utf8'
+  );
+  await esbuild.build({
+    entryPoints: [entry],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    target: 'es2020',
+    outfile,
+  });
+  return import(pathToFileURL(outfile).href);
+}
+
+function createMockTaro() {
+  const userStorage = new Map();
+  const itemDocs = new Map();
+  const items = [];
+  const commands = new Map();
+  const renders = [];
+  const toasts = [];
+  const opened = [];
+  const downloads = [];
+  const copied = [];
+
+  const taro = {
+    apiVersion: 1,
+    context: {
+      pluginId: 'org.taro.study',
+      pluginVersion: '1.0.0',
+      workspaceId: 'ws-1',
+      mode: 'item',
+      canEdit: true,
+      itemId: 'mod-1',
+    },
+    ui: {
+      async toast(message, tone) {
+        toasts.push({ message, tone });
+        return { ok: true };
+      },
+      async confirm() {
+        return true;
+      },
+      async openItem(id) {
+        opened.push(id);
+        return { ok: true };
+      },
+      async copyText(text) {
+        copied.push(text);
+        return { ok: true };
+      },
+      async downloadFile(input) {
+        downloads.push(input);
+        return { ok: true, filename: input.filename };
+      },
+      setHeight() {},
+    },
+    config: {
+      async getWorkspace() {
+        return {};
+      },
+      async getUser() {
+        return { daily_xp_goal: 50, sound_enabled: false };
+      },
+      onChange() {
+        return () => {};
+      },
+    },
+    storage: {
+      user: {
+        async get(k) {
+          return userStorage.has(k) ? userStorage.get(k) : null;
+        },
+        async set(k, v) {
+          userStorage.set(k, v);
+          return { ok: true };
+        },
+        async delete(k) {
+          userStorage.delete(k);
+          return { ok: true };
+        },
+        async list() {
+          return Array.from(userStorage.keys());
+        },
+      },
+      onChange() {
+        return () => {};
+      },
+    },
+    workspace: {
+      async listItems(filter) {
+        return items.filter((i) => !filter?.kind || i.kind === filter.kind);
+      },
+      async getItem(id) {
+        return items.find((i) => i.id === id) || null;
+      },
+      async createItem(input) {
+        const id = `item-${items.length + 1}`;
+        const row = { id, kind: input.kind, title: input.title, icon: null, parentId: null, pinned: false, createdAt: new Date().toISOString() };
+        items.push(row);
+        itemDocs.set(id, {});
+        return { id, kind: input.kind, title: input.title };
+      },
+      pluginItems: {
+        async getData(id) {
+          return { ...(itemDocs.get(id) || {}) };
+        },
+        async setData(id, patch) {
+          const cur = itemDocs.get(id) || {};
+          for (const [k, v] of Object.entries(patch)) {
+            if (v === undefined) delete cur[k];
+            else cur[k] = v;
+          }
+          itemDocs.set(id, cur);
+          return { ok: true };
+        },
+        async setMeta() {
+          return { ok: true };
+        },
+      },
+    },
+    item: {
+      async getData() {
+        return { ...(itemDocs.get('mod-1') || {}) };
+      },
+      async setData(patch) {
+        const cur = itemDocs.get('mod-1') || {};
+        for (const [k, v] of Object.entries(patch)) {
+          if (v === undefined) delete cur[k];
+          else cur[k] = v;
+        }
+        itemDocs.set('mod-1', cur);
+        return { ok: true };
+      },
+      async setSearchText() {
+        return { ok: true };
+      },
+      async setSummary() {
+        return { ok: true };
+      },
+      onDataChange() {
+        return () => {};
+      },
+    },
+    register: {
+      onCommand(id, fn) {
+        commands.set(id, fn);
+      },
+      onRender(fn) {
+        renders.push(fn);
+      },
+    },
+  };
+
+  return { taro, userStorage, itemDocs, items, commands, renders, toasts, opened, downloads, copied };
+}
+
+try {
+  console.log('Running Study plugin tests...');
+  const mod = await loadTsBundle();
+
+  // 1. Manifest zero-network, passive SVG icon, sandbox-safe source, bundle size
+  const manifest = JSON.parse(fs.readFileSync(path.join(studyDir, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.id, 'org.taro.study');
+  assert.deepEqual(manifest.permissions, ['workspace:tree', 'storage:user']);
+  assert.equal(manifest.netDomains, undefined, 'study plugin must request zero net domains');
+  assert.equal(manifest.itemKinds[0].id, 'module');
+  assert.equal(manifest.itemKinds[0].embeddable, true);
+  assert.equal(manifest.widgets[0].id, 'study_hub');
+
+  const iconSvg = fs.readFileSync(path.join(studyDir, 'icon.svg'), 'utf8');
+  assert.ok(iconSvg.includes('<svg') && iconSvg.includes('</svg>'));
+  assert.ok(!/<script|<style|\bon[a-z]+\s*=/i.test(iconSvg));
+
+  for (const fname of fs.readdirSync(studySrc)) {
+    const src = fs.readFileSync(path.join(studySrc, fname), 'utf8');
+    assert.ok(!/<form\b/i.test(src), `${fname} must not render <form> elements`);
+    assert.ok(!/type\s*=\s*["']submit["']/i.test(src), `${fname} must not render type="submit"`);
+    assert.ok(!src.includes('\u2014'), `${fname} must not contain em-dashes`);
+  }
+
+  const builtSize = fs.statSync(path.join(studyDir, 'plugin.js')).size + fs.statSync(path.join(studyDir, 'styles.css')).size;
+  assert.ok(builtSize < 1_800_000, `built bundle should stay well under 2 MB (got ${builtSize} bytes)`);
+  console.log('  ok  manifest permissions (zero-network), passive SVG icon, sandbox-safe markup, bundle size');
+
+  // 2. SM-2 spaced repetition & "That was a guess"
+  const now = new Date('2026-06-01T12:00:00Z');
+  const pGood1 = mod.computeSm2Next(undefined, 'q1', 'question', 3, now);
+  assert.equal(pGood1.interval_days, 1);
+  assert.equal(pGood1.repetitions, 1);
+  assert.equal(pGood1.mastery_score, 35);
+
+  const pGood2 = mod.computeSm2Next(pGood1, 'q1', 'question', 3, now);
+  assert.equal(pGood2.interval_days, 4);
+  assert.equal(pGood2.repetitions, 2);
+
+  const pAgain = mod.computeSm2Next(pGood2, 'q1', 'question', 1, now);
+  assert.equal(pAgain.repetitions, 0);
+  assert.equal(pAgain.lapses, 1);
+  assert.equal(pAgain.interval_days, 0);
+  assert.ok(pAgain.mastery_score < pGood2.mastery_score);
+
+  const pGuess = mod.computeGuessNext(pGood2, 'q1', 'question', now);
+  assert.equal(pGuess.repetitions, 0);
+  assert.equal(pGuess.interval_days, 0.25);
+  assert.ok(pGuess.mastery_score <= 40);
+
+  assert.equal(mod.formatIntervalPreview(undefined, 1), '10m');
+  assert.equal(mod.formatIntervalPreview(undefined, 2), '12h');
+  assert.equal(mod.formatIntervalPreview(undefined, 3), '1d');
+  assert.equal(mod.formatIntervalPreview(undefined, 4), '3d');
+  console.log('  ok  SM-2 scheduling, lapses, interval previews, and guess handling');
+
+  // 3. Profile streaks, freezes, daily quests, and heatmap
+  let prof = mod.defaultStudyProfile(50);
+  prof = mod.applyStudyReviewToProfile(prof, {
+    xpEarned: 30,
+    answeredCount: 3,
+    correctCount: 3,
+    sessionCompleted: true,
+    localDate: '2026-06-01',
+  });
+  assert.equal(prof.streak_count, 1);
+  assert.equal(prof.xp_today, 30);
+
+  // Skip 1 day (gap=2) -> consumes 1 streak freeze and increments streak!
+  prof = mod.applyStudyReviewToProfile(prof, {
+    xpEarned: 25,
+    answeredCount: 2,
+    correctCount: 2,
+    sessionCompleted: false,
+    localDate: '2026-06-03',
+  });
+  assert.equal(prof.streak_count, 2);
+  assert.equal(prof.streak_freezes, 0);
+
+  let actMap = mod.recordActivityDelta({}, {
+    localDate: '2026-06-03',
+    xpDelta: 25,
+    reviewedDelta: 10,
+    sessionDelta: 1,
+    maxCombo: 4,
+  });
+  const qRes = mod.claimDailyQuestState(prof, actMap, 'review_10', '2026-06-03');
+  assert.equal(qRes.claimed, true);
+  assert.equal(qRes.rewardXp, 25);
+  assert.equal(qRes.profile.xp_total, prof.xp_total + 25);
+  // Cannot double-claim same quest
+  const qRes2 = mod.claimDailyQuestState(qRes.profile, qRes.activityMap, 'review_10', '2026-06-03');
+  assert.equal(qRes2.claimed, false);
+
+  const heatmap = mod.buildHeatmapDays(qRes.activityMap, 12, new Date('2026-06-03T12:00:00Z'));
+  assert.equal(heatmap.length, 84);
+  console.log('  ok  profile streaks, freeze consumption, daily quests, and 12-week heatmap');
+
+  // 4. All 7 question types grading & mock exam breakdown
+  const baseMeta = { lesson_id: 'l1', lessonTitle: 'L1', unitTitle: 'Unit A', unitId: 'u1', difficulty: 'medium', tags: [], position: 0 };
+  const qs = [
+    { ...baseMeta, id: 'q1', slug: 'q1', type: 'mcq', payload: { prompt: '2+2?', options: ['3', '4'], correct_index: 1, explanation: '4' } },
+    { ...baseMeta, id: 'q2', slug: 'q2', type: 'true_false', payload: { prompt: 'Sky is blue?', correct: true, explanation: 'Yes' } },
+    { ...baseMeta, id: 'q3', slug: 'q3', type: 'cloze', payload: { prompt: 'Fill', template: '{{0}} and {{1}}', blanks: ['A', 'B'], word_bank: ['B', 'A', 'C'], explanation: 'AB' } },
+    { ...baseMeta, id: 'q4', slug: 'q4', type: 'match_pairs', payload: { prompt: 'Match', pairs: [{ left: '1', right: 'one' }, { left: '2', right: 'two' }], explanation: 'ok' } },
+    { ...baseMeta, id: 'q5', slug: 'q5', type: 'order_steps', payload: { prompt: 'Order', steps: ['first', 'second'], explanation: 'ok' } },
+    { ...baseMeta, id: 'q6', slug: 'q6', type: 'predict_output', payload: { prompt: 'Out?', code: 'print(1)', options: ['1', '2'], correct_index: 0, explanation: '1' } },
+    { ...baseMeta, id: 'q7', slug: 'q7', type: 'spot_bug', unitTitle: 'Unit B', payload: { prompt: 'Bug?', code: 'int a = 1;\nint* p = nullptr;\n*p = 5;', buggy_line: 3, reasons: ['Null deref', 'Leak'], correct_reason_index: 0, explanation: 'Null deref' } },
+  ];
+
+  const answers = {
+    q1: { kind: 'option', index: 1 },
+    q2: { kind: 'bool', value: true },
+    q3: { kind: 'cloze', slots: [1, 0], bank: ['B', 'A', 'C'] },
+    q4: { kind: 'match', mapping: { 0: 0, 1: 1 }, rightOrder: [{ origIdx: 0, text: 'one' }, { origIdx: 1, text: 'two' }] },
+    q5: { kind: 'order', selected: [1, 0], pool: [{ origIdx: 1, text: 'second' }, { origIdx: 0, text: 'first' }] },
+    q6: { kind: 'option', index: 0 },
+    q7: { kind: 'spot_bug', line: 3, reason: 1 }, // right line, wrong reason -> false
+  };
+
+  for (let i = 0; i < 6; i++) {
+    assert.equal(mod.isAnswerComplete(qs[i], answers[qs[i].id]), true);
+    assert.equal(mod.gradeQuestion(qs[i], answers[qs[i].id]), true, `question type ${qs[i].type} should grade true`);
+  }
+  assert.equal(mod.gradeQuestion(qs[6], answers.q7), false, 'spot_bug with wrong reason must fail');
+  assert.equal(mod.gradeQuestion(qs[6], { kind: 'spot_bug', line: 3, reason: 0 }), true);
+
+  const examResult = mod.gradeMockExam(qs, answers);
+  assert.equal(examResult.correct, 6);
+  assert.equal(examResult.total, 7);
+  assert.equal(examResult.passed, true);
+  assert.equal(examResult.byUnit[0].unitTitle, 'Unit B');
+  assert.equal(examResult.byUnit[0].pct, 0);
+  console.log('  ok  all 7 question types grading and mock exam unit breakdown');
+
+  // 5. AI-chat JSON extraction, validation, round-trip export, and Markdown Study Guide export
+  const sample = mod.createSampleBundle();
+  const fenced = `Here is your JSON!\n\`\`\`json\n${JSON.stringify({ schema_version: 1, module: { ...sample.module, units: sample.units } }, null, 2)}\n\`\`\`\nGood luck!`;
+  const val = mod.parseAndValidateStudyImport(fenced);
+  assert.equal(val.ok, true, `sample import should validate: ${val.errors.join('; ')}`);
+  assert.equal(val.stats.units, 1);
+  assert.equal(val.stats.lessons, 1);
+  assert.equal(val.stats.flashcards, 4);
+  assert.equal(val.stats.questions, 5);
+
+  const emptyMod = mod.createEmptyModule('mod-1', 'Empty');
+  const merged1 = mod.mergeImportBundleIntoModule(emptyMod, val.bundle, 'replace');
+  const originalCardId = merged1.units[0].lessons[0].flashcards[0].id;
+  // Re-importing with matching slugs must preserve card & question IDs so SRS progress is retained!
+  const merged2 = mod.mergeImportBundleIntoModule(merged1, val.bundle, 'merge');
+  assert.equal(merged2.units[0].lessons[0].flashcards[0].id, originalCardId);
+
+  const exportedJson = mod.exportModuleToJson(merged2);
+  const revalidated = mod.parseAndValidateStudyImport(exportedJson);
+  assert.equal(revalidated.ok, true);
+
+  const mdGuide = mod.exportStudyGuideToMarkdown({ mod: merged2, includeFlashcards: true });
+  assert.ok(mdGuide.includes('# DEMO-101: How Memory & Active Recall Work'));
+  assert.ok(!mdGuide.includes('[['), 'Markdown export must strip [[term|info]] tooltip markup');
+  assert.ok(mdGuide.includes('Quick Q&A Recap'));
+  console.log('  ok  AI-chat JSON import, slug-preserving merge, JSON round-trip, and Markdown export');
+
+  // 6. Rich rendering (Markdown, LaTeX MathML, code highlighting, tooltips, XSS sanitisation)
+  const html = mod.renderRichHtml(
+    '## Test\nInline $E=mc^2$ and [[RAII|Cleanup in destructor|class Guard {};]]\n```cpp\nint x = 42;\n```\n<script>alert(1)</script><img src=x onerror="alert(2)">'
+  );
+  assert.ok(html.includes('<math'), 'KaTeX should output native MathML');
+  assert.ok(html.includes('study-tip-term') && html.includes('data-tip-term="RAII"'));
+  assert.ok(html.includes('hljs-keyword') || html.includes('hljs-type'));
+  assert.ok(!/<script/i.test(html), 'must strip <script> tags');
+  assert.ok(!/onerror\s*=/i.test(html), 'must strip inline event handlers');
+  console.log('  ok  rich Markdown, KaTeX MathML, syntax highlighting, tooltips, and XSS sanitisation');
+
+  // 7. Chunked module storage, tombstones, personal progress persistence, downloadFile, and commands
+  const env = createMockTaro();
+  const patch1 = mod.buildModuleDocPatch(merged2, []);
+  assert.ok(patch1.meta && Array.isArray(patch1.units));
+  const lessonKey = mod.lessonDocKey(merged2.units[0].lessons[0].id);
+  assert.ok(patch1[lessonKey], 'each lesson must be stored in its own l_<id> key');
+  const parsedBack = mod.parseModuleFromDocData('mod-1', patch1, 'Fallback');
+  assert.equal(parsedBack.units[0].lessons[0].flashcards.length, 4);
+
+  // Removing a lesson emits an undefined tombstone for its stale l_<id> key
+  const prunedMod = { ...merged2, units: [] };
+  const patch2 = mod.buildModuleDocPatch(prunedMod, Object.keys(patch1));
+  assert.equal(patch2[lessonKey], undefined);
+  assert.ok(lessonKey in patch2, 'removed lesson key must be tombstoned with undefined');
+
+  await mod.saveCurrentModuleDoc(env.taro, merged2, []);
+  const batchRes = await mod.persistReviewBatch(env.taro, 'mod-1', {
+    progressUpdates: { [originalCardId]: pGood1 },
+    xpEarned: 15,
+    answeredCount: 1,
+    correctCount: 1,
+    sessionCompleted: true,
+    maxCombo: 1,
+    dailyGoal: 50,
+  });
+  assert.equal(batchRes.profile.xp_total, 15);
+  assert.ok(env.userStorage.has('p_mod-1'));
+  assert.equal(env.userStorage.get('p_mod-1')[originalCardId].interval_days, 1);
+
+  await mod.downloadOrCopyFile(env.taro, 'guide.md', mdGuide, 'text/markdown');
+  assert.equal(env.downloads.length, 1);
+  assert.equal(env.downloads[0].filename, 'guide.md');
+
+  // Commands registration
+  mod.initStudyPlugin(env.taro);
+  assert.ok(env.commands.has('new_study_module'));
+  assert.ok(env.commands.has('open_study_module'));
+  const openRes = await env.commands.get('open_study_module')();
+  assert.equal(openRes.created, true);
+  assert.equal(env.opened.length, 1);
+  console.log('  ok  chunked lesson storage, tombstones, per-user progress, downloadFile, and commands');
+
+  console.log('All Study plugin tests passed!');
+} finally {
+  fs.rmSync(tmp, { recursive: true, force: true });
+}

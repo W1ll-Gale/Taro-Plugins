@@ -44,6 +44,20 @@
       "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/shopping",
       "tags": ["shopping", "groceries", "household", "offline", "budget", "lists"],
       "official": true
+    },
+    {
+      "id": "org.taro.study",
+      "name": "Study",
+      "version": "1.0.0",
+      "description": "Offline, encrypted spaced-repetition study modules with lessons, Markdown cheat sheets, flashcards, 7 interactive question types, timed mock exams, AI-chat JSON import, streaks, and daily quests.",
+      "author": "Taro Contributors",
+      "icon": "🎓",
+      "iconUrl": "https://plugins.taro.gay/plugins/study/icon.svg",
+      "localDir": "plugins/study",
+      "manifestUrl": "https://plugins.taro.gay/plugins/study/manifest.json",
+      "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/study",
+      "tags": ["study", "flashcards", "spaced-repetition", "quiz", "revision", "offline"],
+      "official": true
     }
   ]
 }

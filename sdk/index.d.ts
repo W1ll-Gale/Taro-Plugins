@@ -373,6 +373,8 @@ export interface TaroPluginSdk {
     openExternal(url: string): Promise<{ ok: true; url: string } | { ok: false; cancelled: true; url: string }>;
     /** Copy plain text to the user's clipboard via the host window (sandbox blocks raw clipboard API). */
     copyText(text: string): Promise<{ ok: boolean }>;
+    /** Trigger a safe text/JSON/Markdown file download via the host window (sandbox blocks direct downloads). */
+    downloadFile(input: { filename: string; content: string; mimeType?: string }): Promise<{ ok: boolean; filename: string }>;
     /** Resize the iframe height in pixels (for widget and settings views). */
     setHeight(heightPx: number): void;
   };

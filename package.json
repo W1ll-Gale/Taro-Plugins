@@ -12,13 +12,17 @@
     "dev": "node tools/cli.mjs dev",
     "new": "node tools/cli.mjs new",
     "build:pages": "node tools/cli.mjs build-registry",
-    "test": "node tools/test-cli.mjs && node tools/test-github-plugin.mjs && node tools/test-shopping-plugin.mjs"
+    "test": "node tools/test-cli.mjs && node tools/test-github-plugin.mjs && node tools/test-shopping-plugin.mjs && node tools/test-study-plugin.mjs"
   },
   "engines": {
     "node": ">=20.0.0"
   },
   "license": "MIT",
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "dompurify": "^3.5.1",
+    "esbuild": "^0.28.2",
+    "highlight.js": "^11.13.0",
+    "katex": "^0.19.1",
+    "marked": "^18.4.2"
   }
 }

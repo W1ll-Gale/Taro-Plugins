@@ -425,7 +425,7 @@
       if(d.styles){ var st=document.createElement('style'); st.textContent=String(d.styles); document.head.appendChild(st); }
       window.taro = Object.freeze({
         apiVersion: 1, context: ctx,
-        ui: { toast: (m,tone)=>rpc('ui.toast',{message:m,tone:tone||'info'}), confirm:(m)=>rpc('ui.confirm',{message:m}), openItem:(id)=>rpc('ui.openItem',{itemId:id}), openExternal:(url)=>rpc('ui.openExternal',{url:url}), copyText:(t)=>rpc('ui.copyText',{text:t}), setHeight:(h)=>post({kind:'ui_height',height:Number(h)||0}) },
+        ui: { toast: (m,tone)=>rpc('ui.toast',{message:m,tone:tone||'info'}), confirm:(m)=>rpc('ui.confirm',{message:m}), openItem:(id)=>rpc('ui.openItem',{itemId:id}), openExternal:(url)=>rpc('ui.openExternal',{url:url}), copyText:(t)=>rpc('ui.copyText',{text:t}), downloadFile:(i)=>rpc('ui.downloadFile',i||{}), setHeight:(h)=>post({kind:'ui_height',height:Number(h)||0}) },
         theme: { get:()=>Object.assign({},theme), onChange:(fn)=>{ themeListeners.add(fn); return ()=>themeListeners.delete(fn); } },
         config: { getWorkspace:()=>rpc('config.getWorkspace'), getUser:()=>rpc('config.getUser'), setWorkspace:(p)=>rpc('config.setWorkspace',{patch:p}), setUser:(p)=>rpc('config.setUser',{patch:p}), hasSecret:(k)=>rpc('config.hasSecret',{key:k}), readSecret:(k)=>rpc('config.readSecret',{key:k}), onChange:(fn)=>{ configListeners.add(fn); return ()=>configListeners.delete(fn); } },
         storage: {
@@ -511,6 +511,22 @@
     }
     if (method === 'ui.copyText') {
       try { await navigator.clipboard.writeText(String(params.text || '')); return { ok: true }; } catch { return { ok: false }; }
+    }
+    if (method === 'ui.downloadFile') {
+      const rawName = String(params.filename || 'export.txt').replace(/[\\/\x00-\x1f<>:"|?*]+/g, '-').replace(/^\.+/, '').trim() || 'export.txt';
+      const content = String(params.content ?? '');
+      const mimeType = typeof params.mimeType === 'string' && params.mimeType.trim() ? params.mimeType.trim() : 'text/plain;charset=utf-8';
+      const blob = new Blob([content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = rawName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('Downloaded ' + rawName, 'success');
+      return { ok: true, filename: rawName };
     }
 
     if (method === 'config.getWorkspace') return { ...mockState.workspaceConfig };
