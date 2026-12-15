@@ -70,7 +70,14 @@ export function renderImportExportView(
           canEdit
             ? `<div class="taro-card study-editor-section">
                 <div class="study-section-label">Import JSON into this module</div>
-                <p class="taro-muted">Paste JSON directly from ChatGPT, Claude, or Gemini. Markdown code fences and surrounding prose are stripped automatically.</p>
+                <p class="taro-muted">Drop a <code>.json</code> file, pick one from your device, or paste JSON straight from ChatGPT, Claude, or Gemini. Markdown code fences and surrounding prose are stripped automatically.</p>
+                <div class="study-dropzone" data-json-dropzone>
+                  <span>Drop a <code>.study.json</code> file here, or</span>
+                  <label class="taro-btn study-file-label">
+                    <span>Choose .json file</span>
+                    <input type="file" accept=".json,application/json,text/plain" class="study-file-hidden" data-json-file />
+                  </label>
+                </div>
                 <div class="study-btn-group" style="margin-bottom:10px">
                   <button type="button" class="taro-btn" data-load-sample>Load sample module JSON</button>
                   <select class="taro-input study-select" data-import-mode>
@@ -136,6 +143,35 @@ export function renderImportExportView(
       rawJson = JSON.stringify({ schema_version: 1, module: { ...sample.module, units: sample.units } }, null, 2);
       render();
     });
+    const loadJsonFile = async (file: File | undefined | null) => {
+      if (!file) return;
+      if (file.size > 4 * 1024 * 1024) {
+        await taro.ui.toast('JSON file is larger than 4 MB', 'error');
+        return;
+      }
+      rawJson = await file.text();
+      await taro.ui.toast(`Loaded ${file.name}`, 'info');
+      render();
+    };
+    container.querySelector<HTMLInputElement>('[data-json-file]')?.addEventListener('change', (e) => {
+      const files = (e.target as HTMLInputElement).files;
+      void loadJsonFile(files?.[0]);
+    });
+    const dropzone = container.querySelector<HTMLElement>('[data-json-dropzone]');
+    if (dropzone) {
+      dropzone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dropzone.classList.add('is-dragover');
+      });
+      dropzone.addEventListener('dragleave', () => {
+        dropzone.classList.remove('is-dragover');
+      });
+      dropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('is-dragover');
+        void loadJsonFile(e.dataTransfer?.files?.[0]);
+      });
+    }
     container.querySelector<HTMLSelectElement>('[data-import-mode]')?.addEventListener('change', (e) => {
       importMode = (e.target as HTMLSelectElement).value as 'merge' | 'replace';
       render();

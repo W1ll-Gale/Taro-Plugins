@@ -234,12 +234,16 @@ export type EnrichedFlashcard = StudyFlashcard & {
   lessonTitle: string;
   unitTitle: string;
   unitId: string;
+  moduleItemId?: string;
+  moduleTitle?: string;
 };
 
 export type EnrichedQuestion = StudyQuestion & {
   lessonTitle: string;
   unitTitle: string;
   unitId: string;
+  moduleItemId?: string;
+  moduleTitle?: string;
 };
 
 export interface WorkspaceStudyModuleSummary {

@@ -1,7 +1,10 @@
 import type { TaroPluginSdk } from '../../../sdk/index';
 import type {
+  EnrichedFlashcard,
+  EnrichedQuestion,
   MasteryTier,
   StudyDailyActivity,
+  StudyGlossaryTerm,
   StudyModule,
   StudyProfile,
   StudyProgress,
@@ -36,9 +39,11 @@ import {
   listWorkspaceStudyModules,
   loadModuleProgress,
   loadUserStudyState,
+  loadWorkspaceDuePool,
   makeId,
   mergeImportBundleIntoModule,
   parseModuleFromDocData,
+  persistCrossModuleReviewBatch,
   persistReviewBatch,
   saveCurrentModuleDoc,
   saveModuleProgress,
@@ -62,8 +67,24 @@ type SubView =
   | { kind: 'import_export' }
   | { kind: 'settings' }
   | { kind: 'edit_lesson'; unitId: string; lessonId: string }
-  | { kind: 'quest'; title: string; unitId?: string; lessonId?: string; filter?: 'all' | 'due' | 'weak' | 'starred' }
-  | { kind: 'flashcards'; title: string; unitId?: string; lessonId?: string; filter?: 'all' | 'due' | 'starred' }
+  | { kind: 'quest'; title: string; unitId?: string; lessonId?: string; filter?: 'all' | 'due' | 'weak' | 'starred'; limit?: number }
+  | { kind: 'flashcards'; title: string; unitId?: string; lessonId?: string; filter?: 'all' | 'due' | 'starred'; limit?: number }
+  | {
+      kind: 'cross_quest';
+      title: string;
+      questions: EnrichedQuestion[];
+      progressByItemId: Record<string, StudyProgress>;
+      moduleIdByItemId: Record<string, string>;
+      glossary: StudyGlossaryTerm[];
+    }
+  | {
+      kind: 'cross_flashcards';
+      title: string;
+      cards: EnrichedFlashcard[];
+      progressByItemId: Record<string, StudyProgress>;
+      moduleIdByItemId: Record<string, string>;
+      glossary: StudyGlossaryTerm[];
+    }
   | { kind: 'mock_exam'; title: string; unitId?: string }
   | { kind: 'lesson_guide'; unitId: string; lessonId: string };
 
@@ -76,6 +97,9 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   let docKeys: string[] = [];
   let itemTitle = 'Study Module';
   let dailyGoal = 50;
+  let soundOn = true;
+  let launcherUnitId = 'all';
+  let launcherLimit = 15;
   let mod: StudyModule = parseModuleFromDocData(itemId, null, itemTitle);
   let progressMap: Record<string, StudyProgress> = {};
   let profile: StudyProfile = defaultStudyProfile(dailyGoal);
@@ -88,7 +112,8 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   const syncSettings = async () => {
     const cfg = await taro.config.getUser().catch(() => ({}));
     dailyGoal = Number(cfg.daily_xp_goal) || 50;
-    soundEngine.enabled = cfg.sound_enabled !== false;
+    soundOn = cfg.sound_enabled !== false;
+    soundEngine.enabled = soundOn;
   };
 
   const loadAll = async () => {
@@ -193,10 +218,28 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           <div class="study-goal-bar-wrap">
             <div class="study-goal-bar-head">
               <span>Daily XP goal</span>
-              <strong>${profile.xp_today} / ${profile.daily_xp_goal} XP (${goalPct}%)</strong>
+              <div class="study-goal-controls">
+                <strong>${profile.xp_today} / ${profile.daily_xp_goal} XP (${goalPct}%)</strong>
+                <select class="taro-input study-goal-select" aria-label="Daily XP goal" data-goal-select>
+                  ${[20, 30, 50, 75, 100, 150, 200]
+                    .map(
+                      (g) =>
+                        `<option value="${g}" ${profile.daily_xp_goal === g ? 'selected' : ''}>Goal: ${g} XP</option>`
+                    )
+                    .join('')}
+                </select>
+              </div>
             </div>
             <div class="study-progress-track"><div class="study-progress-fill" style="width:${goalPct}%"></div></div>
           </div>
+          ${
+            totalDueAll > 0
+              ? `<div class="study-btn-group" style="margin-top:4px">
+                  <button type="button" class="taro-btn taro-btn-primary" data-review-all-due-q>Review all due questions</button>
+                  <button type="button" class="taro-btn" data-review-all-due-fc>Review all due flashcards</button>
+                </div>`
+              : ''
+          }
         </div>
 
         <div class="taro-card study-overview-card">
@@ -267,6 +310,51 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       </div>
     `;
 
+    mount.querySelector<HTMLSelectElement>('[data-goal-select]')?.addEventListener('change', async (e) => {
+      const nextGoal = Math.max(10, Math.min(500, Number((e.target as HTMLSelectElement).value) || 50));
+      dailyGoal = nextGoal;
+      profile = { ...profile, daily_xp_goal: nextGoal };
+      await taro.config.setUser({ daily_xp_goal: nextGoal }).catch(() => {});
+      await taro.ui.toast(`Daily goal set to ${nextGoal} XP`, 'success');
+      render();
+    });
+
+    mount.querySelector('[data-review-all-due-q]')?.addEventListener('click', async () => {
+      const pool = await loadWorkspaceDuePool(taro);
+      if (pool.dueQuestions.length === 0) {
+        await taro.ui.toast('No due questions across workspace modules', 'info');
+        return;
+      }
+      const queue = prioritizeItems(pool.dueQuestions, pool.progressByItemId, 'smart').slice(0, 20);
+      subView = {
+        kind: 'cross_quest',
+        title: 'Workspace Due Review',
+        questions: queue,
+        progressByItemId: pool.progressByItemId,
+        moduleIdByItemId: pool.moduleIdByItemId,
+        glossary: pool.glossary,
+      };
+      render();
+    });
+
+    mount.querySelector('[data-review-all-due-fc]')?.addEventListener('click', async () => {
+      const pool = await loadWorkspaceDuePool(taro);
+      if (pool.dueFlashcards.length === 0) {
+        await taro.ui.toast('No due flashcards across workspace modules', 'info');
+        return;
+      }
+      const queue = prioritizeItems(pool.dueFlashcards, pool.progressByItemId, 'smart').slice(0, 25);
+      subView = {
+        kind: 'cross_flashcards',
+        title: 'Workspace Due Flashcards',
+        cards: queue,
+        progressByItemId: pool.progressByItemId,
+        moduleIdByItemId: pool.moduleIdByItemId,
+        glossary: pool.glossary,
+      };
+      render();
+    });
+
     mount.querySelectorAll<HTMLButtonElement>('[data-claim-quest]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const qId = btn.dataset.claimQuest || '';
@@ -295,7 +383,11 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
 
   const renderPathTab = (mount: HTMLElement) => {
     const totals = countModuleTotals(mod);
-    const { flashcards, questions } = collectModuleItems(mod, { synthesizeIfEmpty: true });
+    if (launcherUnitId !== 'all' && !mod.units.some((u) => u.id === launcherUnitId)) {
+      launcherUnitId = 'all';
+    }
+    const scopeOpts = launcherUnitId === 'all' ? {} : { unitId: launcherUnitId };
+    const { flashcards, questions } = collectModuleItems(mod, { ...scopeOpts, synthesizeIfEmpty: true });
     const dueQs = questions.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
     const weakQs = questions.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
     const starredQs = questions.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
@@ -353,6 +445,23 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           <div>
             <strong>Practice Launcher</strong>
             <span class="taro-muted"> · ${totals.units} units · ${totals.lessons} lessons · ${totals.flashcards} cards · ${totals.questions} questions</span>
+          </div>
+          <div class="study-launcher-filters">
+            <select class="taro-input study-select" aria-label="Practice scope" data-launcher-unit>
+              <option value="all" ${launcherUnitId === 'all' ? 'selected' : ''}>All units</option>
+              ${mod.units
+                .map(
+                  (u) =>
+                    `<option value="${escapeHtml(u.id)}" ${launcherUnitId === u.id ? 'selected' : ''}>${escapeHtml(u.title)}</option>`
+                )
+                .join('')}
+            </select>
+            <select class="taro-input study-select study-limit-select" aria-label="Session length" data-launcher-limit>
+              <option value="10" ${launcherLimit === 10 ? 'selected' : ''}>10 items</option>
+              <option value="15" ${launcherLimit === 15 ? 'selected' : ''}>15 items</option>
+              <option value="25" ${launcherLimit === 25 ? 'selected' : ''}>25 items</option>
+              <option value="0" ${launcherLimit === 0 ? 'selected' : ''}>All items</option>
+            </select>
           </div>
         </div>
         <div class="study-btn-group">
@@ -422,20 +531,46 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       </div>
     `;
 
+    mount.querySelector<HTMLSelectElement>('[data-launcher-unit]')?.addEventListener('change', (e) => {
+      launcherUnitId = (e.target as HTMLSelectElement).value;
+      render();
+    });
+    mount.querySelector<HTMLSelectElement>('[data-launcher-limit]')?.addEventListener('change', (e) => {
+      launcherLimit = Number((e.target as HTMLSelectElement).value) || 0;
+    });
     mount.querySelectorAll<HTMLButtonElement>('[data-launch-quest]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const f = btn.dataset.launchQuest as 'all' | 'due' | 'weak' | 'starred';
         const label = f === 'due' ? 'Due Review' : f === 'weak' ? 'Weak Spots' : f === 'starred' ? 'Starred Items' : 'Smart Quest';
-        subView = { kind: 'quest', title: `${mod.title}: ${label}`, filter: f };
+        const selectedUnit = launcherUnitId !== 'all' ? mod.units.find((u) => u.id === launcherUnitId) : undefined;
+        subView = {
+          kind: 'quest',
+          title: `${selectedUnit ? selectedUnit.title : mod.title}: ${label}`,
+          unitId: selectedUnit?.id,
+          filter: f,
+          limit: launcherLimit,
+        };
         render();
       });
     });
     mount.querySelector('[data-launch-cards]')?.addEventListener('click', () => {
-      subView = { kind: 'flashcards', title: `${mod.title}: Flashcards`, filter: 'all' };
+      const selectedUnit = launcherUnitId !== 'all' ? mod.units.find((u) => u.id === launcherUnitId) : undefined;
+      subView = {
+        kind: 'flashcards',
+        title: `${selectedUnit ? selectedUnit.title : mod.title}: Flashcards`,
+        unitId: selectedUnit?.id,
+        filter: 'all',
+        limit: launcherLimit,
+      };
       render();
     });
     mount.querySelector('[data-launch-exam]')?.addEventListener('click', () => {
-      subView = { kind: 'mock_exam', title: `${mod.title}: Mock Exam` };
+      const selectedUnit = launcherUnitId !== 'all' ? mod.units.find((u) => u.id === launcherUnitId) : undefined;
+      subView = {
+        kind: 'mock_exam',
+        title: `${selectedUnit ? selectedUnit.title : mod.title}: Mock Exam`,
+        unitId: selectedUnit?.id,
+      };
       render();
     });
     mount.querySelectorAll<HTMLButtonElement>('[data-unit-quest]').forEach((btn) => {
@@ -581,7 +716,8 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       else if (subView.filter === 'weak') pool = pool.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
       else if (subView.filter === 'starred') pool = pool.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
 
-      const queue = prioritizeItems(pool, progressMap, 'smart').slice(0, 15);
+      const ordered = prioritizeItems(pool, progressMap, 'smart');
+      const queue = subView.limit === 0 ? ordered : ordered.slice(0, subView.limit ?? 15);
       if (queue.length === 0) {
         void taro.ui.toast('No matching questions for this session', 'info');
         closeSubView();
@@ -600,6 +736,74 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       });
       return;
     }
+    if (subView.kind === 'cross_quest') {
+      const sv = subView;
+      cleanupSubView = renderQuestSession(root, {
+        title: sv.title,
+        questions: sv.questions,
+        progressMap: sv.progressByItemId,
+        glossary: sv.glossary,
+        callbacks: {
+          onRecordReview: async (opts) => {
+            const res = await persistCrossModuleReviewBatch(taro, {
+              ...opts,
+              moduleIdByItemId: sv.moduleIdByItemId,
+              fallbackModuleId: itemId,
+              dailyGoal,
+            });
+            profile = res.profile;
+            activityMap = res.activityMap;
+            progressMap = await loadModuleProgress(taro, itemId);
+            workspaceModules = await listWorkspaceStudyModules(taro);
+          },
+          onUpdateItemMeta: async (targetId, targetType, patch) => {
+            const targetModId = sv.moduleIdByItemId[targetId] || itemId;
+            const existing = await loadModuleProgress(taro, targetModId);
+            const cur = existing[targetId] ?? createEmptyProgress(targetId, targetType);
+            const updated: StudyProgress = { ...cur, ...patch };
+            sv.progressByItemId[targetId] = updated;
+            await saveModuleProgress(taro, targetModId, { ...existing, [targetId]: updated });
+            if (targetModId === itemId) progressMap = { ...progressMap, [targetId]: updated };
+          },
+          onClose: closeSubView,
+        },
+      });
+      return;
+    }
+    if (subView.kind === 'cross_flashcards') {
+      const sv = subView;
+      cleanupSubView = renderFlashcardSession(root, {
+        title: sv.title,
+        cards: sv.cards,
+        progressMap: sv.progressByItemId,
+        glossary: sv.glossary,
+        callbacks: {
+          onRecordReview: async (opts) => {
+            const res = await persistCrossModuleReviewBatch(taro, {
+              ...opts,
+              moduleIdByItemId: sv.moduleIdByItemId,
+              fallbackModuleId: itemId,
+              dailyGoal,
+            });
+            profile = res.profile;
+            activityMap = res.activityMap;
+            progressMap = await loadModuleProgress(taro, itemId);
+            workspaceModules = await listWorkspaceStudyModules(taro);
+          },
+          onUpdateItemMeta: async (targetId, targetType, patch) => {
+            const targetModId = sv.moduleIdByItemId[targetId] || itemId;
+            const existing = await loadModuleProgress(taro, targetModId);
+            const cur = existing[targetId] ?? createEmptyProgress(targetId, targetType);
+            const updated: StudyProgress = { ...cur, ...patch };
+            sv.progressByItemId[targetId] = updated;
+            await saveModuleProgress(taro, targetModId, { ...existing, [targetId]: updated });
+            if (targetModId === itemId) progressMap = { ...progressMap, [targetId]: updated };
+          },
+          onClose: closeSubView,
+        },
+      });
+      return;
+    }
     if (subView.kind === 'flashcards') {
       const { flashcards } = collectModuleItems(mod, {
         unitId: subView.unitId,
@@ -609,7 +813,8 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       if (subView.filter === 'due') pool = pool.filter((c) => isItemDue(progressMap[c.id]));
       else if (subView.filter === 'starred') pool = pool.filter((c) => Boolean(progressMap[c.id]?.bookmarked));
 
-      const queue = prioritizeItems(pool, progressMap, 'smart').slice(0, 25);
+      const ordered = prioritizeItems(pool, progressMap, 'smart');
+      const queue = subView.limit === 0 ? ordered : ordered.slice(0, subView.limit ?? 25);
       if (queue.length === 0) {
         void taro.ui.toast('No matching flashcards for this deck', 'info');
         closeSubView();
@@ -673,6 +878,9 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
               <span class="study-pill">${profile.xp_today}/${profile.daily_xp_goal} XP</span>
             </div>
             <div class="study-btn-group">
+              <button type="button" class="taro-btn" data-toggle-sound title="Toggle study sound effects">
+                ${soundOn ? 'Sound: On' : 'Sound: Off'}
+              </button>
               <button type="button" class="taro-btn" data-open-io>Import / Export</button>
               ${canEdit ? `<button type="button" class="taro-btn" data-open-settings>Settings</button>` : ''}
             </div>
@@ -690,6 +898,13 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       </div>
     `;
 
+    root.querySelector('[data-toggle-sound]')?.addEventListener('click', async () => {
+      soundOn = !soundOn;
+      soundEngine.enabled = soundOn;
+      if (soundOn) soundEngine.playSelect();
+      await taro.config.setUser({ sound_enabled: soundOn }).catch(() => {});
+      render();
+    });
     root.querySelector('[data-open-io]')?.addEventListener('click', () => {
       subView = { kind: 'import_export' };
       render();

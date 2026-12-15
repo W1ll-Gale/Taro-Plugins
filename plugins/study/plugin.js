@@ -28018,6 +28018,98 @@ Please report this to https://github.com/markedjs/marked.`;
     );
     return results;
   }
+  async function loadWorkspaceDuePool(taro) {
+    const items = await taro.workspace.listItems({ kind: STUDY_ITEM_KIND });
+    const dueQuestions = [];
+    const dueFlashcards = [];
+    const progressByItemId = {};
+    const moduleIdByItemId = {};
+    const glossaryMap = /* @__PURE__ */ new Map();
+    const nowMs = Date.now();
+    await Promise.all(
+      items.map(async (item) => {
+        try {
+          const [data, prog] = await Promise.all([
+            taro.workspace.pluginItems.getData(item.id),
+            loadModuleProgress(taro, item.id)
+          ]);
+          const mod = parseModuleFromDocData(item.id, data, item.title);
+          for (const g2 of collectModuleGlossary(mod)) {
+            const k = g2.term.trim().toLowerCase();
+            if (k && !glossaryMap.has(k)) glossaryMap.set(k, g2);
+          }
+          const { flashcards, questions } = collectModuleItems(mod, { synthesizeIfEmpty: false });
+          for (const q of questions) {
+            moduleIdByItemId[q.id] = item.id;
+            if (prog[q.id]) progressByItemId[q.id] = prog[q.id];
+            if (isItemDue(prog[q.id], nowMs)) {
+              dueQuestions.push({
+                ...q,
+                unitTitle: `${mod.title} / ${q.unitTitle}`,
+                moduleItemId: item.id,
+                moduleTitle: mod.title
+              });
+            }
+          }
+          for (const fc of flashcards) {
+            moduleIdByItemId[fc.id] = item.id;
+            if (prog[fc.id]) progressByItemId[fc.id] = prog[fc.id];
+            if (isItemDue(prog[fc.id], nowMs)) {
+              dueFlashcards.push({
+                ...fc,
+                unitTitle: `${mod.title} / ${fc.unitTitle}`,
+                moduleItemId: item.id,
+                moduleTitle: mod.title
+              });
+            }
+          }
+        } catch {
+        }
+      })
+    );
+    return {
+      dueQuestions,
+      dueFlashcards,
+      progressByItemId,
+      moduleIdByItemId,
+      glossary: Array.from(glossaryMap.values())
+    };
+  }
+  async function persistCrossModuleReviewBatch(taro, opts) {
+    const byModule = /* @__PURE__ */ new Map();
+    for (const [id, prog] of Object.entries(opts.progressUpdates)) {
+      const modId = opts.moduleIdByItemId[id] || opts.fallbackModuleId;
+      const bucket = byModule.get(modId) || {};
+      bucket[id] = prog;
+      byModule.set(modId, bucket);
+    }
+    const today = getTodayLocalDateStr();
+    const state = await loadUserStudyState(taro, opts.dailyGoal);
+    const profile = applyStudyReviewToProfile(state.profile, {
+      xpEarned: opts.xpEarned,
+      answeredCount: opts.answeredCount,
+      correctCount: opts.correctCount,
+      sessionCompleted: opts.sessionCompleted,
+      localDate: today
+    });
+    profile.daily_xp_goal = opts.dailyGoal;
+    const activityMap = recordActivityDelta(state.activityMap, {
+      localDate: today,
+      xpDelta: opts.xpEarned,
+      reviewedDelta: opts.answeredCount,
+      sessionDelta: opts.sessionCompleted ? 1 : 0,
+      maxCombo: opts.maxCombo
+    });
+    await Promise.all([
+      ...Array.from(byModule.entries()).map(async ([modId, updates]) => {
+        const prev = await loadModuleProgress(taro, modId);
+        await saveModuleProgress(taro, modId, { ...prev, ...updates });
+      }),
+      taro.storage.user.set("profile", profile),
+      taro.storage.user.set("activity", activityMap)
+    ]);
+    return { profile, activityMap };
+  }
   async function downloadOrCopyFile(taro, filename, content, mimeType) {
     if (typeof taro.ui.downloadFile === "function") {
       try {
@@ -29458,7 +29550,14 @@ Please report this to https://github.com/markedjs/marked.`;
 
         ${canEdit ? `<div class="taro-card study-editor-section">
                 <div class="study-section-label">Import JSON into this module</div>
-                <p class="taro-muted">Paste JSON directly from ChatGPT, Claude, or Gemini. Markdown code fences and surrounding prose are stripped automatically.</p>
+                <p class="taro-muted">Drop a <code>.json</code> file, pick one from your device, or paste JSON straight from ChatGPT, Claude, or Gemini. Markdown code fences and surrounding prose are stripped automatically.</p>
+                <div class="study-dropzone" data-json-dropzone>
+                  <span>Drop a <code>.study.json</code> file here, or</span>
+                  <label class="taro-btn study-file-label">
+                    <span>Choose .json file</span>
+                    <input type="file" accept=".json,application/json,text/plain" class="study-file-hidden" data-json-file />
+                  </label>
+                </div>
                 <div class="study-btn-group" style="margin-bottom:10px">
                   <button type="button" class="taro-btn" data-load-sample>Load sample module JSON</button>
                   <select class="taro-input study-select" data-import-mode>
@@ -29511,6 +29610,35 @@ Please report this to https://github.com/markedjs/marked.`;
         rawJson = JSON.stringify({ schema_version: 1, module: { ...sample.module, units: sample.units } }, null, 2);
         render3();
       });
+      const loadJsonFile = async (file) => {
+        if (!file) return;
+        if (file.size > 4 * 1024 * 1024) {
+          await taro.ui.toast("JSON file is larger than 4 MB", "error");
+          return;
+        }
+        rawJson = await file.text();
+        await taro.ui.toast(`Loaded ${file.name}`, "info");
+        render3();
+      };
+      container.querySelector("[data-json-file]")?.addEventListener("change", (e) => {
+        const files = e.target.files;
+        void loadJsonFile(files?.[0]);
+      });
+      const dropzone = container.querySelector("[data-json-dropzone]");
+      if (dropzone) {
+        dropzone.addEventListener("dragover", (e) => {
+          e.preventDefault();
+          dropzone.classList.add("is-dragover");
+        });
+        dropzone.addEventListener("dragleave", () => {
+          dropzone.classList.remove("is-dragover");
+        });
+        dropzone.addEventListener("drop", (e) => {
+          e.preventDefault();
+          dropzone.classList.remove("is-dragover");
+          void loadJsonFile(e.dataTransfer?.files?.[0]);
+        });
+      }
       container.querySelector("[data-import-mode]")?.addEventListener("change", (e) => {
         importMode = e.target.value;
         render3();
@@ -30249,6 +30377,9 @@ Please report this to https://github.com/markedjs/marked.`;
     let docKeys = [];
     let itemTitle = "Study Module";
     let dailyGoal = 50;
+    let soundOn = true;
+    let launcherUnitId = "all";
+    let launcherLimit = 15;
     let mod = parseModuleFromDocData(itemId, null, itemTitle);
     let progressMap = {};
     let profile = defaultStudyProfile(dailyGoal);
@@ -30260,7 +30391,8 @@ Please report this to https://github.com/markedjs/marked.`;
     const syncSettings = async () => {
       const cfg = await taro.config.getUser().catch(() => ({}));
       dailyGoal = Number(cfg.daily_xp_goal) || 50;
-      soundEngine.enabled = cfg.sound_enabled !== false;
+      soundOn = cfg.sound_enabled !== false;
+      soundEngine.enabled = soundOn;
     };
     const loadAll = async () => {
       await syncSettings();
@@ -30346,10 +30478,21 @@ Please report this to https://github.com/markedjs/marked.`;
           <div class="study-goal-bar-wrap">
             <div class="study-goal-bar-head">
               <span>Daily XP goal</span>
-              <strong>${profile.xp_today} / ${profile.daily_xp_goal} XP (${goalPct}%)</strong>
+              <div class="study-goal-controls">
+                <strong>${profile.xp_today} / ${profile.daily_xp_goal} XP (${goalPct}%)</strong>
+                <select class="taro-input study-goal-select" aria-label="Daily XP goal" data-goal-select>
+                  ${[20, 30, 50, 75, 100, 150, 200].map(
+        (g2) => `<option value="${g2}" ${profile.daily_xp_goal === g2 ? "selected" : ""}>Goal: ${g2} XP</option>`
+      ).join("")}
+                </select>
+              </div>
             </div>
             <div class="study-progress-track"><div class="study-progress-fill" style="width:${goalPct}%"></div></div>
           </div>
+          ${totalDueAll > 0 ? `<div class="study-btn-group" style="margin-top:4px">
+                  <button type="button" class="taro-btn taro-btn-primary" data-review-all-due-q>Review all due questions</button>
+                  <button type="button" class="taro-btn" data-review-all-due-fc>Review all due flashcards</button>
+                </div>` : ""}
         </div>
 
         <div class="taro-card study-overview-card">
@@ -30408,6 +30551,49 @@ Please report this to https://github.com/markedjs/marked.`;
         </div>
       </div>
     `;
+      mount.querySelector("[data-goal-select]")?.addEventListener("change", async (e) => {
+        const nextGoal = Math.max(10, Math.min(500, Number(e.target.value) || 50));
+        dailyGoal = nextGoal;
+        profile = { ...profile, daily_xp_goal: nextGoal };
+        await taro.config.setUser({ daily_xp_goal: nextGoal }).catch(() => {
+        });
+        await taro.ui.toast(`Daily goal set to ${nextGoal} XP`, "success");
+        render3();
+      });
+      mount.querySelector("[data-review-all-due-q]")?.addEventListener("click", async () => {
+        const pool = await loadWorkspaceDuePool(taro);
+        if (pool.dueQuestions.length === 0) {
+          await taro.ui.toast("No due questions across workspace modules", "info");
+          return;
+        }
+        const queue = prioritizeItems(pool.dueQuestions, pool.progressByItemId, "smart").slice(0, 20);
+        subView = {
+          kind: "cross_quest",
+          title: "Workspace Due Review",
+          questions: queue,
+          progressByItemId: pool.progressByItemId,
+          moduleIdByItemId: pool.moduleIdByItemId,
+          glossary: pool.glossary
+        };
+        render3();
+      });
+      mount.querySelector("[data-review-all-due-fc]")?.addEventListener("click", async () => {
+        const pool = await loadWorkspaceDuePool(taro);
+        if (pool.dueFlashcards.length === 0) {
+          await taro.ui.toast("No due flashcards across workspace modules", "info");
+          return;
+        }
+        const queue = prioritizeItems(pool.dueFlashcards, pool.progressByItemId, "smart").slice(0, 25);
+        subView = {
+          kind: "cross_flashcards",
+          title: "Workspace Due Flashcards",
+          cards: queue,
+          progressByItemId: pool.progressByItemId,
+          moduleIdByItemId: pool.moduleIdByItemId,
+          glossary: pool.glossary
+        };
+        render3();
+      });
       mount.querySelectorAll("[data-claim-quest]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const qId = btn.dataset.claimQuest || "";
@@ -30434,7 +30620,11 @@ Please report this to https://github.com/markedjs/marked.`;
     };
     const renderPathTab = (mount) => {
       const totals = countModuleTotals(mod);
-      const { flashcards, questions } = collectModuleItems(mod, { synthesizeIfEmpty: true });
+      if (launcherUnitId !== "all" && !mod.units.some((u) => u.id === launcherUnitId)) {
+        launcherUnitId = "all";
+      }
+      const scopeOpts = launcherUnitId === "all" ? {} : { unitId: launcherUnitId };
+      const { flashcards, questions } = collectModuleItems(mod, { ...scopeOpts, synthesizeIfEmpty: true });
       const dueQs = questions.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
       const weakQs = questions.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
       const starredQs = questions.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
@@ -30490,6 +30680,20 @@ Please report this to https://github.com/markedjs/marked.`;
           <div>
             <strong>Practice Launcher</strong>
             <span class="taro-muted"> · ${totals.units} units · ${totals.lessons} lessons · ${totals.flashcards} cards · ${totals.questions} questions</span>
+          </div>
+          <div class="study-launcher-filters">
+            <select class="taro-input study-select" aria-label="Practice scope" data-launcher-unit>
+              <option value="all" ${launcherUnitId === "all" ? "selected" : ""}>All units</option>
+              ${mod.units.map(
+        (u) => `<option value="${escapeHtml(u.id)}" ${launcherUnitId === u.id ? "selected" : ""}>${escapeHtml(u.title)}</option>`
+      ).join("")}
+            </select>
+            <select class="taro-input study-select study-limit-select" aria-label="Session length" data-launcher-limit>
+              <option value="10" ${launcherLimit === 10 ? "selected" : ""}>10 items</option>
+              <option value="15" ${launcherLimit === 15 ? "selected" : ""}>15 items</option>
+              <option value="25" ${launcherLimit === 25 ? "selected" : ""}>25 items</option>
+              <option value="0" ${launcherLimit === 0 ? "selected" : ""}>All items</option>
+            </select>
           </div>
         </div>
         <div class="study-btn-group">
@@ -30550,20 +30754,46 @@ Please report this to https://github.com/markedjs/marked.`;
       }).join("")}
       </div>
     `;
+      mount.querySelector("[data-launcher-unit]")?.addEventListener("change", (e) => {
+        launcherUnitId = e.target.value;
+        render3();
+      });
+      mount.querySelector("[data-launcher-limit]")?.addEventListener("change", (e) => {
+        launcherLimit = Number(e.target.value) || 0;
+      });
       mount.querySelectorAll("[data-launch-quest]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const f = btn.dataset.launchQuest;
           const label = f === "due" ? "Due Review" : f === "weak" ? "Weak Spots" : f === "starred" ? "Starred Items" : "Smart Quest";
-          subView = { kind: "quest", title: `${mod.title}: ${label}`, filter: f };
+          const selectedUnit = launcherUnitId !== "all" ? mod.units.find((u) => u.id === launcherUnitId) : void 0;
+          subView = {
+            kind: "quest",
+            title: `${selectedUnit ? selectedUnit.title : mod.title}: ${label}`,
+            unitId: selectedUnit?.id,
+            filter: f,
+            limit: launcherLimit
+          };
           render3();
         });
       });
       mount.querySelector("[data-launch-cards]")?.addEventListener("click", () => {
-        subView = { kind: "flashcards", title: `${mod.title}: Flashcards`, filter: "all" };
+        const selectedUnit = launcherUnitId !== "all" ? mod.units.find((u) => u.id === launcherUnitId) : void 0;
+        subView = {
+          kind: "flashcards",
+          title: `${selectedUnit ? selectedUnit.title : mod.title}: Flashcards`,
+          unitId: selectedUnit?.id,
+          filter: "all",
+          limit: launcherLimit
+        };
         render3();
       });
       mount.querySelector("[data-launch-exam]")?.addEventListener("click", () => {
-        subView = { kind: "mock_exam", title: `${mod.title}: Mock Exam` };
+        const selectedUnit = launcherUnitId !== "all" ? mod.units.find((u) => u.id === launcherUnitId) : void 0;
+        subView = {
+          kind: "mock_exam",
+          title: `${selectedUnit ? selectedUnit.title : mod.title}: Mock Exam`,
+          unitId: selectedUnit?.id
+        };
         render3();
       });
       mount.querySelectorAll("[data-unit-quest]").forEach((btn) => {
@@ -30701,7 +30931,8 @@ Please report this to https://github.com/markedjs/marked.`;
         if (subView.filter === "due") pool = pool.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
         else if (subView.filter === "weak") pool = pool.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
         else if (subView.filter === "starred") pool = pool.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
-        const queue = prioritizeItems(pool, progressMap, "smart").slice(0, 15);
+        const ordered = prioritizeItems(pool, progressMap, "smart");
+        const queue = subView.limit === 0 ? ordered : ordered.slice(0, subView.limit ?? 15);
         if (queue.length === 0) {
           void taro.ui.toast("No matching questions for this session", "info");
           closeSubView();
@@ -30720,6 +30951,74 @@ Please report this to https://github.com/markedjs/marked.`;
         });
         return;
       }
+      if (subView.kind === "cross_quest") {
+        const sv = subView;
+        cleanupSubView = renderQuestSession(root, {
+          title: sv.title,
+          questions: sv.questions,
+          progressMap: sv.progressByItemId,
+          glossary: sv.glossary,
+          callbacks: {
+            onRecordReview: async (opts) => {
+              const res = await persistCrossModuleReviewBatch(taro, {
+                ...opts,
+                moduleIdByItemId: sv.moduleIdByItemId,
+                fallbackModuleId: itemId,
+                dailyGoal
+              });
+              profile = res.profile;
+              activityMap = res.activityMap;
+              progressMap = await loadModuleProgress(taro, itemId);
+              workspaceModules = await listWorkspaceStudyModules(taro);
+            },
+            onUpdateItemMeta: async (targetId, targetType, patch) => {
+              const targetModId = sv.moduleIdByItemId[targetId] || itemId;
+              const existing = await loadModuleProgress(taro, targetModId);
+              const cur = existing[targetId] ?? createEmptyProgress(targetId, targetType);
+              const updated = { ...cur, ...patch };
+              sv.progressByItemId[targetId] = updated;
+              await saveModuleProgress(taro, targetModId, { ...existing, [targetId]: updated });
+              if (targetModId === itemId) progressMap = { ...progressMap, [targetId]: updated };
+            },
+            onClose: closeSubView
+          }
+        });
+        return;
+      }
+      if (subView.kind === "cross_flashcards") {
+        const sv = subView;
+        cleanupSubView = renderFlashcardSession(root, {
+          title: sv.title,
+          cards: sv.cards,
+          progressMap: sv.progressByItemId,
+          glossary: sv.glossary,
+          callbacks: {
+            onRecordReview: async (opts) => {
+              const res = await persistCrossModuleReviewBatch(taro, {
+                ...opts,
+                moduleIdByItemId: sv.moduleIdByItemId,
+                fallbackModuleId: itemId,
+                dailyGoal
+              });
+              profile = res.profile;
+              activityMap = res.activityMap;
+              progressMap = await loadModuleProgress(taro, itemId);
+              workspaceModules = await listWorkspaceStudyModules(taro);
+            },
+            onUpdateItemMeta: async (targetId, targetType, patch) => {
+              const targetModId = sv.moduleIdByItemId[targetId] || itemId;
+              const existing = await loadModuleProgress(taro, targetModId);
+              const cur = existing[targetId] ?? createEmptyProgress(targetId, targetType);
+              const updated = { ...cur, ...patch };
+              sv.progressByItemId[targetId] = updated;
+              await saveModuleProgress(taro, targetModId, { ...existing, [targetId]: updated });
+              if (targetModId === itemId) progressMap = { ...progressMap, [targetId]: updated };
+            },
+            onClose: closeSubView
+          }
+        });
+        return;
+      }
       if (subView.kind === "flashcards") {
         const { flashcards } = collectModuleItems(mod, {
           unitId: subView.unitId,
@@ -30728,7 +31027,8 @@ Please report this to https://github.com/markedjs/marked.`;
         let pool = flashcards;
         if (subView.filter === "due") pool = pool.filter((c2) => isItemDue(progressMap[c2.id]));
         else if (subView.filter === "starred") pool = pool.filter((c2) => Boolean(progressMap[c2.id]?.bookmarked));
-        const queue = prioritizeItems(pool, progressMap, "smart").slice(0, 25);
+        const ordered = prioritizeItems(pool, progressMap, "smart");
+        const queue = subView.limit === 0 ? ordered : ordered.slice(0, subView.limit ?? 25);
         if (queue.length === 0) {
           void taro.ui.toast("No matching flashcards for this deck", "info");
           closeSubView();
@@ -30790,6 +31090,9 @@ Please report this to https://github.com/markedjs/marked.`;
               <span class="study-pill">${profile.xp_today}/${profile.daily_xp_goal} XP</span>
             </div>
             <div class="study-btn-group">
+              <button type="button" class="taro-btn" data-toggle-sound title="Toggle study sound effects">
+                ${soundOn ? "Sound: On" : "Sound: Off"}
+              </button>
               <button type="button" class="taro-btn" data-open-io>Import / Export</button>
               ${canEdit ? `<button type="button" class="taro-btn" data-open-settings>Settings</button>` : ""}
             </div>
@@ -30806,6 +31109,14 @@ Please report this to https://github.com/markedjs/marked.`;
         <main class="study-main" data-main-mount></main>
       </div>
     `;
+      root.querySelector("[data-toggle-sound]")?.addEventListener("click", async () => {
+        soundOn = !soundOn;
+        soundEngine.enabled = soundOn;
+        if (soundOn) soundEngine.playSelect();
+        await taro.config.setUser({ sound_enabled: soundOn }).catch(() => {
+        });
+        render3();
+      });
       root.querySelector("[data-open-io]")?.addEventListener("click", () => {
         subView = { kind: "import_export" };
         render3();

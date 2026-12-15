@@ -1,8 +1,11 @@
 import type { TaroPluginSdk } from '../../../sdk/index';
 import type {
+  EnrichedFlashcard,
+  EnrichedQuestion,
   NormalizedImportBundle,
   StudyDailyActivity,
   StudyFlashcard,
+  StudyGlossaryTerm,
   StudyLesson,
   StudyModule,
   StudyProfile,
@@ -19,7 +22,14 @@ import {
   normalizeProfileForRead,
   recordActivityDelta,
 } from './profile';
-import { countModuleTotals, getModuleMastery, getTodayLocalDateStr } from './srs';
+import {
+  collectModuleGlossary,
+  collectModuleItems,
+  countModuleTotals,
+  getModuleMastery,
+  getTodayLocalDateStr,
+  isItemDue,
+} from './srs';
 
 export const STUDY_ITEM_KIND = 'plugin:org.taro.study:module';
 
@@ -469,6 +479,129 @@ export async function listWorkspaceStudyModules(
     })
   );
   return results;
+}
+
+export async function loadWorkspaceDuePool(taro: TaroPluginSdk): Promise<{
+  dueQuestions: EnrichedQuestion[];
+  dueFlashcards: EnrichedFlashcard[];
+  progressByItemId: Record<string, StudyProgress>;
+  moduleIdByItemId: Record<string, string>;
+  glossary: StudyGlossaryTerm[];
+}> {
+  const items = await taro.workspace.listItems({ kind: STUDY_ITEM_KIND });
+  const dueQuestions: EnrichedQuestion[] = [];
+  const dueFlashcards: EnrichedFlashcard[] = [];
+  const progressByItemId: Record<string, StudyProgress> = {};
+  const moduleIdByItemId: Record<string, string> = {};
+  const glossaryMap = new Map<string, StudyGlossaryTerm>();
+  const nowMs = Date.now();
+
+  await Promise.all(
+    items.map(async (item) => {
+      try {
+        const [data, prog] = await Promise.all([
+          taro.workspace.pluginItems.getData(item.id),
+          loadModuleProgress(taro, item.id),
+        ]);
+        const mod = parseModuleFromDocData(item.id, data, item.title);
+        for (const g of collectModuleGlossary(mod)) {
+          const k = g.term.trim().toLowerCase();
+          if (k && !glossaryMap.has(k)) glossaryMap.set(k, g);
+        }
+        const { flashcards, questions } = collectModuleItems(mod, { synthesizeIfEmpty: false });
+        for (const q of questions) {
+          moduleIdByItemId[q.id] = item.id;
+          if (prog[q.id]) progressByItemId[q.id] = prog[q.id];
+          if (isItemDue(prog[q.id], nowMs)) {
+            dueQuestions.push({
+              ...q,
+              unitTitle: `${mod.title} / ${q.unitTitle}`,
+              moduleItemId: item.id,
+              moduleTitle: mod.title,
+            });
+          }
+        }
+        for (const fc of flashcards) {
+          moduleIdByItemId[fc.id] = item.id;
+          if (prog[fc.id]) progressByItemId[fc.id] = prog[fc.id];
+          if (isItemDue(prog[fc.id], nowMs)) {
+            dueFlashcards.push({
+              ...fc,
+              unitTitle: `${mod.title} / ${fc.unitTitle}`,
+              moduleItemId: item.id,
+              moduleTitle: mod.title,
+            });
+          }
+        }
+      } catch {
+        // Skip unreadable module item
+      }
+    })
+  );
+
+  return {
+    dueQuestions,
+    dueFlashcards,
+    progressByItemId,
+    moduleIdByItemId,
+    glossary: Array.from(glossaryMap.values()),
+  };
+}
+
+export async function persistCrossModuleReviewBatch(
+  taro: TaroPluginSdk,
+  opts: {
+    progressUpdates: Record<string, StudyProgress>;
+    moduleIdByItemId: Record<string, string>;
+    fallbackModuleId: string;
+    xpEarned: number;
+    answeredCount: number;
+    correctCount: number;
+    sessionCompleted: boolean;
+    maxCombo: number;
+    dailyGoal: number;
+  }
+): Promise<{
+  profile: StudyProfile;
+  activityMap: Record<string, StudyDailyActivity>;
+}> {
+  const byModule = new Map<string, Record<string, StudyProgress>>();
+  for (const [id, prog] of Object.entries(opts.progressUpdates)) {
+    const modId = opts.moduleIdByItemId[id] || opts.fallbackModuleId;
+    const bucket = byModule.get(modId) || {};
+    bucket[id] = prog;
+    byModule.set(modId, bucket);
+  }
+
+  const today = getTodayLocalDateStr();
+  const state = await loadUserStudyState(taro, opts.dailyGoal);
+  const profile = applyStudyReviewToProfile(state.profile, {
+    xpEarned: opts.xpEarned,
+    answeredCount: opts.answeredCount,
+    correctCount: opts.correctCount,
+    sessionCompleted: opts.sessionCompleted,
+    localDate: today,
+  });
+  profile.daily_xp_goal = opts.dailyGoal;
+
+  const activityMap = recordActivityDelta(state.activityMap, {
+    localDate: today,
+    xpDelta: opts.xpEarned,
+    reviewedDelta: opts.answeredCount,
+    sessionDelta: opts.sessionCompleted ? 1 : 0,
+    maxCombo: opts.maxCombo,
+  });
+
+  await Promise.all([
+    ...Array.from(byModule.entries()).map(async ([modId, updates]) => {
+      const prev = await loadModuleProgress(taro, modId);
+      await saveModuleProgress(taro, modId, { ...prev, ...updates });
+    }),
+    taro.storage.user.set('profile', profile),
+    taro.storage.user.set('activity', activityMap),
+  ]);
+
+  return { profile, activityMap };
 }
 
 export async function downloadOrCopyFile(

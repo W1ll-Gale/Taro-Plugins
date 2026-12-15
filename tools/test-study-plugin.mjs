@@ -396,7 +396,38 @@ try {
   const openRes = await env.commands.get('open_study_module')();
   assert.equal(openRes.created, true);
   assert.equal(env.opened.length, 1);
-  console.log('  ok  chunked lesson storage, tombstones, per-user progress, downloadFile, and commands');
+
+  // 8. Cross-module due review pool & per-module progress routing
+  const modAItem = await env.taro.workspace.createItem({ kind: mod.STUDY_ITEM_KIND, title: 'Module A' });
+  const modBItem = await env.taro.workspace.createItem({ kind: mod.STUDY_ITEM_KIND, title: 'Module B' });
+  const modADoc = mod.mergeImportBundleIntoModule(mod.createEmptyModule(modAItem.id, 'Module A'), val.bundle, 'replace');
+  const modBDoc = mod.mergeImportBundleIntoModule(mod.createEmptyModule(modBItem.id, 'Module B'), val.bundle, 'replace');
+  await env.taro.workspace.pluginItems.setData(modAItem.id, mod.buildModuleDocPatch(modADoc));
+  await env.taro.workspace.pluginItems.setData(modBItem.id, mod.buildModuleDocPatch(modBDoc));
+
+  const duePool = await mod.loadWorkspaceDuePool(env.taro);
+  assert.equal(duePool.dueQuestions.length, 10, '5 due questions from each of the 2 modules');
+  assert.equal(duePool.dueFlashcards.length, 8, '4 due flashcards from each of the 2 modules');
+
+  const qFromA = modADoc.units[0].lessons[0].questions[0];
+  const qFromB = modBDoc.units[0].lessons[0].questions[0];
+  await mod.persistCrossModuleReviewBatch(env.taro, {
+    progressUpdates: {
+      [qFromA.id]: mod.computeSm2Next(undefined, qFromA.id, 'question', 3, now),
+      [qFromB.id]: mod.computeSm2Next(undefined, qFromB.id, 'question', 4, now),
+    },
+    moduleIdByItemId: duePool.moduleIdByItemId,
+    fallbackModuleId: modAItem.id,
+    xpEarned: 25,
+    answeredCount: 2,
+    correctCount: 2,
+    sessionCompleted: true,
+    maxCombo: 2,
+    dailyGoal: 50,
+  });
+  assert.equal(env.userStorage.get(mod.progressStorageKey(modAItem.id))[qFromA.id].interval_days, 1);
+  assert.equal(env.userStorage.get(mod.progressStorageKey(modBItem.id))[qFromB.id].interval_days, 3);
+  console.log('  ok  chunked lesson storage, tombstones, per-user progress, downloadFile, commands, and cross-module due review');
 
   console.log('All Study plugin tests passed!');
 } finally {

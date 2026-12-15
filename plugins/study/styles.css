@@ -191,6 +191,69 @@
   gap: 10px;
 }
 
+.study-launcher-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.study-launcher-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.study-limit-select {
+  min-width: 110px;
+}
+
+.study-goal-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.study-goal-select {
+  width: auto;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.study-dropzone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--taro-radius);
+  border: 1px dashed var(--taro-border);
+  background: var(--taro-bg);
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+
+.study-dropzone.is-dragover {
+  border-color: var(--taro-accent);
+  background: var(--taro-surface-2);
+}
+
+.study-file-label {
+  cursor: pointer;
+}
+
+.study-file-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .study-units-list {
   display: flex;
   flex-direction: column;
