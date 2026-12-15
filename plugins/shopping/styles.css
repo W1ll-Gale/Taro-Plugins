@@ -88,19 +88,23 @@ body:has(.sl-embed) {
   display: flex;
   align-items: center;
   gap: 4px;
-  border-bottom: 1px solid var(--taro-border);
-  padding-bottom: 2px;
+  box-shadow: inset 0 -1px 0 var(--taro-border);
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.sl-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .sl-tab {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 11px;
+  padding: 8px 11px;
   border: none;
   border-bottom: 2px solid transparent;
-  margin-bottom: -3px;
   background: transparent;
   color: var(--taro-muted);
   font-size: 13px;
@@ -108,6 +112,7 @@ body:has(.sl-embed) {
   cursor: pointer;
   white-space: nowrap;
   border-radius: 6px 6px 0 0;
+  flex-shrink: 0;
 }
 
 .sl-tab:hover {

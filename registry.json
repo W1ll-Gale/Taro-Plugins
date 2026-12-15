@@ -34,7 +34,7 @@
     {
       "id": "org.taro.shopping",
       "name": "Shopping List",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Offline collaborative shopping lists with smart quick-add, auto-aisles, multi-shop filters, budgets, staples, bundles, trip history, and a mobile Shop mode.",
       "author": "Taro Contributors",
       "icon": "🛒",

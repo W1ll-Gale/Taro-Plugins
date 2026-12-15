@@ -144,10 +144,10 @@ export async function mountShoppingWidgetView(root: HTMLElement, taro: TaroPlugi
 
         ${
           canEdit
-            ? `<form id="sl-widget-form" class="sl-quickadd-row">
+            ? `<div id="sl-widget-form" class="sl-quickadd-row">
                 <input id="sl-widget-input" class="sl-input" style="padding:6px 10px" placeholder="Quick add (e.g. 2L milk @Tesco)" value="${escapeHtml(quickDraft)}" autocomplete="off" />
-                <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add</button>
-              </form>`
+                <button type="button" id="sl-widget-submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add</button>
+              </div>`
             : ''
         }
 
@@ -226,12 +226,7 @@ export async function mountShoppingWidgetView(root: HTMLElement, taro: TaroPlugi
     });
 
     const wInput = root.querySelector<HTMLInputElement>('#sl-widget-input');
-    wInput?.addEventListener('input', () => {
-      quickDraft = wInput.value;
-    });
-
-    root.querySelector<HTMLFormElement>('#sl-widget-form')?.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
+    const submitWidgetQuickAdd = async () => {
       if (!canEdit || !selectedListId) return;
       const parsed = parseQuickAddInput(wInput ? wInput.value : quickDraft, currency);
       if (!parsed.name) return;
@@ -258,6 +253,18 @@ export async function mountShoppingWidgetView(root: HTMLElement, taro: TaroPlugi
       ]).catch(() => {});
       render();
       root.querySelector<HTMLInputElement>('#sl-widget-input')?.focus();
+    };
+    wInput?.addEventListener('input', () => {
+      quickDraft = wInput.value;
+    });
+    wInput?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        void submitWidgetQuickAdd();
+      }
+    });
+    root.querySelector<HTMLButtonElement>('#sl-widget-submit')?.addEventListener('click', () => {
+      void submitWidgetQuickAdd();
     });
 
     root.querySelectorAll<HTMLButtonElement>('[data-w-toggle]').forEach((btn) => {

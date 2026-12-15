@@ -530,10 +530,10 @@ export async function mountShoppingListView(
         </div>
         ${
           canEdit
-            ? `<form id="sl-quick-form" class="sl-quickadd-row">
+            ? `<div id="sl-quick-form" class="sl-quickadd-row">
                 <input id="sl-quick-input" class="sl-input" style="padding:6px 9px;font-size:13px" placeholder="Add item (e.g. 2L milk @Tesco)" value="${escapeHtml(quickDraft)}" autocomplete="off" />
-                <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)}</button>
-              </form>`
+                <button type="button" id="sl-quick-submit" class="sl-btn sl-btn-sm sl-btn-primary" aria-label="Add item">${icoPlus(14)}</button>
+              </div>`
             : ''
         }
         <div class="sl-embed-list">
@@ -626,7 +626,7 @@ export async function mountShoppingListView(
     const quickAddHtml = canEdit
       ? `
         <div class="sl-quickadd-wrap">
-          <form id="sl-quick-form" class="sl-quickadd-row">
+          <div id="sl-quick-form" class="sl-quickadd-row">
             <input
               id="sl-quick-input"
               class="sl-input"
@@ -634,8 +634,8 @@ export async function mountShoppingListView(
               value="${escapeHtml(quickDraft)}"
               autocomplete="off"
             />
-            <button type="submit" class="sl-btn sl-btn-primary">${icoPlus(15)} Add</button>
-          </form>
+            <button type="button" id="sl-quick-submit" class="sl-btn sl-btn-primary">${icoPlus(15)} Add</button>
+          </div>
           <div id="sl-suggest-host"></div>
           ${!shopMode ? `<div id="sl-quick-preview" class="sl-parse-preview"></div>` : ''}
         </div>
@@ -769,10 +769,10 @@ export async function mountShoppingListView(
         ${
           canEdit && (showBundleForm || editingBundle)
             ? `
-            <form id="sl-bundle-form" class="sl-card">
+            <div id="sl-bundle-form" class="sl-card">
               <div class="sl-field">
                 <label class="sl-label">Bundle name</label>
-                <input class="sl-input" name="bundleName" required placeholder="e.g. Weekly basics, Taco night" value="${escapeHtml(editingBundle?.name || '')}" maxlength="64" />
+                <input class="sl-input" name="bundleName" placeholder="e.g. Weekly basics, Taco night" value="${escapeHtml(editingBundle?.name || '')}" maxlength="64" />
               </div>
               <div class="sl-field">
                 <label class="sl-label">Items (one per line, supports quantities, prices and @shop)</label>
@@ -782,10 +782,10 @@ export async function mountShoppingListView(
                 <span class="taro-muted" style="font-size:12px">Shared across all Shopping Lists in this workspace.</span>
                 <div style="display:flex;gap:6px">
                   <button type="button" class="sl-btn sl-btn-sm" data-action="cancel-bundle">Cancel</button>
-                  <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${editingBundle ? 'Update bundle' : 'Save bundle'}</button>
+                  <button type="button" id="sl-bundle-submit" class="sl-btn sl-btn-sm sl-btn-primary">${editingBundle ? 'Update bundle' : 'Save bundle'}</button>
                 </div>
               </div>
-            </form>
+            </div>
           `
             : ''
         }
@@ -840,11 +840,11 @@ export async function mountShoppingListView(
         ${
           canEdit && showStapleForm
             ? `
-            <form id="sl-staple-form" class="sl-card">
+            <div id="sl-staple-form" class="sl-card">
               <div class="sl-form-grid">
                 <label class="sl-field">
                   <span class="sl-label">Item (supports quick-add format)</span>
-                  <input class="sl-input" name="stapleText" required placeholder="e.g. 2L milk £1.45 @Tesco" maxlength="140" />
+                  <input class="sl-input" name="stapleText" placeholder="e.g. 2L milk £1.45 @Tesco" maxlength="140" />
                 </label>
                 <label class="sl-field">
                   <span class="sl-label">Aisle (auto if left blank)</span>
@@ -856,9 +856,9 @@ export async function mountShoppingListView(
               </div>
               <div style="display:flex;justify-content:flex-end;gap:6px">
                 <button type="button" class="sl-btn sl-btn-sm" data-action="toggle-staple-form">Cancel</button>
-                <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">Save staple</button>
+                <button type="button" id="sl-staple-submit" class="sl-btn sl-btn-sm sl-btn-primary">Save staple</button>
               </div>
-            </form>
+            </div>
           `
             : ''
         }
@@ -976,7 +976,7 @@ export async function mountShoppingListView(
         <div class="sl-card">
           <h3 class="sl-section-title">Trip budget for this list</h3>
           <p class="taro-muted" style="margin:0;font-size:12.5px">Set an optional spending target to track your trolley total against your budget. Currency (${escapeHtml(currency.trim())}) can be changed in Workspace Plugins settings.</p>
-          <form id="sl-budget-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <div id="sl-budget-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <input
               class="sl-input"
               name="budget"
@@ -990,11 +990,11 @@ export async function mountShoppingListView(
             />
             ${
               canEdit
-                ? `<button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">Save budget</button>
+                ? `<button type="button" id="sl-budget-submit" class="sl-btn sl-btn-sm sl-btn-primary">Save budget</button>
                    ${state.meta.budget !== null ? `<button type="button" class="sl-btn sl-btn-sm" data-action="clear-budget">Clear</button>` : ''}`
                 : ''
             }
-          </form>
+          </div>
         </div>
 
         <div class="sl-card">
@@ -1002,10 +1002,10 @@ export async function mountShoppingListView(
           <p class="taro-muted" style="margin:0;font-size:12.5px">Tag items with <code>@Tesco</code> or <code>@Costco</code> in quick-add, or manage saved shops here.</p>
           ${
             canEdit
-              ? `<form id="sl-shop-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              ? `<div id="sl-shop-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                   <input class="sl-input" name="shopName" style="max-width:240px" placeholder="Add shop name (e.g. Tesco)" maxlength="36" />
-                  <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add shop</button>
-                </form>`
+                  <button type="button" id="sl-shop-submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add shop</button>
+                </div>`
               : ''
           }
           <div class="sl-staple-chips">
@@ -1042,10 +1042,10 @@ export async function mountShoppingListView(
           <p class="taro-muted" style="margin:0;font-size:12.5px">Arrange aisles to match how you walk round your supermarket. Shared across all lists in this workspace.</p>
           ${
             canEdit
-              ? `<form id="sl-aisle-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              ? `<div id="sl-aisle-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                   <input class="sl-input" name="aisleName" style="max-width:240px" placeholder="New custom aisle (e.g. World Foods)" maxlength="48" />
-                  <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add aisle</button>
-                </form>`
+                  <button type="button" id="sl-aisle-submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add aisle</button>
+                </div>`
               : ''
           }
           <div class="sl-group-list">
@@ -1194,9 +1194,9 @@ export async function mountShoppingListView(
       });
     });
 
-    // Quick-add form & autocomplete
-    const quickForm = root.querySelector<HTMLFormElement>('#sl-quick-form');
+    // Quick-add bar & autocomplete (no <form>, because plugin sandbox omits allow-forms)
     const quickInput = root.querySelector<HTMLInputElement>('#sl-quick-input');
+    const quickSubmit = root.querySelector<HTMLButtonElement>('#sl-quick-submit');
     if (quickInput) {
       quickInput.addEventListener('input', () => {
         quickDraft = quickInput.value;
@@ -1218,9 +1218,13 @@ export async function mountShoppingListView(
           suggestIdx = -1;
           const host = root.querySelector<HTMLElement>('#sl-suggest-host');
           if (host) host.innerHTML = '';
-        } else if (ev.key === 'Enter' && suggestIdx >= 0 && suggestions[suggestIdx]) {
+        } else if (ev.key === 'Enter') {
           ev.preventDefault();
-          void handleQuickAddSubmit(quickDraft, suggestions[suggestIdx]);
+          if (suggestIdx >= 0 && suggestions[suggestIdx]) {
+            void handleQuickAddSubmit(quickDraft, suggestions[suggestIdx]);
+          } else {
+            void handleQuickAddSubmit(quickInput.value);
+          }
         }
       });
       quickInput.addEventListener('blur', () => {
@@ -1230,8 +1234,7 @@ export async function mountShoppingListView(
         }, 120);
       });
     }
-    quickForm?.addEventListener('submit', (ev) => {
-      ev.preventDefault();
+    quickSubmit?.addEventListener('click', () => {
       void handleQuickAddSubmit(quickInput ? quickInput.value : quickDraft);
     });
 
@@ -1513,14 +1516,17 @@ export async function mountShoppingListView(
       });
     });
 
-    // Forms on secondary tabs
-    const stapleForm = root.querySelector<HTMLFormElement>('#sl-staple-form');
-    stapleForm?.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const rawText = stapleForm.querySelector<HTMLInputElement>('[name="stapleText"]')?.value || '';
-      const chosenAisle = stapleForm.querySelector<HTMLSelectElement>('[name="stapleAisle"]')?.value || '';
+    // Input groups on secondary tabs (button click + Enter key, no <form>)
+    const stapleBox = root.querySelector<HTMLElement>('#sl-staple-form');
+    const submitStaple = async () => {
+      if (!stapleBox) return;
+      const rawText = stapleBox.querySelector<HTMLInputElement>('[name="stapleText"]')?.value || '';
+      const chosenAisle = stapleBox.querySelector<HTMLSelectElement>('[name="stapleAisle"]')?.value || '';
       const parsed = parseQuickAddInput(rawText, currency);
-      if (!parsed.name) return;
+      if (!parsed.name) {
+        await taro.ui.toast('Enter an item name for the staple.', 'error');
+        return;
+      }
       const shop = parsed.shop ? await ensureShopKnown(taro, lib, parsed.shop) : '';
       const aisleId = chosenAisle || inferAisleId(parsed.name, lib.aisles, lib.memory, lib.staples);
       const nextStaple = {
@@ -1537,14 +1543,21 @@ export async function mountShoppingListView(
       showStapleForm = false;
       await taro.ui.toast(`Saved "${parsed.name}" to workspace staples.`, 'success');
       render();
+    };
+    root.querySelector<HTMLButtonElement>('#sl-staple-submit')?.addEventListener('click', () => void submitStaple());
+    stapleBox?.querySelector<HTMLInputElement>('[name="stapleText"]')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); void submitStaple(); }
     });
 
-    const bundleForm = root.querySelector<HTMLFormElement>('#sl-bundle-form');
-    bundleForm?.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const nameVal = bundleForm.querySelector<HTMLInputElement>('[name="bundleName"]')?.value.trim() || '';
-      const rawLines = bundleForm.querySelector<HTMLTextAreaElement>('[name="bundleItems"]')?.value || '';
-      if (!nameVal) return;
+    const bundleBox = root.querySelector<HTMLElement>('#sl-bundle-form');
+    const submitBundle = async () => {
+      if (!bundleBox) return;
+      const nameVal = bundleBox.querySelector<HTMLInputElement>('[name="bundleName"]')?.value.trim() || '';
+      const rawLines = bundleBox.querySelector<HTMLTextAreaElement>('[name="bundleItems"]')?.value || '';
+      if (!nameVal) {
+        await taro.ui.toast('Enter a name for the bundle.', 'error');
+        return;
+      }
       const lines = rawLines
         .split(/\r?\n/)
         .map((l) => l.trim())
@@ -1584,12 +1597,13 @@ export async function mountShoppingListView(
       editingBundleId = null;
       await taro.ui.toast(`Saved bundle "${nameVal}".`, 'success');
       render();
-    });
+    };
+    root.querySelector<HTMLButtonElement>('#sl-bundle-submit')?.addEventListener('click', () => void submitBundle());
 
-    const budgetForm = root.querySelector<HTMLFormElement>('#sl-budget-form');
-    budgetForm?.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const raw = budgetForm.querySelector<HTMLInputElement>('[name="budget"]')?.value.trim() || '';
+    const budgetBox = root.querySelector<HTMLElement>('#sl-budget-form');
+    const submitBudget = async () => {
+      if (!budgetBox) return;
+      const raw = budgetBox.querySelector<HTMLInputElement>('[name="budget"]')?.value.trim() || '';
       const val = raw === '' ? null : Number(raw);
       await setListBudget(adapter, state, val, currency);
       state = {
@@ -1601,22 +1615,30 @@ export async function mountShoppingListView(
       };
       await taro.ui.toast(state.meta.budget !== null ? `Budget set to ${formatMoney(state.meta.budget, currency)}.` : 'Budget cleared.', 'success');
       render();
+    };
+    root.querySelector<HTMLButtonElement>('#sl-budget-submit')?.addEventListener('click', () => void submitBudget());
+    budgetBox?.querySelector<HTMLInputElement>('[name="budget"]')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); void submitBudget(); }
     });
 
-    const shopForm = root.querySelector<HTMLFormElement>('#sl-shop-form');
-    shopForm?.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const inp = shopForm.querySelector<HTMLInputElement>('[name="shopName"]');
+    const shopBox = root.querySelector<HTMLElement>('#sl-shop-form');
+    const submitShop = async () => {
+      if (!shopBox) return;
+      const inp = shopBox.querySelector<HTMLInputElement>('[name="shopName"]');
       const val = inp?.value.trim() || '';
       if (!val) return;
       await ensureShopKnown(taro, lib, val);
       render();
+    };
+    root.querySelector<HTMLButtonElement>('#sl-shop-submit')?.addEventListener('click', () => void submitShop());
+    shopBox?.querySelector<HTMLInputElement>('[name="shopName"]')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); void submitShop(); }
     });
 
-    const aisleForm = root.querySelector<HTMLFormElement>('#sl-aisle-form');
-    aisleForm?.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const inp = aisleForm.querySelector<HTMLInputElement>('[name="aisleName"]');
+    const aisleBox = root.querySelector<HTMLElement>('#sl-aisle-form');
+    const submitAisle = async () => {
+      if (!aisleBox) return;
+      const inp = aisleBox.querySelector<HTMLInputElement>('[name="aisleName"]');
       const val = inp?.value.trim().slice(0, 48) || '';
       if (!val) return;
       const newAisle: AisleDef = {
@@ -1631,6 +1653,10 @@ export async function mountShoppingListView(
       else next.push(newAisle);
       lib.aisles = await saveAisles(taro, next.map((a, i) => ({ ...a, order: i })));
       render();
+    };
+    root.querySelector<HTMLButtonElement>('#sl-aisle-submit')?.addEventListener('click', () => void submitAisle());
+    aisleBox?.querySelector<HTMLInputElement>('[name="aisleName"]')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); void submitAisle(); }
     });
   };
 

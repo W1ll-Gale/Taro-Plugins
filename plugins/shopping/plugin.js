@@ -1940,10 +1940,10 @@
             ${canEdit && checked.length > 0 ? `<button type="button" class="sl-btn sl-btn-sm sl-btn-primary" data-action="finish-trip">Finish</button>` : ""}
           </div>
         </div>
-        ${canEdit ? `<form id="sl-quick-form" class="sl-quickadd-row">
+        ${canEdit ? `<div id="sl-quick-form" class="sl-quickadd-row">
                 <input id="sl-quick-input" class="sl-input" style="padding:6px 9px;font-size:13px" placeholder="Add item (e.g. 2L milk @Tesco)" value="${escapeHtml(quickDraft)}" autocomplete="off" />
-                <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)}</button>
-              </form>` : ""}
+                <button type="button" id="sl-quick-submit" class="sl-btn sl-btn-sm sl-btn-primary" aria-label="Add item">${icoPlus(14)}</button>
+              </div>` : ""}
         <div class="sl-embed-list">
           ${groups.length === 0 && unavailable.length === 0 && checked.length === 0 ? `<div class="sl-empty">No items on this list yet.</div>` : `
                 ${groups.map(
@@ -2000,7 +2000,7 @@
       ` : "";
       const quickAddHtml = canEdit ? `
         <div class="sl-quickadd-wrap">
-          <form id="sl-quick-form" class="sl-quickadd-row">
+          <div id="sl-quick-form" class="sl-quickadd-row">
             <input
               id="sl-quick-input"
               class="sl-input"
@@ -2008,8 +2008,8 @@
               value="${escapeHtml(quickDraft)}"
               autocomplete="off"
             />
-            <button type="submit" class="sl-btn sl-btn-primary">${icoPlus(15)} Add</button>
-          </form>
+            <button type="button" id="sl-quick-submit" class="sl-btn sl-btn-primary">${icoPlus(15)} Add</button>
+          </div>
           <div id="sl-suggest-host"></div>
           ${!shopMode ? `<div id="sl-quick-preview" class="sl-parse-preview"></div>` : ""}
         </div>
@@ -2088,10 +2088,10 @@
         </div>
 
         ${canEdit && (showBundleForm || editingBundle) ? `
-            <form id="sl-bundle-form" class="sl-card">
+            <div id="sl-bundle-form" class="sl-card">
               <div class="sl-field">
                 <label class="sl-label">Bundle name</label>
-                <input class="sl-input" name="bundleName" required placeholder="e.g. Weekly basics, Taco night" value="${escapeHtml(editingBundle?.name || "")}" maxlength="64" />
+                <input class="sl-input" name="bundleName" placeholder="e.g. Weekly basics, Taco night" value="${escapeHtml(editingBundle?.name || "")}" maxlength="64" />
               </div>
               <div class="sl-field">
                 <label class="sl-label">Items (one per line, supports quantities, prices and @shop)</label>
@@ -2101,10 +2101,10 @@
                 <span class="taro-muted" style="font-size:12px">Shared across all Shopping Lists in this workspace.</span>
                 <div style="display:flex;gap:6px">
                   <button type="button" class="sl-btn sl-btn-sm" data-action="cancel-bundle">Cancel</button>
-                  <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${editingBundle ? "Update bundle" : "Save bundle"}</button>
+                  <button type="button" id="sl-bundle-submit" class="sl-btn sl-btn-sm sl-btn-primary">${editingBundle ? "Update bundle" : "Save bundle"}</button>
                 </div>
               </div>
-            </form>
+            </div>
           ` : ""}
 
         ${lib.bundles.length === 0 ? `<div class="sl-empty">No bundles yet. Group repeat buys like "Weekly basics" or "Taco night" to add them in one tap.</div>` : lib.bundles.map(
@@ -2138,11 +2138,11 @@
         </div>
 
         ${canEdit && showStapleForm ? `
-            <form id="sl-staple-form" class="sl-card">
+            <div id="sl-staple-form" class="sl-card">
               <div class="sl-form-grid">
                 <label class="sl-field">
                   <span class="sl-label">Item (supports quick-add format)</span>
-                  <input class="sl-input" name="stapleText" required placeholder="e.g. 2L milk £1.45 @Tesco" maxlength="140" />
+                  <input class="sl-input" name="stapleText" placeholder="e.g. 2L milk £1.45 @Tesco" maxlength="140" />
                 </label>
                 <label class="sl-field">
                   <span class="sl-label">Aisle (auto if left blank)</span>
@@ -2154,9 +2154,9 @@
               </div>
               <div style="display:flex;justify-content:flex-end;gap:6px">
                 <button type="button" class="sl-btn sl-btn-sm" data-action="toggle-staple-form">Cancel</button>
-                <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">Save staple</button>
+                <button type="button" id="sl-staple-submit" class="sl-btn sl-btn-sm sl-btn-primary">Save staple</button>
               </div>
-            </form>
+            </div>
           ` : ""}
 
         ${lib.staples.length === 0 ? `<div class="sl-empty">Star any item on your shopping list (or click Add staple above) to keep everyday buys one tap away.</div>` : `<div class="sl-group-list">
@@ -2243,7 +2243,7 @@
         <div class="sl-card">
           <h3 class="sl-section-title">Trip budget for this list</h3>
           <p class="taro-muted" style="margin:0;font-size:12.5px">Set an optional spending target to track your trolley total against your budget. Currency (${escapeHtml(currency.trim())}) can be changed in Workspace Plugins settings.</p>
-          <form id="sl-budget-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <div id="sl-budget-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <input
               class="sl-input"
               name="budget"
@@ -2255,18 +2255,18 @@
               value="${state.meta.budget !== null ? state.meta.budget : ""}"
               ${!canEdit ? "disabled" : ""}
             />
-            ${canEdit ? `<button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">Save budget</button>
+            ${canEdit ? `<button type="button" id="sl-budget-submit" class="sl-btn sl-btn-sm sl-btn-primary">Save budget</button>
                    ${state.meta.budget !== null ? `<button type="button" class="sl-btn sl-btn-sm" data-action="clear-budget">Clear</button>` : ""}` : ""}
-          </form>
+          </div>
         </div>
 
         <div class="sl-card">
           <h3 class="sl-section-title">${icoStore(15)} Workspace Shops</h3>
           <p class="taro-muted" style="margin:0;font-size:12.5px">Tag items with <code>@Tesco</code> or <code>@Costco</code> in quick-add, or manage saved shops here.</p>
-          ${canEdit ? `<form id="sl-shop-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          ${canEdit ? `<div id="sl-shop-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                   <input class="sl-input" name="shopName" style="max-width:240px" placeholder="Add shop name (e.g. Tesco)" maxlength="36" />
-                  <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add shop</button>
-                </form>` : ""}
+                  <button type="button" id="sl-shop-submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add shop</button>
+                </div>` : ""}
           <div class="sl-staple-chips">
             ${shops.length === 0 ? `<span class="taro-muted" style="font-size:12.5px">No shops saved yet.</span>` : shops.map(
         (s) => `
@@ -2285,10 +2285,10 @@
             ${canEdit ? `<button type="button" class="sl-btn sl-btn-sm sl-btn-ghost" data-action="reset-aisles">Reset defaults</button>` : ""}
           </div>
           <p class="taro-muted" style="margin:0;font-size:12.5px">Arrange aisles to match how you walk round your supermarket. Shared across all lists in this workspace.</p>
-          ${canEdit ? `<form id="sl-aisle-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          ${canEdit ? `<div id="sl-aisle-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                   <input class="sl-input" name="aisleName" style="max-width:240px" placeholder="New custom aisle (e.g. World Foods)" maxlength="48" />
-                  <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add aisle</button>
-                </form>` : ""}
+                  <button type="button" id="sl-aisle-submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add aisle</button>
+                </div>` : ""}
           <div class="sl-group-list">
             ${lib.aisles.map(
         (a, idx) => `
@@ -2389,8 +2389,8 @@
           render();
         });
       });
-      const quickForm = root.querySelector("#sl-quick-form");
       const quickInput = root.querySelector("#sl-quick-input");
+      const quickSubmit = root.querySelector("#sl-quick-submit");
       if (quickInput) {
         quickInput.addEventListener("input", () => {
           quickDraft = quickInput.value;
@@ -2412,9 +2412,13 @@
             suggestIdx = -1;
             const host = root.querySelector("#sl-suggest-host");
             if (host) host.innerHTML = "";
-          } else if (ev.key === "Enter" && suggestIdx >= 0 && suggestions[suggestIdx]) {
+          } else if (ev.key === "Enter") {
             ev.preventDefault();
-            void handleQuickAddSubmit(quickDraft, suggestions[suggestIdx]);
+            if (suggestIdx >= 0 && suggestions[suggestIdx]) {
+              void handleQuickAddSubmit(quickDraft, suggestions[suggestIdx]);
+            } else {
+              void handleQuickAddSubmit(quickInput.value);
+            }
           }
         });
         quickInput.addEventListener("blur", () => {
@@ -2424,8 +2428,7 @@
           }, 120);
         });
       }
-      quickForm?.addEventListener("submit", (ev) => {
-        ev.preventDefault();
+      quickSubmit?.addEventListener("click", () => {
         void handleQuickAddSubmit(quickInput ? quickInput.value : quickDraft);
       });
       if (shopMode && canEdit) {
@@ -2700,13 +2703,16 @@
           }
         });
       });
-      const stapleForm = root.querySelector("#sl-staple-form");
-      stapleForm?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        const rawText = stapleForm.querySelector('[name="stapleText"]')?.value || "";
-        const chosenAisle = stapleForm.querySelector('[name="stapleAisle"]')?.value || "";
+      const stapleBox = root.querySelector("#sl-staple-form");
+      const submitStaple = async () => {
+        if (!stapleBox) return;
+        const rawText = stapleBox.querySelector('[name="stapleText"]')?.value || "";
+        const chosenAisle = stapleBox.querySelector('[name="stapleAisle"]')?.value || "";
         const parsed = parseQuickAddInput(rawText, currency);
-        if (!parsed.name) return;
+        if (!parsed.name) {
+          await taro2.ui.toast("Enter an item name for the staple.", "error");
+          return;
+        }
         const shop = parsed.shop ? await ensureShopKnown(taro2, lib, parsed.shop) : "";
         const aisleId = chosenAisle || inferAisleId(parsed.name, lib.aisles, lib.memory, lib.staples);
         const nextStaple = {
@@ -2723,13 +2729,23 @@
         showStapleForm = false;
         await taro2.ui.toast(`Saved "${parsed.name}" to workspace staples.`, "success");
         render();
+      };
+      root.querySelector("#sl-staple-submit")?.addEventListener("click", () => void submitStaple());
+      stapleBox?.querySelector('[name="stapleText"]')?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          void submitStaple();
+        }
       });
-      const bundleForm = root.querySelector("#sl-bundle-form");
-      bundleForm?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        const nameVal = bundleForm.querySelector('[name="bundleName"]')?.value.trim() || "";
-        const rawLines = bundleForm.querySelector('[name="bundleItems"]')?.value || "";
-        if (!nameVal) return;
+      const bundleBox = root.querySelector("#sl-bundle-form");
+      const submitBundle = async () => {
+        if (!bundleBox) return;
+        const nameVal = bundleBox.querySelector('[name="bundleName"]')?.value.trim() || "";
+        const rawLines = bundleBox.querySelector('[name="bundleItems"]')?.value || "";
+        if (!nameVal) {
+          await taro2.ui.toast("Enter a name for the bundle.", "error");
+          return;
+        }
         const lines = rawLines.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
         const entries = [];
         for (const line of lines) {
@@ -2766,11 +2782,12 @@
         editingBundleId = null;
         await taro2.ui.toast(`Saved bundle "${nameVal}".`, "success");
         render();
-      });
-      const budgetForm = root.querySelector("#sl-budget-form");
-      budgetForm?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        const raw = budgetForm.querySelector('[name="budget"]')?.value.trim() || "";
+      };
+      root.querySelector("#sl-bundle-submit")?.addEventListener("click", () => void submitBundle());
+      const budgetBox = root.querySelector("#sl-budget-form");
+      const submitBudget = async () => {
+        if (!budgetBox) return;
+        const raw = budgetBox.querySelector('[name="budget"]')?.value.trim() || "";
         const val = raw === "" ? null : Number(raw);
         await setListBudget(adapter, state, val, currency);
         state = {
@@ -2782,20 +2799,34 @@
         };
         await taro2.ui.toast(state.meta.budget !== null ? `Budget set to ${formatMoney(state.meta.budget, currency)}.` : "Budget cleared.", "success");
         render();
+      };
+      root.querySelector("#sl-budget-submit")?.addEventListener("click", () => void submitBudget());
+      budgetBox?.querySelector('[name="budget"]')?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          void submitBudget();
+        }
       });
-      const shopForm = root.querySelector("#sl-shop-form");
-      shopForm?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        const inp = shopForm.querySelector('[name="shopName"]');
+      const shopBox = root.querySelector("#sl-shop-form");
+      const submitShop = async () => {
+        if (!shopBox) return;
+        const inp = shopBox.querySelector('[name="shopName"]');
         const val = inp?.value.trim() || "";
         if (!val) return;
         await ensureShopKnown(taro2, lib, val);
         render();
+      };
+      root.querySelector("#sl-shop-submit")?.addEventListener("click", () => void submitShop());
+      shopBox?.querySelector('[name="shopName"]')?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          void submitShop();
+        }
       });
-      const aisleForm = root.querySelector("#sl-aisle-form");
-      aisleForm?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        const inp = aisleForm.querySelector('[name="aisleName"]');
+      const aisleBox = root.querySelector("#sl-aisle-form");
+      const submitAisle = async () => {
+        if (!aisleBox) return;
+        const inp = aisleBox.querySelector('[name="aisleName"]');
         const val = inp?.value.trim().slice(0, 48) || "";
         if (!val) return;
         const newAisle = {
@@ -2810,6 +2841,13 @@
         else next.push(newAisle);
         lib.aisles = await saveAisles(taro2, next.map((a, i) => ({ ...a, order: i })));
         render();
+      };
+      root.querySelector("#sl-aisle-submit")?.addEventListener("click", () => void submitAisle());
+      aisleBox?.querySelector('[name="aisleName"]')?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          void submitAisle();
+        }
       });
     };
     const render = () => {
@@ -2964,10 +3002,10 @@
           </button>
         </div>
 
-        ${canEdit ? `<form id="sl-widget-form" class="sl-quickadd-row">
+        ${canEdit ? `<div id="sl-widget-form" class="sl-quickadd-row">
                 <input id="sl-widget-input" class="sl-input" style="padding:6px 10px" placeholder="Quick add (e.g. 2L milk @Tesco)" value="${escapeHtml(quickDraft)}" autocomplete="off" />
-                <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add</button>
-              </form>` : ""}
+                <button type="button" id="sl-widget-submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add</button>
+              </div>` : ""}
 
         ${shops.length > 0 ? `<div class="sl-pills">
                 <button type="button" class="sl-pill ${shopFilter === "__all__" ? "is-active" : ""}" data-w-shop="__all__">All</button>
@@ -3019,11 +3057,7 @@
         });
       });
       const wInput = root.querySelector("#sl-widget-input");
-      wInput?.addEventListener("input", () => {
-        quickDraft = wInput.value;
-      });
-      root.querySelector("#sl-widget-form")?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
+      const submitWidgetQuickAdd = async () => {
         if (!canEdit || !selectedListId) return;
         const parsed = parseQuickAddInput(wInput ? wInput.value : quickDraft, currency);
         if (!parsed.name) return;
@@ -3051,6 +3085,18 @@
         });
         render();
         root.querySelector("#sl-widget-input")?.focus();
+      };
+      wInput?.addEventListener("input", () => {
+        quickDraft = wInput.value;
+      });
+      wInput?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          void submitWidgetQuickAdd();
+        }
+      });
+      root.querySelector("#sl-widget-submit")?.addEventListener("click", () => {
+        void submitWidgetQuickAdd();
       });
       root.querySelectorAll("[data-w-toggle]").forEach((btn) => {
         btn.addEventListener("click", async () => {

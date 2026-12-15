@@ -102,7 +102,10 @@ try {
   const iconSvg = fs.readFileSync(path.join(shopDir, 'icon.svg'), 'utf8');
   assert.ok(iconSvg.includes('<svg') && iconSvg.includes('</svg>'));
   assert.ok(!/<script|<style|\bon[a-z]+\s*=/i.test(iconSvg));
-  console.log('  ok  manifest permissions (zero-network) and passive SVG icon');
+  const builtBundle = fs.readFileSync(path.join(shopDir, 'plugin.js'), 'utf8');
+  assert.ok(!/<form\b/i.test(builtBundle), 'sandboxed plugins omit allow-forms; never render <form> elements');
+  assert.ok(!/type\s*=\s*["']submit["']/i.test(builtBundle), 'never render type="submit" buttons inside sandboxed plugins');
+  console.log('  ok  manifest permissions (zero-network), passive SVG icon, and sandbox-safe non-form inputs');
 
   // 2. Smart quick-add parser
   const p1 = mod.parseQuickAddInput('2L semi-skimmed milk (green carton) £1.45 @Tesco', '£');
