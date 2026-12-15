@@ -1325,11 +1325,23 @@ body:has(.gh-embed) {
 .gh-tok-string { color: #15803d; }
 .gh-tok-comment { color: var(--taro-muted); font-style: italic; }
 .gh-tok-num { color: #b45309; }
+.gh-tok-fn { color: #0369a1; }
+.gh-tok-type { color: #0f766e; }
+.gh-tok-tag { color: #be123c; }
+.gh-tok-attr { color: #9333ea; }
+.gh-tok-prop { color: #1d4ed8; }
+.gh-tok-meta { color: #c2410c; }
 
 @media (prefers-color-scheme: dark) {
   .gh-tok-kw { color: #c4b5fd; }
   .gh-tok-string { color: #4ade80; }
   .gh-tok-num { color: #fbbf24; }
+  .gh-tok-fn { color: #7dd3fc; }
+  .gh-tok-type { color: #5eead4; }
+  .gh-tok-tag { color: #fda4af; }
+  .gh-tok-attr { color: #d8b4fe; }
+  .gh-tok-prop { color: #93c5fd; }
+  .gh-tok-meta { color: #fdba74; }
 }
 
 /* Code browser */
@@ -2409,11 +2421,53 @@ body:has(.gh-embed) {
   border-bottom: 1px solid var(--taro-border);
 }
 
+.gh-editor-tools {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gh-editor-lang {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--taro-muted);
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--taro-border);
+  background: var(--taro-bg);
+}
+
+.gh-editor-find {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--taro-surface);
+  border-bottom: 1px solid var(--taro-border);
+}
+
+.gh-editor-find .taro-input {
+  width: 150px;
+  max-width: 100%;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.gh-editor-find-count {
+  min-width: 56px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
 .gh-editor-surface {
   display: grid;
-  grid-template-columns: 46px minmax(0, 1fr);
-  height: 400px;
+  grid-template-columns: 48px minmax(0, 1fr);
+  height: 440px;
   background: var(--taro-bg);
+}
+
+.gh-editor-surface.is-expanded {
+  height: min(68vh, 680px);
 }
 
 .gh-editor-gutter {
@@ -2422,31 +2476,98 @@ body:has(.gh-embed) {
   text-align: right;
   font-family: var(--taro-font-mono);
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 19px;
   color: var(--taro-muted);
   background: var(--taro-surface-2);
   border-right: 1px solid var(--taro-border);
   overflow: hidden;
   user-select: none;
   opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+
+.gh-editor-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--taro-bg);
+}
+
+.gh-editor-active-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--taro-text) 5%, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--taro-border) 45%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--taro-border) 45%, transparent);
+  z-index: 0;
+}
+
+.gh-editor-highlight,
+.gh-code-editor-ta {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  border: none;
+  outline: none;
+  box-sizing: border-box;
+  font-family: var(--taro-font-mono);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 19px;
+  letter-spacing: 0;
+  word-spacing: normal;
+  font-variant-ligatures: none;
+  tab-size: 2;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.gh-editor-highlight {
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+  color: var(--taro-text);
+  background: transparent;
+}
+
+.gh-editor-highlight code {
+  font: inherit;
+  display: block;
+}
+
+.gh-editor-highlight span {
+  font-weight: 400 !important;
 }
 
 .gh-code-editor-ta {
-  width: 100%;
-  height: 100%;
-  border: none;
-  outline: none;
+  z-index: 2;
   resize: none;
-  padding: 10px 12px;
-  margin: 0;
-  background: var(--taro-bg);
-  color: var(--taro-text);
-  font-family: var(--taro-font-mono);
-  font-size: 12px;
-  line-height: 1.55;
-  tab-size: 2;
-  box-sizing: border-box;
   overflow: auto;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--taro-text);
+}
+
+.gh-code-editor-ta::selection {
+  background: color-mix(in srgb, var(--taro-accent) 30%, transparent);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.gh-editor-surface.is-wrap .gh-editor-highlight,
+.gh-editor-surface.is-wrap .gh-code-editor-ta {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
 }
 
 .gh-editor-preview {

@@ -37,20 +37,200 @@ export function parseUnifiedPatch(patch?: string): DiffLine[] {
 }
 
 const KEYWORDS = new Set([
-  'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'def', 'default',
-  'delete', 'do', 'elif', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'fn', 'for',
-  'from', 'func', 'function', 'if', 'impl', 'import', 'in', 'interface', 'let', 'match', 'mut',
-  'new', 'nil', 'None', 'null', 'package', 'private', 'protected', 'pub', 'public', 'raise',
-  'readonly', 'return', 'self', 'static', 'struct', 'super', 'switch', 'this', 'throw', 'trait',
-  'true', 'True', 'False', 'try', 'type', 'typeof', 'undefined', 'use', 'var', 'void', 'while', 'yield',
+  'as', 'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger',
+  'def', 'default', 'defer', 'delete', 'do', 'elif', 'else', 'enum', 'export', 'extends',
+  'extern', 'false', 'finally', 'fn', 'for', 'from', 'func', 'function', 'go', 'goto', 'if',
+  'impl', 'implements', 'import', 'in', 'instanceof', 'interface', 'is', 'keyof', 'lambda',
+  'let', 'loop', 'match', 'mod', 'mut', 'namespace', 'new', 'nil', 'None', 'not', 'null',
+  'of', 'or', 'and', 'override', 'package', 'pass', 'private', 'protected', 'pub', 'public',
+  'raise', 'readonly', 'ref', 'return', 'select', 'self', 'Self', 'static', 'struct', 'super',
+  'switch', 'this', 'throw', 'trait', 'true', 'True', 'False', 'try', 'type', 'typeof',
+  'undefined', 'unsafe', 'use', 'using', 'var', 'void', 'where', 'while', 'with', 'yield',
 ]);
 
-const CODE_TOKEN_RE_HASH = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
-const CODE_TOKEN_RE_NO_HASH = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+const SQL_KEYWORDS = new Set([
+  'SELECT', 'FROM', 'WHERE', 'INSERT', 'INTO', 'VALUES', 'UPDATE', 'SET', 'DELETE', 'CREATE',
+  'TABLE', 'INDEX', 'ALTER', 'DROP', 'JOIN', 'LEFT', 'RIGHT', 'INNER', 'OUTER', 'ON', 'AS',
+  'AND', 'OR', 'NOT', 'NULL', 'IS', 'IN', 'LIKE', 'ORDER', 'BY', 'GROUP', 'HAVING', 'LIMIT',
+  'OFFSET', 'PRIMARY', 'KEY', 'FOREIGN', 'REFERENCES', 'UNIQUE', 'DEFAULT', 'CHECK', 'EXISTS',
+  'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'UNION', 'ALL', 'DISTINCT', 'ASC', 'DESC', 'BEGIN',
+  'COMMIT', 'ROLLBACK', 'TRANSACTION', 'PRAGMA', 'IF',
+]);
 
-export function highlightCodeLine(line: string, langHint = ''): string {
+const BUILTIN_TYPES = new Set([
+  'any', 'boolean', 'bigint', 'char', 'double', 'float', 'i8', 'i16', 'i32', 'i64', 'i128',
+  'int', 'isize', 'never', 'number', 'object', 'short', 'str', 'string', 'symbol', 'u8',
+  'u16', 'u32', 'u64', 'u128', 'unknown', 'usize', 'Array', 'Date', 'Error', 'Map', 'Option',
+  'Promise', 'Record', 'RegExp', 'Result', 'Set', 'String', 'Vec',
+]);
+
+const HASH_COMMENT_LANGS = new Set([
+  'py', 'python', 'sh', 'bash', 'zsh', 'fish', 'yaml', 'yml', 'toml', 'rb', 'ruby',
+  'pl', 'perl', 'r', 'dockerfile', 'makefile', 'mk', 'conf', 'ini', 'env', 'gitignore',
+]);
+const MARKUP_LANGS = new Set(['html', 'htm', 'xml', 'svg', 'vue', 'svelte', 'xhtml', 'astro']);
+const CSS_LANGS = new Set(['css', 'scss', 'sass', 'less']);
+const JSON_LANGS = new Set(['json', 'jsonc', 'json5']);
+const MD_LANGS = new Set(['md', 'markdown', 'mdx']);
+const SQL_LANGS = new Set(['sql', 'sqlite']);
+
+export function lineCommentPrefixForPath(filePath: string): string {
+  const ext = extFromPath(filePath);
+  if (HASH_COMMENT_LANGS.has(ext)) return '# ';
+  if (SQL_LANGS.has(ext)) return '-- ';
+  return '// ';
+}
+
+export function languageLabelFromPath(filePath: string): string {
+  const name = (filePath.split('/').pop() || '').toLowerCase();
+  if (name === 'dockerfile') return 'Dockerfile';
+  if (name === 'makefile') return 'Makefile';
+  const ext = extFromPath(filePath);
+  const map: Record<string, string> = {
+    ts: 'TypeScript', tsx: 'TSX', js: 'JavaScript', jsx: 'JSX', mjs: 'JavaScript', cjs: 'JavaScript',
+    py: 'Python', rs: 'Rust', go: 'Go', java: 'Java', kt: 'Kotlin', swift: 'Swift',
+    c: 'C', h: 'C', cpp: 'C++', cc: 'C++', hpp: 'C++', cs: 'C#', rb: 'Ruby', php: 'PHP',
+    html: 'HTML', htm: 'HTML', xml: 'XML', svg: 'SVG', vue: 'Vue', svelte: 'Svelte',
+    css: 'CSS', scss: 'SCSS', less: 'Less', json: 'JSON', jsonc: 'JSONC',
+    md: 'Markdown', mdx: 'MDX', yml: 'YAML', yaml: 'YAML', toml: 'TOML',
+    sh: 'Shell', bash: 'Bash', zsh: 'Zsh', sql: 'SQL', txt: 'Plain text',
+  };
+  return map[ext] || (ext ? ext.toUpperCase() : 'Plain text');
+}
+
+const CODE_TOKEN_RE_HASH = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|@[A-Za-z_][A-Za-z0-9_]*|\b0[xX][0-9a-fA-F_]+\b|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+const CODE_TOKEN_RE_NO_HASH = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|@[A-Za-z_][A-Za-z0-9_]*|\b0[xX][0-9a-fA-F_]+\b|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+const SQL_TOKEN_RE = /(--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+const JSON_TOKEN_RE = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)/g;
+const CSS_TOKEN_RE = /(\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@[a-zA-Z-]+|#[0-9a-fA-F]{3,8}\b|[a-zA-Z-]+(?=\s*:)|-?\b\d+(?:\.\d+)?(?:px|rem|em|vh|vw|dvh|%|deg|ms|s|fr)?\b|\b[a-zA-Z_][a-zA-Z0-9_-]*(?=\())/g;
+const MARKUP_TOKEN_RE = /(<!--[\s\S]*?-->|<\/?[A-Za-z][A-Za-z0-9:._-]*(?:\/?>)?|\/>|>|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b[A-Za-z_:][A-Za-z0-9:._-]*(?=\s*=))/g;
+
+function highlightMarkdownLine(line: string): string {
+  if (/^\s*#{1,6}\s/.test(line)) {
+    return `<span class="gh-tok-kw">${escapeHtml(line)}</span>`;
+  }
+  if (/^\s*```/.test(line)) {
+    return `<span class="gh-tok-meta">${escapeHtml(line)}</span>`;
+  }
+  if (/^\s*>\s?/.test(line)) {
+    return `<span class="gh-tok-comment">${escapeHtml(line)}</span>`;
+  }
+  const mdRe = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\[[^\]]+\]\([^)]+\)|^\s*(?:[-*+]|\d+\.)\s)/g;
+  let out = '';
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = mdRe.exec(line)) !== null) {
+    if (m.index > last) out += escapeHtml(line.slice(last, m.index));
+    const tok = m[0];
+    let cls = 'gh-tok-kw';
+    if (tok.startsWith('`')) cls = 'gh-tok-string';
+    else if (tok.startsWith('[')) cls = 'gh-tok-fn';
+    else if (/^\s*(?:[-*+]|\d+\.)\s$/.test(tok)) cls = 'gh-tok-num';
+    out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
+    last = mdRe.lastIndex;
+  }
+  if (last < line.length) out += escapeHtml(line.slice(last));
+  return out;
+}
+
+function highlightLineTokens(line: string, langHint = ''): string {
+  if (!line) return '';
   const lower = langHint.toLowerCase();
-  const hashComments = lower === 'py' || lower === 'python' || lower === 'sh' || lower === 'bash' || lower === 'yaml' || lower === 'yml' || lower === 'toml' || lower === 'rb' || lower === 'ruby';
+
+  if (MD_LANGS.has(lower)) {
+    return highlightMarkdownLine(line);
+  }
+
+  if (MARKUP_LANGS.has(lower)) {
+    let out = '';
+    let last = 0;
+    MARKUP_TOKEN_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = MARKUP_TOKEN_RE.exec(line)) !== null) {
+      if (m.index > last) out += escapeHtml(line.slice(last, m.index));
+      const tok = m[0];
+      let cls = '';
+      if (tok.startsWith('<!--')) cls = 'gh-tok-comment';
+      else if (tok.startsWith('<') || tok === '>' || tok === '/>') cls = 'gh-tok-tag';
+      else if (tok.startsWith('"') || tok.startsWith("'")) cls = 'gh-tok-string';
+      else cls = 'gh-tok-attr';
+      out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
+      last = MARKUP_TOKEN_RE.lastIndex;
+    }
+    if (last < line.length) out += escapeHtml(line.slice(last));
+    return out;
+  }
+
+  if (JSON_LANGS.has(lower)) {
+    let out = '';
+    let last = 0;
+    JSON_TOKEN_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = JSON_TOKEN_RE.exec(line)) !== null) {
+      if (m.index > last) out += escapeHtml(line.slice(last, m.index));
+      const tok = m[0];
+      let cls = '';
+      if (tok.startsWith('//') || tok.startsWith('/*')) cls = 'gh-tok-comment';
+      else if (tok.startsWith('"')) {
+        const after = line.slice(JSON_TOKEN_RE.lastIndex);
+        cls = /^\s*:/.test(after) ? 'gh-tok-prop' : 'gh-tok-string';
+      } else if (tok === 'true' || tok === 'false' || tok === 'null') {
+        cls = 'gh-tok-kw';
+      } else {
+        cls = 'gh-tok-num';
+      }
+      out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
+      last = JSON_TOKEN_RE.lastIndex;
+    }
+    if (last < line.length) out += escapeHtml(line.slice(last));
+    return out;
+  }
+
+  if (CSS_LANGS.has(lower)) {
+    let out = '';
+    let last = 0;
+    CSS_TOKEN_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = CSS_TOKEN_RE.exec(line)) !== null) {
+      if (m.index > last) out += escapeHtml(line.slice(last, m.index));
+      const tok = m[0];
+      let cls = '';
+      if (tok.startsWith('/*')) cls = 'gh-tok-comment';
+      else if (tok.startsWith('"') || tok.startsWith("'")) cls = 'gh-tok-string';
+      else if (tok.startsWith('@')) cls = 'gh-tok-kw';
+      else if (tok.startsWith('#') || /^-?\d/.test(tok)) cls = 'gh-tok-num';
+      else {
+        const nextCh = line[CSS_TOKEN_RE.lastIndex] || '';
+        cls = nextCh === '(' ? 'gh-tok-fn' : 'gh-tok-prop';
+      }
+      out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
+      last = CSS_TOKEN_RE.lastIndex;
+    }
+    if (last < line.length) out += escapeHtml(line.slice(last));
+    return out;
+  }
+
+  if (SQL_LANGS.has(lower)) {
+    let out = '';
+    let last = 0;
+    SQL_TOKEN_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = SQL_TOKEN_RE.exec(line)) !== null) {
+      if (m.index > last) out += escapeHtml(line.slice(last, m.index));
+      const tok = m[0];
+      let cls = '';
+      if (tok.startsWith('--') || tok.startsWith('/*')) cls = 'gh-tok-comment';
+      else if (tok.startsWith("'") || tok.startsWith('"')) cls = 'gh-tok-string';
+      else if (/^\d/.test(tok)) cls = 'gh-tok-num';
+      else if (SQL_KEYWORDS.has(tok.toUpperCase())) cls = 'gh-tok-kw';
+      out += cls ? `<span class="${cls}">${escapeHtml(tok)}</span>` : escapeHtml(tok);
+      last = SQL_TOKEN_RE.lastIndex;
+    }
+    if (last < line.length) out += escapeHtml(line.slice(last));
+    return out;
+  }
+
+  const hashComments = HASH_COMMENT_LANGS.has(lower);
   const tokenRe = hashComments ? CODE_TOKEN_RE_HASH : CODE_TOKEN_RE_NO_HASH;
   let result = '';
   let lastIdx = 0;
@@ -67,10 +247,17 @@ export function highlightCodeLine(line: string, langHint = ''): string {
       cls = 'gh-tok-comment';
     } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) {
       cls = 'gh-tok-string';
+    } else if (tok.startsWith('@')) {
+      cls = 'gh-tok-meta';
     } else if (/^\d/.test(tok)) {
       cls = 'gh-tok-num';
     } else if (KEYWORDS.has(tok)) {
       cls = 'gh-tok-kw';
+    } else if (BUILTIN_TYPES.has(tok) || (/^[A-Z][A-Za-z0-9_]*$/.test(tok) && /[a-z]/.test(tok))) {
+      cls = 'gh-tok-type';
+    } else {
+      const nextCh = line[tokenRe.lastIndex];
+      if (nextCh === '(') cls = 'gh-tok-fn';
     }
     result += cls ? `<span class="${cls}">${escapeHtml(tok)}</span>` : escapeHtml(tok);
     lastIdx = tokenRe.lastIndex;
@@ -78,7 +265,90 @@ export function highlightCodeLine(line: string, langHint = ''): string {
   if (lastIdx < line.length) {
     result += escapeHtml(line.slice(lastIdx));
   }
-  return result || ' ';
+  return result;
+}
+
+export function highlightCodeLine(line: string, langHint = ''): string {
+  return highlightLineTokens(line, langHint) || ' ';
+}
+
+/**
+ * Highlights a full multi-line code block with accurate tracking of multi-line
+ * block comments (`/* ... * /` and `<!-- ... -->`), returning HTML suitable for
+ * a syntax-highlighted editor overlay `<pre><code>` layer.
+ */
+export function highlightCodeBlock(content: string, filename: string): string {
+  const lang = extFromPath(filename);
+  const lines = content.split('\n');
+  const isMarkup = MARKUP_LANGS.has(lang);
+  const isMd = MD_LANGS.has(lang);
+  const blockOpen = isMarkup ? '<!--' : '/*';
+  const blockClose = isMarkup ? '-->' : '*/';
+  const supportsBlockComments = !isMd && !HASH_COMMENT_LANGS.has(lang);
+
+  let inBlockComment = false;
+  const out = new Array<string>(lines.length);
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (!supportsBlockComments) {
+      out[i] = highlightLineTokens(raw, lang);
+      continue;
+    }
+
+    if (inBlockComment) {
+      const closeIdx = raw.indexOf(blockClose);
+      if (closeIdx === -1) {
+        out[i] = `<span class="gh-tok-comment">${escapeHtml(raw)}</span>`;
+        continue;
+      }
+      const endPos = closeIdx + blockClose.length;
+      const commentPart = `<span class="gh-tok-comment">${escapeHtml(raw.slice(0, endPos))}</span>`;
+      const rest = raw.slice(endPos);
+      inBlockComment = false;
+      // Check if another unclosed block comment starts on the rest of the line.
+      const nextOpen = findUnquotedSequence(rest, blockOpen);
+      if (nextOpen >= 0 && rest.indexOf(blockClose, nextOpen + blockOpen.length) === -1) {
+        inBlockComment = true;
+        out[i] = commentPart + highlightLineTokens(rest.slice(0, nextOpen), lang)
+          + `<span class="gh-tok-comment">${escapeHtml(rest.slice(nextOpen))}</span>`;
+      } else {
+        out[i] = commentPart + highlightLineTokens(rest, lang);
+      }
+      continue;
+    }
+
+    const openIdx = findUnquotedSequence(raw, blockOpen);
+    if (openIdx >= 0 && raw.indexOf(blockClose, openIdx + blockOpen.length) === -1) {
+      inBlockComment = true;
+      out[i] = highlightLineTokens(raw.slice(0, openIdx), lang)
+        + `<span class="gh-tok-comment">${escapeHtml(raw.slice(openIdx))}</span>`;
+    } else {
+      out[i] = highlightLineTokens(raw, lang);
+    }
+  }
+
+  // Trailing newline ensures an empty final line has full height in the `<pre>` overlay.
+  return out.join('\n') + (content.endsWith('\n') ? ' ' : '');
+}
+
+function findUnquotedSequence(line: string, seq: string): number {
+  let quote: string | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '/' && line[i + 1] === '/') return -1;
+    if (line.startsWith(seq, i)) return i;
+  }
+  return -1;
 }
 
 export function extFromPath(filePath: string): string {

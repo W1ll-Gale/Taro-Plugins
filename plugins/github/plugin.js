@@ -1547,6 +1547,7 @@
     return out;
   }
   var KEYWORDS = /* @__PURE__ */ new Set([
+    "as",
     "async",
     "await",
     "break",
@@ -1555,8 +1556,10 @@
     "class",
     "const",
     "continue",
+    "debugger",
     "def",
     "default",
+    "defer",
     "delete",
     "do",
     "elif",
@@ -1564,6 +1567,7 @@
     "enum",
     "export",
     "extends",
+    "extern",
     "false",
     "finally",
     "fn",
@@ -1571,27 +1575,46 @@
     "from",
     "func",
     "function",
+    "go",
+    "goto",
     "if",
     "impl",
+    "implements",
     "import",
     "in",
+    "instanceof",
     "interface",
+    "is",
+    "keyof",
+    "lambda",
     "let",
+    "loop",
     "match",
+    "mod",
     "mut",
+    "namespace",
     "new",
     "nil",
     "None",
+    "not",
     "null",
+    "of",
+    "or",
+    "and",
+    "override",
     "package",
+    "pass",
     "private",
     "protected",
     "pub",
     "public",
     "raise",
     "readonly",
+    "ref",
     "return",
+    "select",
     "self",
+    "Self",
     "static",
     "struct",
     "super",
@@ -1606,17 +1629,326 @@
     "type",
     "typeof",
     "undefined",
+    "unsafe",
     "use",
+    "using",
     "var",
     "void",
+    "where",
     "while",
+    "with",
     "yield"
   ]);
-  var CODE_TOKEN_RE_HASH = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
-  var CODE_TOKEN_RE_NO_HASH = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
-  function highlightCodeLine(line, langHint = "") {
+  var SQL_KEYWORDS = /* @__PURE__ */ new Set([
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "INSERT",
+    "INTO",
+    "VALUES",
+    "UPDATE",
+    "SET",
+    "DELETE",
+    "CREATE",
+    "TABLE",
+    "INDEX",
+    "ALTER",
+    "DROP",
+    "JOIN",
+    "LEFT",
+    "RIGHT",
+    "INNER",
+    "OUTER",
+    "ON",
+    "AS",
+    "AND",
+    "OR",
+    "NOT",
+    "NULL",
+    "IS",
+    "IN",
+    "LIKE",
+    "ORDER",
+    "BY",
+    "GROUP",
+    "HAVING",
+    "LIMIT",
+    "OFFSET",
+    "PRIMARY",
+    "KEY",
+    "FOREIGN",
+    "REFERENCES",
+    "UNIQUE",
+    "DEFAULT",
+    "CHECK",
+    "EXISTS",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "UNION",
+    "ALL",
+    "DISTINCT",
+    "ASC",
+    "DESC",
+    "BEGIN",
+    "COMMIT",
+    "ROLLBACK",
+    "TRANSACTION",
+    "PRAGMA",
+    "IF"
+  ]);
+  var BUILTIN_TYPES = /* @__PURE__ */ new Set([
+    "any",
+    "boolean",
+    "bigint",
+    "char",
+    "double",
+    "float",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "int",
+    "isize",
+    "never",
+    "number",
+    "object",
+    "short",
+    "str",
+    "string",
+    "symbol",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "unknown",
+    "usize",
+    "Array",
+    "Date",
+    "Error",
+    "Map",
+    "Option",
+    "Promise",
+    "Record",
+    "RegExp",
+    "Result",
+    "Set",
+    "String",
+    "Vec"
+  ]);
+  var HASH_COMMENT_LANGS = /* @__PURE__ */ new Set([
+    "py",
+    "python",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "yaml",
+    "yml",
+    "toml",
+    "rb",
+    "ruby",
+    "pl",
+    "perl",
+    "r",
+    "dockerfile",
+    "makefile",
+    "mk",
+    "conf",
+    "ini",
+    "env",
+    "gitignore"
+  ]);
+  var MARKUP_LANGS = /* @__PURE__ */ new Set(["html", "htm", "xml", "svg", "vue", "svelte", "xhtml", "astro"]);
+  var CSS_LANGS = /* @__PURE__ */ new Set(["css", "scss", "sass", "less"]);
+  var JSON_LANGS = /* @__PURE__ */ new Set(["json", "jsonc", "json5"]);
+  var MD_LANGS = /* @__PURE__ */ new Set(["md", "markdown", "mdx"]);
+  var SQL_LANGS = /* @__PURE__ */ new Set(["sql", "sqlite"]);
+  function lineCommentPrefixForPath(filePath) {
+    const ext = extFromPath(filePath);
+    if (HASH_COMMENT_LANGS.has(ext)) return "# ";
+    if (SQL_LANGS.has(ext)) return "-- ";
+    return "// ";
+  }
+  function languageLabelFromPath(filePath) {
+    const name = (filePath.split("/").pop() || "").toLowerCase();
+    if (name === "dockerfile") return "Dockerfile";
+    if (name === "makefile") return "Makefile";
+    const ext = extFromPath(filePath);
+    const map = {
+      ts: "TypeScript",
+      tsx: "TSX",
+      js: "JavaScript",
+      jsx: "JSX",
+      mjs: "JavaScript",
+      cjs: "JavaScript",
+      py: "Python",
+      rs: "Rust",
+      go: "Go",
+      java: "Java",
+      kt: "Kotlin",
+      swift: "Swift",
+      c: "C",
+      h: "C",
+      cpp: "C++",
+      cc: "C++",
+      hpp: "C++",
+      cs: "C#",
+      rb: "Ruby",
+      php: "PHP",
+      html: "HTML",
+      htm: "HTML",
+      xml: "XML",
+      svg: "SVG",
+      vue: "Vue",
+      svelte: "Svelte",
+      css: "CSS",
+      scss: "SCSS",
+      less: "Less",
+      json: "JSON",
+      jsonc: "JSONC",
+      md: "Markdown",
+      mdx: "MDX",
+      yml: "YAML",
+      yaml: "YAML",
+      toml: "TOML",
+      sh: "Shell",
+      bash: "Bash",
+      zsh: "Zsh",
+      sql: "SQL",
+      txt: "Plain text"
+    };
+    return map[ext] || (ext ? ext.toUpperCase() : "Plain text");
+  }
+  var CODE_TOKEN_RE_HASH = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|@[A-Za-z_][A-Za-z0-9_]*|\b0[xX][0-9a-fA-F_]+\b|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+  var CODE_TOKEN_RE_NO_HASH = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|@[A-Za-z_][A-Za-z0-9_]*|\b0[xX][0-9a-fA-F_]+\b|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+  var SQL_TOKEN_RE = /(--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+  var JSON_TOKEN_RE = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)/g;
+  var CSS_TOKEN_RE = /(\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@[a-zA-Z-]+|#[0-9a-fA-F]{3,8}\b|[a-zA-Z-]+(?=\s*:)|-?\b\d+(?:\.\d+)?(?:px|rem|em|vh|vw|dvh|%|deg|ms|s|fr)?\b|\b[a-zA-Z_][a-zA-Z0-9_-]*(?=\())/g;
+  var MARKUP_TOKEN_RE = /(<!--[\s\S]*?-->|<\/?[A-Za-z][A-Za-z0-9:._-]*(?:\/?>)?|\/>|>|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b[A-Za-z_:][A-Za-z0-9:._-]*(?=\s*=))/g;
+  function highlightMarkdownLine(line) {
+    if (/^\s*#{1,6}\s/.test(line)) {
+      return `<span class="gh-tok-kw">${escapeHtml(line)}</span>`;
+    }
+    if (/^\s*```/.test(line)) {
+      return `<span class="gh-tok-meta">${escapeHtml(line)}</span>`;
+    }
+    if (/^\s*>\s?/.test(line)) {
+      return `<span class="gh-tok-comment">${escapeHtml(line)}</span>`;
+    }
+    const mdRe = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\[[^\]]+\]\([^)]+\)|^\s*(?:[-*+]|\d+\.)\s)/g;
+    let out = "";
+    let last = 0;
+    let m;
+    while ((m = mdRe.exec(line)) !== null) {
+      if (m.index > last) out += escapeHtml(line.slice(last, m.index));
+      const tok = m[0];
+      let cls = "gh-tok-kw";
+      if (tok.startsWith("`")) cls = "gh-tok-string";
+      else if (tok.startsWith("[")) cls = "gh-tok-fn";
+      else if (/^\s*(?:[-*+]|\d+\.)\s$/.test(tok)) cls = "gh-tok-num";
+      out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
+      last = mdRe.lastIndex;
+    }
+    if (last < line.length) out += escapeHtml(line.slice(last));
+    return out;
+  }
+  function highlightLineTokens(line, langHint = "") {
+    if (!line) return "";
     const lower = langHint.toLowerCase();
-    const hashComments = lower === "py" || lower === "python" || lower === "sh" || lower === "bash" || lower === "yaml" || lower === "yml" || lower === "toml" || lower === "rb" || lower === "ruby";
+    if (MD_LANGS.has(lower)) {
+      return highlightMarkdownLine(line);
+    }
+    if (MARKUP_LANGS.has(lower)) {
+      let out = "";
+      let last = 0;
+      MARKUP_TOKEN_RE.lastIndex = 0;
+      let m2;
+      while ((m2 = MARKUP_TOKEN_RE.exec(line)) !== null) {
+        if (m2.index > last) out += escapeHtml(line.slice(last, m2.index));
+        const tok = m2[0];
+        let cls = "";
+        if (tok.startsWith("<!--")) cls = "gh-tok-comment";
+        else if (tok.startsWith("<") || tok === ">" || tok === "/>") cls = "gh-tok-tag";
+        else if (tok.startsWith('"') || tok.startsWith("'")) cls = "gh-tok-string";
+        else cls = "gh-tok-attr";
+        out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
+        last = MARKUP_TOKEN_RE.lastIndex;
+      }
+      if (last < line.length) out += escapeHtml(line.slice(last));
+      return out;
+    }
+    if (JSON_LANGS.has(lower)) {
+      let out = "";
+      let last = 0;
+      JSON_TOKEN_RE.lastIndex = 0;
+      let m2;
+      while ((m2 = JSON_TOKEN_RE.exec(line)) !== null) {
+        if (m2.index > last) out += escapeHtml(line.slice(last, m2.index));
+        const tok = m2[0];
+        let cls = "";
+        if (tok.startsWith("//") || tok.startsWith("/*")) cls = "gh-tok-comment";
+        else if (tok.startsWith('"')) {
+          const after = line.slice(JSON_TOKEN_RE.lastIndex);
+          cls = /^\s*:/.test(after) ? "gh-tok-prop" : "gh-tok-string";
+        } else if (tok === "true" || tok === "false" || tok === "null") {
+          cls = "gh-tok-kw";
+        } else {
+          cls = "gh-tok-num";
+        }
+        out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
+        last = JSON_TOKEN_RE.lastIndex;
+      }
+      if (last < line.length) out += escapeHtml(line.slice(last));
+      return out;
+    }
+    if (CSS_LANGS.has(lower)) {
+      let out = "";
+      let last = 0;
+      CSS_TOKEN_RE.lastIndex = 0;
+      let m2;
+      while ((m2 = CSS_TOKEN_RE.exec(line)) !== null) {
+        if (m2.index > last) out += escapeHtml(line.slice(last, m2.index));
+        const tok = m2[0];
+        let cls = "";
+        if (tok.startsWith("/*")) cls = "gh-tok-comment";
+        else if (tok.startsWith('"') || tok.startsWith("'")) cls = "gh-tok-string";
+        else if (tok.startsWith("@")) cls = "gh-tok-kw";
+        else if (tok.startsWith("#") || /^-?\d/.test(tok)) cls = "gh-tok-num";
+        else {
+          const nextCh = line[CSS_TOKEN_RE.lastIndex] || "";
+          cls = nextCh === "(" ? "gh-tok-fn" : "gh-tok-prop";
+        }
+        out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
+        last = CSS_TOKEN_RE.lastIndex;
+      }
+      if (last < line.length) out += escapeHtml(line.slice(last));
+      return out;
+    }
+    if (SQL_LANGS.has(lower)) {
+      let out = "";
+      let last = 0;
+      SQL_TOKEN_RE.lastIndex = 0;
+      let m2;
+      while ((m2 = SQL_TOKEN_RE.exec(line)) !== null) {
+        if (m2.index > last) out += escapeHtml(line.slice(last, m2.index));
+        const tok = m2[0];
+        let cls = "";
+        if (tok.startsWith("--") || tok.startsWith("/*")) cls = "gh-tok-comment";
+        else if (tok.startsWith("'") || tok.startsWith('"')) cls = "gh-tok-string";
+        else if (/^\d/.test(tok)) cls = "gh-tok-num";
+        else if (SQL_KEYWORDS.has(tok.toUpperCase())) cls = "gh-tok-kw";
+        out += cls ? `<span class="${cls}">${escapeHtml(tok)}</span>` : escapeHtml(tok);
+        last = SQL_TOKEN_RE.lastIndex;
+      }
+      if (last < line.length) out += escapeHtml(line.slice(last));
+      return out;
+    }
+    const hashComments = HASH_COMMENT_LANGS.has(lower);
     const tokenRe = hashComments ? CODE_TOKEN_RE_HASH : CODE_TOKEN_RE_NO_HASH;
     let result = "";
     let lastIdx = 0;
@@ -1632,10 +1964,17 @@
         cls = "gh-tok-comment";
       } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("`")) {
         cls = "gh-tok-string";
+      } else if (tok.startsWith("@")) {
+        cls = "gh-tok-meta";
       } else if (/^\d/.test(tok)) {
         cls = "gh-tok-num";
       } else if (KEYWORDS.has(tok)) {
         cls = "gh-tok-kw";
+      } else if (BUILTIN_TYPES.has(tok) || /^[A-Z][A-Za-z0-9_]*$/.test(tok) && /[a-z]/.test(tok)) {
+        cls = "gh-tok-type";
+      } else {
+        const nextCh = line[tokenRe.lastIndex];
+        if (nextCh === "(") cls = "gh-tok-fn";
       }
       result += cls ? `<span class="${cls}">${escapeHtml(tok)}</span>` : escapeHtml(tok);
       lastIdx = tokenRe.lastIndex;
@@ -1643,7 +1982,76 @@
     if (lastIdx < line.length) {
       result += escapeHtml(line.slice(lastIdx));
     }
-    return result || " ";
+    return result;
+  }
+  function highlightCodeLine(line, langHint = "") {
+    return highlightLineTokens(line, langHint) || " ";
+  }
+  function highlightCodeBlock(content, filename) {
+    const lang = extFromPath(filename);
+    const lines = content.split("\n");
+    const isMarkup = MARKUP_LANGS.has(lang);
+    const isMd = MD_LANGS.has(lang);
+    const blockOpen = isMarkup ? "<!--" : "/*";
+    const blockClose = isMarkup ? "-->" : "*/";
+    const supportsBlockComments = !isMd && !HASH_COMMENT_LANGS.has(lang);
+    let inBlockComment = false;
+    const out = new Array(lines.length);
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i];
+      if (!supportsBlockComments) {
+        out[i] = highlightLineTokens(raw, lang);
+        continue;
+      }
+      if (inBlockComment) {
+        const closeIdx = raw.indexOf(blockClose);
+        if (closeIdx === -1) {
+          out[i] = `<span class="gh-tok-comment">${escapeHtml(raw)}</span>`;
+          continue;
+        }
+        const endPos = closeIdx + blockClose.length;
+        const commentPart = `<span class="gh-tok-comment">${escapeHtml(raw.slice(0, endPos))}</span>`;
+        const rest = raw.slice(endPos);
+        inBlockComment = false;
+        const nextOpen = findUnquotedSequence(rest, blockOpen);
+        if (nextOpen >= 0 && rest.indexOf(blockClose, nextOpen + blockOpen.length) === -1) {
+          inBlockComment = true;
+          out[i] = commentPart + highlightLineTokens(rest.slice(0, nextOpen), lang) + `<span class="gh-tok-comment">${escapeHtml(rest.slice(nextOpen))}</span>`;
+        } else {
+          out[i] = commentPart + highlightLineTokens(rest, lang);
+        }
+        continue;
+      }
+      const openIdx = findUnquotedSequence(raw, blockOpen);
+      if (openIdx >= 0 && raw.indexOf(blockClose, openIdx + blockOpen.length) === -1) {
+        inBlockComment = true;
+        out[i] = highlightLineTokens(raw.slice(0, openIdx), lang) + `<span class="gh-tok-comment">${escapeHtml(raw.slice(openIdx))}</span>`;
+      } else {
+        out[i] = highlightLineTokens(raw, lang);
+      }
+    }
+    return out.join("\n") + (content.endsWith("\n") ? " " : "");
+  }
+  function findUnquotedSequence(line, seq) {
+    let quote = null;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (quote) {
+        if (ch === "\\") {
+          i++;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+        continue;
+      }
+      if (ch === "/" && line[i + 1] === "/") return -1;
+      if (line.startsWith(seq, i)) return i;
+    }
+    return -1;
   }
   function extFromPath(filePath) {
     const name = filePath.split("/").pop() || "";
@@ -3981,6 +4389,12 @@ ${iss.html_url}`,
       editorDraft: "",
       editFileMsg: "",
       editorTab: "edit",
+      editorWrap: false,
+      editorExpanded: false,
+      editorFindOpen: false,
+      editorFindQuery: "",
+      editorReplaceQuery: "",
+      editorFindCase: false,
       commitToNewBranch: false,
       newBranchName: "",
       creatingNewFile: false,
@@ -5774,20 +6188,47 @@ ${iss.html_url}`,
         const gutterNums = Array.from({ length: Math.min(lineCount, 4e3) }, (_, idx) => idx + 1).join("\n");
         const isDirty = state.editorDraft !== (state.selectedFileContent || "");
         const activeBranch = state.codeRef || repo.default_branch;
+        const langLabel = languageLabelFromPath(state.selectedFile);
         const previewPatch = state.editorTab === "diff" ? buildLocalUnifiedPatch(state.selectedFileContent || "", state.editorDraft) : "";
+        const highlightedHtml = state.editorTab === "edit" ? highlightCodeBlock(state.editorDraft, state.selectedFile) : "";
         return `
-                <div class="gh-editor-box">
+                <div class="gh-editor-box ${state.editorExpanded ? "is-expanded" : ""}">
                   <div class="gh-editor-bar">
                     <div class="gh-row-inline">
                       <button type="button" class="gh-tab ${state.editorTab === "edit" ? "is-active" : ""}" data-editor-tab="edit">Edit</button>
                       <button type="button" class="gh-tab ${state.editorTab === "diff" ? "is-active" : ""}" data-editor-tab="diff">Preview diff${isDirty ? " •" : ""}</button>
                     </div>
-                    <span class="taro-muted gh-small" id="gh-editor-status">${lineCount} lines · Tab = 2 spaces · Ctrl+S to commit</span>
+                    <div class="gh-row-inline gh-editor-tools">
+                      ${state.editorTab === "edit" ? `
+                        <button type="button" class="taro-btn gh-btn-xs ${state.editorFindOpen ? "taro-btn-primary" : ""}" id="gh-editor-find-toggle" title="Find &amp; replace (Ctrl+F)">Find</button>
+                        <button type="button" class="taro-btn gh-btn-xs ${state.editorWrap ? "taro-btn-primary" : ""}" id="gh-editor-wrap-toggle" title="Toggle word wrap">Wrap</button>
+                        <button type="button" class="taro-btn gh-btn-xs ${state.editorExpanded ? "taro-btn-primary" : ""}" id="gh-editor-expand-toggle" title="Toggle tall editor">${state.editorExpanded ? "Compact" : "Expand"}</button>
+                      ` : ""}
+                      <span class="gh-editor-lang">${escapeHtml(langLabel)}</span>
+                      <span class="taro-muted gh-small" id="gh-editor-status">Ln 1, Col 1 · ${lineCount} lines</span>
+                    </div>
                   </div>
+                  ${state.editorTab === "edit" && state.editorFindOpen ? `
+                    <div class="gh-editor-find" id="gh-editor-find-bar">
+                      <input id="gh-editor-find-input" class="taro-input gh-search-sm" value="${escapeHtml(state.editorFindQuery)}" placeholder="Find in file..." />
+                      <button type="button" class="taro-btn gh-btn-xs ${state.editorFindCase ? "taro-btn-primary" : ""}" id="gh-editor-find-case" title="Match case">Aa</button>
+                      <span class="taro-muted gh-small gh-editor-find-count" id="gh-editor-find-count"></span>
+                      <button type="button" class="taro-btn gh-btn-xs" id="gh-editor-find-prev" title="Previous match (Shift+Enter)">↑</button>
+                      <button type="button" class="taro-btn gh-btn-xs" id="gh-editor-find-next" title="Next match (Enter)">↓</button>
+                      <input id="gh-editor-replace-input" class="taro-input gh-search-sm" value="${escapeHtml(state.editorReplaceQuery)}" placeholder="Replace with..." />
+                      <button type="button" class="taro-btn gh-btn-xs" id="gh-editor-replace-one">Replace</button>
+                      <button type="button" class="taro-btn gh-btn-xs" id="gh-editor-replace-all">All</button>
+                      <button type="button" class="taro-btn gh-btn-xs" id="gh-editor-find-close" aria-label="Close find">✕</button>
+                    </div>
+                  ` : ""}
                   ${state.editorTab === "edit" ? `
-                    <div class="gh-editor-surface">
+                    <div class="gh-editor-surface ${state.editorWrap ? "is-wrap" : ""} ${state.editorExpanded ? "is-expanded" : ""}">
                       <pre class="gh-editor-gutter" id="gh-edit-gutter" aria-hidden="true">${gutterNums}</pre>
-                      <textarea id="gh-edit-file-content" class="gh-code-editor-ta" spellcheck="false" wrap="off">${escapeHtml(state.editorDraft)}</textarea>
+                      <div class="gh-editor-stage">
+                        <div class="gh-editor-active-line" id="gh-edit-active-line" aria-hidden="true"></div>
+                        <pre class="gh-editor-highlight" id="gh-edit-highlight" aria-hidden="true"><code id="gh-edit-highlight-code">${highlightedHtml}</code></pre>
+                        <textarea id="gh-edit-file-content" class="gh-code-editor-ta" spellcheck="false" wrap="${state.editorWrap ? "soft" : "off"}" autocomplete="off" autocorrect="off" autocapitalize="off">${escapeHtml(state.editorDraft)}</textarea>
+                      </div>
                     </div>
                   ` : `
                     <div class="gh-editor-preview">
@@ -7217,9 +7658,98 @@ ${filesList}`
       });
       const editorTa = root.querySelector("#gh-edit-file-content");
       const editorGutter = root.querySelector("#gh-edit-gutter");
+      const editorHighlight = root.querySelector("#gh-edit-highlight");
+      const editorHighlightCode = root.querySelector("#gh-edit-highlight-code");
+      const editorActiveLine = root.querySelector("#gh-edit-active-line");
       const editorStatus = root.querySelector("#gh-editor-status");
+      const snapshotEditorInputs = () => {
+        const ta = root.querySelector("#gh-edit-file-content");
+        if (ta) state.editorDraft = ta.value;
+        const msgInp = root.querySelector("#gh-edit-file-msg");
+        if (msgInp) state.editFileMsg = msgInp.value;
+      };
+      root.querySelector("#gh-editor-wrap-toggle")?.addEventListener("click", () => {
+        snapshotEditorInputs();
+        state.editorWrap = !state.editorWrap;
+        render();
+      });
+      root.querySelector("#gh-editor-expand-toggle")?.addEventListener("click", () => {
+        snapshotEditorInputs();
+        state.editorExpanded = !state.editorExpanded;
+        render();
+      });
+      root.querySelector("#gh-editor-find-toggle")?.addEventListener("click", () => {
+        snapshotEditorInputs();
+        state.editorFindOpen = !state.editorFindOpen;
+        render();
+        if (state.editorFindOpen) {
+          const inp = root.querySelector("#gh-editor-find-input");
+          inp?.focus();
+          inp?.select();
+        }
+      });
+      root.querySelector("#gh-editor-find-close")?.addEventListener("click", () => {
+        snapshotEditorInputs();
+        state.editorFindOpen = false;
+        render();
+        root.querySelector("#gh-edit-file-content")?.focus();
+      });
+      root.querySelector("#gh-editor-find-case")?.addEventListener("click", () => {
+        snapshotEditorInputs();
+        state.editorFindCase = !state.editorFindCase;
+        render();
+        root.querySelector("#gh-editor-find-input")?.focus();
+      });
       if (editorTa) {
-        const syncEditorChrome = () => {
+        const editingFilename = state.selectedFile || "";
+        const commentPrefix = lineCommentPrefixForPath(editingFilename);
+        const PAIRS = { "(": ")", "[": "]", "{": "}", '"': '"', "'": "'", "`": "`" };
+        const CLOSERS = new Set(Object.values(PAIRS));
+        let hlRaf = 0;
+        const replaceRangeUndoable = (start, end, replacement, selStart, selEnd) => {
+          editorTa.focus();
+          editorTa.setSelectionRange(start, end);
+          let applied = false;
+          try {
+            applied = document.execCommand("insertText", false, replacement);
+          } catch {
+            applied = false;
+          }
+          if (!applied) {
+            editorTa.setRangeText(replacement, start, end, "end");
+          }
+          editorTa.setSelectionRange(selStart, selEnd);
+        };
+        const syncScroll = () => {
+          if (editorGutter) editorGutter.scrollTop = editorTa.scrollTop;
+          if (editorHighlight) {
+            editorHighlight.scrollTop = editorTa.scrollTop;
+            editorHighlight.scrollLeft = editorTa.scrollLeft;
+          }
+          syncActiveLine();
+        };
+        const syncActiveLine = () => {
+          if (!editorActiveLine || state.editorWrap) {
+            if (editorActiveLine) editorActiveLine.style.display = "none";
+            return;
+          }
+          const before = editorTa.value.slice(0, editorTa.selectionStart);
+          const curLine = before.split("\n").length;
+          const cs = window.getComputedStyle(editorTa);
+          const lineH = parseFloat(cs.lineHeight) || 18.6;
+          const padTop = parseFloat(cs.paddingTop) || 10;
+          const topPx = padTop + (curLine - 1) * lineH - editorTa.scrollTop;
+          editorActiveLine.style.display = "block";
+          editorActiveLine.style.height = `${lineH}px`;
+          editorActiveLine.style.transform = `translateY(${topPx}px)`;
+        };
+        const paintHighlightNow = () => {
+          hlRaf = 0;
+          if (editorHighlightCode) {
+            editorHighlightCode.innerHTML = highlightCodeBlock(editorTa.value, editingFilename);
+          }
+        };
+        const syncEditorChrome = (rehighlight = true) => {
           state.editorDraft = editorTa.value;
           const lines = editorTa.value.split("\n").length;
           if (editorGutter) {
@@ -7229,40 +7759,318 @@ ${filesList}`
           const curLine = before.split("\n").length;
           const curCol = before.length - before.lastIndexOf("\n");
           if (editorStatus) {
-            editorStatus.textContent = `Ln ${curLine}, Col ${curCol} · ${lines} lines · Tab = 2 spaces · Ctrl+S to commit`;
+            editorStatus.textContent = `Ln ${curLine}, Col ${curCol} · ${lines} lines`;
           }
           const commitBtn = root.querySelector("#gh-edit-file-commit");
           if (commitBtn && !state.committingFile) {
             commitBtn.disabled = state.editorDraft === (state.selectedFileContent || "");
           }
+          if (rehighlight && editorHighlightCode) {
+            if (editorTa.value.length > 8e4) {
+              if (!hlRaf) hlRaf = window.requestAnimationFrame(paintHighlightNow);
+            } else {
+              paintHighlightNow();
+            }
+          }
+          syncActiveLine();
         };
-        editorTa.addEventListener("input", syncEditorChrome);
-        editorTa.addEventListener("keyup", syncEditorChrome);
-        editorTa.addEventListener("click", syncEditorChrome);
-        editorTa.addEventListener("scroll", () => {
-          if (editorGutter) editorGutter.scrollTop = editorTa.scrollTop;
+        const findMatches = (query) => {
+          if (!query) return [];
+          const hay = state.editorFindCase ? editorTa.value : editorTa.value.toLowerCase();
+          const needle = state.editorFindCase ? query : query.toLowerCase();
+          const out = [];
+          let pos = 0;
+          while (pos <= hay.length - needle.length) {
+            const idx = hay.indexOf(needle, pos);
+            if (idx === -1) break;
+            out.push(idx);
+            pos = idx + Math.max(1, needle.length);
+          }
+          return out;
+        };
+        const updateFindCount = (activeIdx = -1) => {
+          const countEl = root.querySelector("#gh-editor-find-count");
+          if (!countEl) return;
+          const q = state.editorFindQuery;
+          if (!q) {
+            countEl.textContent = "";
+            return;
+          }
+          const matches = findMatches(q);
+          if (!matches.length) {
+            countEl.textContent = "0 matches";
+          } else if (activeIdx >= 0) {
+            countEl.textContent = `${activeIdx + 1} of ${matches.length}`;
+          } else {
+            countEl.textContent = `${matches.length} ${matches.length === 1 ? "match" : "matches"}`;
+          }
+        };
+        const jumpToMatch = (dir) => {
+          const q = state.editorFindQuery;
+          const matches = findMatches(q);
+          if (!matches.length) {
+            updateFindCount();
+            return;
+          }
+          const curStart = editorTa.selectionStart;
+          const curEnd = editorTa.selectionEnd;
+          let nextIdx = 0;
+          if (dir === 1) {
+            nextIdx = matches.findIndex((m) => m >= curEnd);
+            if (nextIdx === -1) nextIdx = 0;
+          } else {
+            for (let i = matches.length - 1; i >= 0; i--) {
+              if (matches[i] < curStart) {
+                nextIdx = i;
+                break;
+              }
+              if (i === 0) nextIdx = matches.length - 1;
+            }
+          }
+          const pos = matches[nextIdx];
+          editorTa.focus();
+          editorTa.setSelectionRange(pos, pos + q.length);
+          const lineNum = editorTa.value.slice(0, pos).split("\n").length;
+          const cs = window.getComputedStyle(editorTa);
+          const lineH = parseFloat(cs.lineHeight) || 18.6;
+          const targetTop = Math.max(0, (lineNum - 4) * lineH);
+          editorTa.scrollTop = targetTop;
+          syncScroll();
+          updateFindCount(nextIdx);
+        };
+        const findInp = root.querySelector("#gh-editor-find-input");
+        const replaceInp = root.querySelector("#gh-editor-replace-input");
+        findInp?.addEventListener("input", () => {
+          state.editorFindQuery = findInp.value;
+          updateFindCount();
         });
+        findInp?.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            jumpToMatch(ev.shiftKey ? -1 : 1);
+          } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            state.editorFindOpen = false;
+            render();
+            root.querySelector("#gh-edit-file-content")?.focus();
+          }
+        });
+        replaceInp?.addEventListener("input", () => {
+          state.editorReplaceQuery = replaceInp.value;
+        });
+        root.querySelector("#gh-editor-find-next")?.addEventListener("click", () => jumpToMatch(1));
+        root.querySelector("#gh-editor-find-prev")?.addEventListener("click", () => jumpToMatch(-1));
+        root.querySelector("#gh-editor-replace-one")?.addEventListener("click", () => {
+          const q = state.editorFindQuery;
+          if (!q) return;
+          const sel = editorTa.value.slice(editorTa.selectionStart, editorTa.selectionEnd);
+          const matchesSel = state.editorFindCase ? sel === q : sel.toLowerCase() === q.toLowerCase();
+          if (matchesSel) {
+            const s = editorTa.selectionStart;
+            const rep = state.editorReplaceQuery;
+            replaceRangeUndoable(s, editorTa.selectionEnd, rep, s, s + rep.length);
+            syncEditorChrome(true);
+          }
+          jumpToMatch(1);
+        });
+        root.querySelector("#gh-editor-replace-all")?.addEventListener("click", () => {
+          const q = state.editorFindQuery;
+          if (!q) return;
+          const matches = findMatches(q);
+          if (!matches.length) return;
+          const rep = state.editorReplaceQuery;
+          const src = editorTa.value;
+          let out = "";
+          let cursor = 0;
+          for (const m of matches) {
+            out += src.slice(cursor, m) + rep;
+            cursor = m + q.length;
+          }
+          out += src.slice(cursor);
+          replaceRangeUndoable(0, src.length, out, 0, 0);
+          syncEditorChrome(true);
+          updateFindCount();
+          void taro2.ui.toast(`Replaced ${matches.length} ${matches.length === 1 ? "occurrence" : "occurrences"}.`, "info");
+        });
+        updateFindCount();
+        editorTa.addEventListener("input", () => syncEditorChrome(true));
+        editorTa.addEventListener("keyup", () => syncEditorChrome(false));
+        editorTa.addEventListener("click", () => syncEditorChrome(false));
+        editorTa.addEventListener("select", () => syncActiveLine());
+        editorTa.addEventListener("focus", () => syncActiveLine());
+        editorTa.addEventListener("scroll", syncScroll);
+        syncActiveLine();
         editorTa.addEventListener("keydown", (ev) => {
+          const mod = ev.ctrlKey || ev.metaKey;
+          const val = editorTa.value;
+          const start = editorTa.selectionStart;
+          const end = editorTa.selectionEnd;
+          if (mod && ev.key.toLowerCase() === "f") {
+            ev.preventDefault();
+            const selected = val.slice(start, end);
+            if (selected && !selected.includes("\n") && selected.length <= 120) {
+              state.editorFindQuery = selected;
+            }
+            snapshotEditorInputs();
+            state.editorFindOpen = true;
+            render();
+            const inp = root.querySelector("#gh-editor-find-input");
+            inp?.focus();
+            inp?.select();
+            return;
+          }
+          if (mod && ev.key.toLowerCase() === "s") {
+            ev.preventDefault();
+            root.querySelector("#gh-edit-file-msg")?.focus();
+            return;
+          }
+          if (mod && ev.key === "/") {
+            ev.preventDefault();
+            const blockStart = val.lastIndexOf("\n", start - 1) + 1;
+            const endLineBreak = val.indexOf("\n", end);
+            const blockEnd = endLineBreak === -1 ? val.length : endLineBreak;
+            const block = val.slice(blockStart, blockEnd);
+            const lines = block.split("\n");
+            const trimmedPrefix = commentPrefix.trim();
+            const allCommented = lines.every((l) => !l.trim() || l.trimStart().startsWith(trimmedPrefix));
+            const updated = lines.map((l) => {
+              if (!l.trim()) return l;
+              if (allCommented) {
+                const idx = l.indexOf(commentPrefix);
+                if (idx >= 0) return l.slice(0, idx) + l.slice(idx + commentPrefix.length);
+                const tIdx = l.indexOf(trimmedPrefix);
+                return tIdx >= 0 ? l.slice(0, tIdx) + l.slice(tIdx + trimmedPrefix.length) : l;
+              }
+              const indent = /^(\s*)/.exec(l)?.[1] || "";
+              return `${indent}${commentPrefix}${l.slice(indent.length)}`;
+            }).join("\n");
+            replaceRangeUndoable(blockStart, blockEnd, updated, blockStart, blockStart + updated.length);
+            syncEditorChrome(true);
+            return;
+          }
+          if (mod && ev.shiftKey && ev.key.toLowerCase() === "d") {
+            ev.preventDefault();
+            const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+            const lineEndIdx = val.indexOf("\n", end);
+            const lineEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
+            const chunk = val.slice(lineStart, lineEnd);
+            const insertPos = lineEnd;
+            replaceRangeUndoable(insertPos, insertPos, `
+${chunk}`, insertPos + 1, insertPos + 1 + chunk.length);
+            syncEditorChrome(true);
+            return;
+          }
+          if (ev.altKey && !mod && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
+            ev.preventDefault();
+            const blockStart = val.lastIndexOf("\n", start - 1) + 1;
+            const endNl = val.indexOf("\n", end);
+            const blockEnd = endNl === -1 ? val.length : endNl;
+            if (ev.key === "ArrowUp" && blockStart > 0) {
+              const prevStart = val.lastIndexOf("\n", blockStart - 2) + 1;
+              const prevLine = val.slice(prevStart, blockStart - 1);
+              const curBlock = val.slice(blockStart, blockEnd);
+              const swapped = `${curBlock}
+${prevLine}`;
+              const delta = prevLine.length + 1;
+              replaceRangeUndoable(prevStart, blockEnd, swapped, start - delta, end - delta);
+              syncEditorChrome(true);
+            } else if (ev.key === "ArrowDown" && blockEnd < val.length) {
+              const nextEndNl = val.indexOf("\n", blockEnd + 1);
+              const nextEnd = nextEndNl === -1 ? val.length : nextEndNl;
+              const curBlock = val.slice(blockStart, blockEnd);
+              const nextLine = val.slice(blockEnd + 1, nextEnd);
+              const swapped = `${nextLine}
+${curBlock}`;
+              const delta = nextLine.length + 1;
+              replaceRangeUndoable(blockStart, nextEnd, swapped, start + delta, end + delta);
+              syncEditorChrome(true);
+            }
+            return;
+          }
           if (ev.key === "Tab") {
             ev.preventDefault();
-            const start = editorTa.selectionStart;
-            const end = editorTa.selectionEnd;
-            const val = editorTa.value;
-            if (!ev.shiftKey) {
-              editorTa.value = `${val.slice(0, start)}  ${val.slice(end)}`;
-              editorTa.selectionStart = editorTa.selectionEnd = start + 2;
+            if (start !== end && val.slice(start, end).includes("\n")) {
+              const blockStart = val.lastIndexOf("\n", start - 1) + 1;
+              const endNl = val.indexOf("\n", end);
+              const blockEnd = endNl === -1 ? val.length : endNl;
+              const lines = val.slice(blockStart, blockEnd).split("\n");
+              const updated = lines.map((l) => {
+                if (!ev.shiftKey) return `  ${l}`;
+                if (l.startsWith("  ")) return l.slice(2);
+                if (l.startsWith("	") || l.startsWith(" ")) return l.slice(1);
+                return l;
+              }).join("\n");
+              replaceRangeUndoable(blockStart, blockEnd, updated, blockStart, blockStart + updated.length);
+            } else if (!ev.shiftKey) {
+              replaceRangeUndoable(start, end, "  ", start + 2, start + 2);
             } else {
               const lineStart = val.lastIndexOf("\n", start - 1) + 1;
               if (val.slice(lineStart, lineStart + 2) === "  ") {
-                editorTa.value = `${val.slice(0, lineStart)}${val.slice(lineStart + 2)}`;
-                editorTa.selectionStart = Math.max(lineStart, start - 2);
-                editorTa.selectionEnd = Math.max(lineStart, end - 2);
+                replaceRangeUndoable(lineStart, lineStart + 2, "", Math.max(lineStart, start - 2), Math.max(lineStart, end - 2));
+              } else if (val[lineStart] === " " || val[lineStart] === "	") {
+                replaceRangeUndoable(lineStart, lineStart + 1, "", Math.max(lineStart, start - 1), Math.max(lineStart, end - 1));
               }
             }
-            syncEditorChrome();
-          } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
+            syncEditorChrome(true);
+            return;
+          }
+          if (ev.key === "Enter" && !mod && !ev.altKey) {
             ev.preventDefault();
-            root.querySelector("#gh-edit-file-msg")?.focus();
+            const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+            const lineBefore = val.slice(lineStart, start);
+            const indent = /^(\s*)/.exec(lineBefore)?.[1] || "";
+            const prevChar = lineBefore.trimEnd().slice(-1);
+            const nextChar = val[end] || "";
+            const opensBlock = prevChar === "{" || prevChar === "[" || prevChar === "(" || prevChar === ":";
+            const betweenBrackets = prevChar === "{" && nextChar === "}" || prevChar === "[" && nextChar === "]" || prevChar === "(" && nextChar === ")";
+            if (betweenBrackets) {
+              const ins = `
+${indent}  
+${indent}`;
+              const caret = start + 1 + indent.length + 2;
+              replaceRangeUndoable(start, end, ins, caret, caret);
+            } else {
+              const nextIndent = opensBlock ? `${indent}  ` : indent;
+              const ins = `
+${nextIndent}`;
+              const caret = start + ins.length;
+              replaceRangeUndoable(start, end, ins, caret, caret);
+            }
+            syncEditorChrome(true);
+            return;
+          }
+          if (ev.key === "Backspace" && start === end && start > 0) {
+            const prev = val[start - 1];
+            const next = val[start];
+            if (PAIRS[prev] && PAIRS[prev] === next) {
+              ev.preventDefault();
+              replaceRangeUndoable(start - 1, start + 1, "", start - 1, start - 1);
+              syncEditorChrome(true);
+              return;
+            }
+          }
+          if (!mod && !ev.altKey && start === end && CLOSERS.has(ev.key) && val[start] === ev.key) {
+            ev.preventDefault();
+            editorTa.setSelectionRange(start + 1, start + 1);
+            syncEditorChrome(false);
+            return;
+          }
+          if (!mod && !ev.altKey && PAIRS[ev.key]) {
+            const close = PAIRS[ev.key];
+            if (start !== end) {
+              ev.preventDefault();
+              const wrapped = `${ev.key}${val.slice(start, end)}${close}`;
+              replaceRangeUndoable(start, end, wrapped, start + 1, end + 1);
+              syncEditorChrome(true);
+              return;
+            }
+            const nextCh = val[start] || "";
+            const canAutoClose = !nextCh || /[\s)\]}.,;:]/.test(nextCh);
+            if (canAutoClose) {
+              ev.preventDefault();
+              replaceRangeUndoable(start, end, `${ev.key}${close}`, start + 1, start + 1);
+              syncEditorChrome(true);
+            }
           }
         });
       }
