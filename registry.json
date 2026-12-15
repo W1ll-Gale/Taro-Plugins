@@ -30,6 +30,20 @@
       "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/github",
       "tags": ["github", "git", "developer", "issues", "pull-requests", "ci", "sync"],
       "official": true
+    },
+    {
+      "id": "org.taro.shopping",
+      "name": "Shopping List",
+      "version": "1.0.0",
+      "description": "Offline collaborative shopping lists with smart quick-add, auto-aisles, multi-shop filters, budgets, staples, bundles, trip history, and a mobile Shop mode.",
+      "author": "Taro Contributors",
+      "icon": "🛒",
+      "iconUrl": "https://plugins.taro.gay/plugins/shopping/icon.svg",
+      "localDir": "plugins/shopping",
+      "manifestUrl": "https://plugins.taro.gay/plugins/shopping/manifest.json",
+      "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/shopping",
+      "tags": ["shopping", "groceries", "household", "offline", "budget", "lists"],
+      "official": true
     }
   ]
 }

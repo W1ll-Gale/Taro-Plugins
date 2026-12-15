@@ -12,7 +12,7 @@
     "dev": "node tools/cli.mjs dev",
     "new": "node tools/cli.mjs new",
     "build:pages": "node tools/cli.mjs build-registry",
-    "test": "node tools/test-cli.mjs && node tools/test-github-plugin.mjs"
+    "test": "node tools/test-cli.mjs && node tools/test-github-plugin.mjs && node tools/test-shopping-plugin.mjs"
   },
   "engines": {
     "node": ">=20.0.0"

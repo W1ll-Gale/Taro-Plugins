@@ -90,6 +90,7 @@ https://plugins.taro.gay/registry.json
 Currently included:
 
 - [`org.taro.github`](./plugins/github/README.md) - official GitHub integration covering OAuth Device Flow, synced Issues/PRs/Milestones/Releases, custom Repo Dashboard item, Board embeds, Home widget, and Workspace Theme Studio support.
+- [`org.taro.shopping`](./plugins/shopping/README.md) - official 100% offline collaborative shopping list with smart quick-add, auto-aisles, multi-shop filters, budgets, workspace staples & bundles, trip history, Board embeds, Home widget, and mobile Shop mode.
 - [`org.taro.hello`](./plugins/hello-taro/README.md) - minimal reference plugin covering custom items, Board embeds, Home widgets, commands, item actions, events, schedules, and Sprout tools.
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) if you want to submit a plugin or improve the SDK.

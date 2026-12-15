@@ -1,0 +1,1686 @@
+import type { PluginContext, TaroPluginSdk } from '../../../sdk/index';
+import { DEFAULT_AISLES, inferAisleId, normaliseNameKey } from './aisles';
+import {
+  icoAlert,
+  icoArrowDown,
+  icoArrowUp,
+  icoCart,
+  icoCheck,
+  icoChevronDown,
+  icoChevronRight,
+  icoEdit,
+  icoHistory,
+  icoList,
+  icoPackage,
+  icoPlus,
+  icoSliders,
+  icoStar,
+  icoStore,
+  icoTrash,
+} from './icons';
+import {
+  computeBudgetStats,
+  escapeHtml,
+  formatMoney,
+  parseQuickAddInput,
+  resolveCurrencySymbol,
+} from './parser';
+import {
+  addItemsToList,
+  clearCheckedWithoutHistory,
+  createMountedItemAdapter,
+  deleteShoppingItem,
+  deleteTripRecord,
+  ensureShopKnown,
+  finishTrip,
+  getAutocompleteSuggestions,
+  loadWorkspaceLibrary,
+  makeId,
+  parseListState,
+  recordLearnedItems,
+  saveAisles,
+  saveBundles,
+  saveShops,
+  saveStaples,
+  setListBudget,
+  toggleStapleForItem,
+  updateShoppingItem,
+  type SuggestionEntry,
+} from './store';
+import type {
+  AisleDef,
+  BundleEntry,
+  ListState,
+  ShoppingBundle,
+  ShoppingItem,
+  WorkspaceLibrary,
+} from './types';
+
+type ActiveTab = 'list' | 'staples' | 'history' | 'aisles';
+
+const CLEANUP_KEY = '__slItemCleanup';
+
+function formatTripDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  try {
+    return d.toLocaleDateString('en-GB', {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return d.toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
+export async function mountShoppingListView(
+  root: HTMLElement,
+  context: PluginContext,
+  taro: TaroPluginSdk
+): Promise<void> {
+  const rootAny = root as HTMLElement & { [CLEANUP_KEY]?: () => void };
+  rootAny[CLEANUP_KEY]?.();
+
+  const adapter = createMountedItemAdapter(taro);
+  const canEdit = Boolean(context.canEdit);
+  const embedded = Boolean(context.embedded);
+
+  let unmounted = false;
+  let activeTab: ActiveTab = 'list';
+  let shopMode = false;
+  let shopFilter = '__all__';
+  let checkedExpanded = false;
+  let editingItemId: string | null = null;
+  let expandedTripIds = new Set<string>();
+  let quickDraft = '';
+  let suggestIdx = -1;
+  let showBundleForm = false;
+  let editingBundleId: string | null = null;
+  let showStapleForm = false;
+
+  let wsConfig: Record<string, unknown> = await taro.config.getWorkspace().catch(() => ({} as Record<string, unknown>));
+  let currency = resolveCurrencySymbol(wsConfig);
+  let lib: WorkspaceLibrary = await loadWorkspaceLibrary(taro);
+  let state: ListState = parseListState(await adapter.getData().catch(() => ({})), lib.aisles);
+
+  const aisleMap = (): Map<string, AisleDef> => new Map(lib.aisles.map((a) => [a.id, a]));
+
+  const stapleKeySet = (): Set<string> => new Set(lib.staples.map((s) => normaliseNameKey(s.name)));
+
+  const allShopsForFilter = (): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const s of [...lib.shops, ...state.items.map((i) => i.shop)]) {
+      const trimmed = s.trim();
+      if (!trimmed) continue;
+      const low = trimmed.toLowerCase();
+      if (seen.has(low)) continue;
+      seen.add(low);
+      out.push(trimmed);
+    }
+    return out;
+  };
+
+  const matchesShopFilter = (item: ShoppingItem): boolean => {
+    if (shopFilter === '__all__') return true;
+    if (shopFilter === '__any__') return !item.shop;
+    return item.shop.toLowerCase() === shopFilter.toLowerCase();
+  };
+
+  const filteredItems = (): ShoppingItem[] => state.items.filter(matchesShopFilter);
+
+  const groupByAisle = (items: ShoppingItem[]): Array<{ aisle: AisleDef; items: ShoppingItem[] }> => {
+    const byId = new Map<string, ShoppingItem[]>();
+    for (const it of items) {
+      const list = byId.get(it.aisleId) || [];
+      list.push(it);
+      byId.set(it.aisleId, list);
+    }
+    const groups: Array<{ aisle: AisleDef; items: ShoppingItem[] }> = [];
+    for (const aisle of lib.aisles) {
+      const arr = byId.get(aisle.id);
+      if (arr && arr.length > 0) {
+        groups.push({ aisle, items: arr });
+      }
+    }
+    return groups;
+  };
+
+  const handleQuickAddSubmit = async (rawText: string, override?: Partial<SuggestionEntry>) => {
+    if (!canEdit) return;
+    const parsed = parseQuickAddInput(rawText, currency);
+    const name = (override?.name || parsed.name).trim();
+    if (!name) return;
+
+    const chosenShop = override?.shop
+      || parsed.shop
+      || (shopFilter !== '__all__' && shopFilter !== '__any__' ? shopFilter : '');
+
+    if (chosenShop) {
+      await ensureShopKnown(taro, lib, chosenShop);
+    }
+
+    const aisleId = override?.aisleId || inferAisleId(name, lib.aisles, lib.memory, lib.staples);
+    const qty = parsed.qty || override?.qty || '';
+    const price = parsed.price !== null ? parsed.price : (override?.price ?? null);
+    const note = parsed.note || override?.note || '';
+
+    const res = await addItemsToList(
+      adapter,
+      state,
+      lib,
+      [{ name, qty, aisleId, shop: chosenShop, price, note }],
+      currency,
+      { mergeDuplicates: true }
+    );
+
+    if (res.skippedCap > 0) {
+      await taro.ui.toast('List is full (220 items). Finish a trip or clear checked items first.', 'error');
+      return;
+    }
+
+    state = { ...state, items: res.nextItems };
+    quickDraft = '';
+    suggestIdx = -1;
+
+    await recordLearnedItems(taro, lib, [
+      { name, aisleId, price, qty, shop: chosenShop, incrementBuy: false },
+    ]).catch(() => {});
+
+    if (res.merged > 0) {
+      await taro.ui.toast(`Updated quantity for ${name}.`, 'info');
+    }
+    render();
+    const inputEl = root.querySelector<HTMLInputElement>('#sl-quick-input');
+    inputEl?.focus();
+  };
+
+  const handleToggleChecked = async (itemId: string) => {
+    if (!canEdit) return;
+    const target = state.items.find((i) => i.id === itemId);
+    if (!target) return;
+    const updated = await updateShoppingItem(
+      adapter,
+      state,
+      itemId,
+      (it) => ({ ...it, checked: !it.checked, unavailable: false }),
+      currency
+    );
+    if (updated) {
+      state = { ...state, items: state.items.map((i) => (i.id === itemId ? updated : i)) };
+      render();
+    }
+  };
+
+  const handleToggleUnavailable = async (itemId: string) => {
+    if (!canEdit) return;
+    const updated = await updateShoppingItem(
+      adapter,
+      state,
+      itemId,
+      (it) => ({ ...it, unavailable: !it.unavailable, checked: false }),
+      currency
+    );
+    if (updated) {
+      state = { ...state, items: state.items.map((i) => (i.id === itemId ? updated : i)) };
+      render();
+    }
+  };
+
+  const handleDeleteItem = async (itemId: string) => {
+    if (!canEdit) return;
+    const ok = await deleteShoppingItem(adapter, state, itemId, currency);
+    if (ok) {
+      if (editingItemId === itemId) editingItemId = null;
+      state = { ...state, items: state.items.filter((i) => i.id !== itemId) };
+      render();
+    }
+  };
+
+  const handleFinishTrip = async () => {
+    if (!canEdit) return;
+    const res = await finishTrip(adapter, state, currency, shopFilter);
+    if (!res.trip || res.clearedCount === 0) {
+      await taro.ui.toast('Tick off items in your trolley before finishing a trip.', 'info');
+      return;
+    }
+
+    // Record completed purchases in workspace learned memory.
+    await recordLearnedItems(
+      taro,
+      lib,
+      res.trip.items.map((it) => ({
+        name: it.name,
+        aisleId: it.aisleId,
+        price: it.price,
+        qty: it.qty,
+        shop: it.shop,
+        incrementBuy: true,
+      }))
+    ).catch(() => {});
+
+    state = {
+      ...state,
+      items: res.remainingItems,
+      trips: [res.trip, ...state.trips].slice(0, 40),
+    };
+    checkedExpanded = false;
+    const totalLabel = res.trip.totalSpent !== null ? ` (${formatMoney(res.trip.totalSpent, currency)})` : '';
+    await taro.ui.toast(
+      `Trip saved: ${res.clearedCount} item${res.clearedCount === 1 ? '' : 's'}${totalLabel}.`,
+      'success'
+    );
+    render();
+  };
+
+  const handleClearChecked = async () => {
+    if (!canEdit) return;
+    const count = await clearCheckedWithoutHistory(adapter, state, currency);
+    if (count === 0) return;
+    state = { ...state, items: state.items.filter((i) => !i.checked) };
+    checkedExpanded = false;
+    await taro.ui.toast(`Cleared ${count} checked item${count === 1 ? '' : 's'}.`, 'info');
+    render();
+  };
+
+  const renderQuickPreviewAndSuggestions = () => {
+    const previewEl = root.querySelector<HTMLElement>('#sl-quick-preview');
+    const suggestHost = root.querySelector<HTMLElement>('#sl-suggest-host');
+    if (previewEl) {
+      const parsed = parseQuickAddInput(quickDraft, currency);
+      if (!parsed.name) {
+        previewEl.innerHTML = '<span>Tip: try <code>2L milk £1.45 @Tesco (green carton)</code></span>';
+      } else {
+        const inferredAisle = aisleMap().get(
+          inferAisleId(parsed.name, lib.aisles, lib.memory, lib.staples)
+        );
+        const chips: string[] = [];
+        if (parsed.qty) chips.push(`<span class="sl-chip sl-chip-qty">${escapeHtml(parsed.qty)}</span>`);
+        if (inferredAisle) chips.push(`<span class="sl-chip">${escapeHtml(inferredAisle.name)}</span>`);
+        const effectiveShop = parsed.shop || (shopFilter !== '__all__' && shopFilter !== '__any__' ? shopFilter : '');
+        if (effectiveShop) chips.push(`<span class="sl-chip">@${escapeHtml(effectiveShop)}</span>`);
+        if (parsed.price !== null) chips.push(`<span class="sl-chip sl-chip-price">${escapeHtml(formatMoney(parsed.price, currency))}</span>`);
+        if (parsed.note) chips.push(`<span class="sl-chip">${escapeHtml(parsed.note)}</span>`);
+        previewEl.innerHTML = chips.join('');
+      }
+    }
+
+    if (suggestHost) {
+      const parsed = parseQuickAddInput(quickDraft, currency);
+      const suggestions = parsed.name.length >= 1 ? getAutocompleteSuggestions(parsed.name, lib, 5) : [];
+      if (suggestions.length === 0) {
+        suggestHost.innerHTML = '';
+        suggestIdx = -1;
+        return;
+      }
+      if (suggestIdx >= suggestions.length) suggestIdx = suggestions.length - 1;
+      const aMap = aisleMap();
+      suggestHost.innerHTML = `
+        <div class="sl-suggest" role="listbox">
+          ${suggestions
+            .map((s, idx) => {
+              const aName = aMap.get(s.aisleId)?.name || 'Other';
+              const metaBits: string[] = [escapeHtml(aName)];
+              if (s.shop) metaBits.push(`@${escapeHtml(s.shop)}`);
+              if (s.price !== null) metaBits.push(escapeHtml(formatMoney(s.price, currency)));
+              return `
+                <button type="button" class="sl-suggest-item ${idx === suggestIdx ? 'is-selected' : ''}" data-suggest-idx="${idx}">
+                  <span>${s.source === 'staple' ? `${icoStar(true, 12)} ` : ''}${escapeHtml(s.name)}${s.qty ? ` <span class="taro-muted">(${escapeHtml(s.qty)})</span>` : ''}</span>
+                  <span class="sl-suggest-meta">${metaBits.join(' · ')}</span>
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+      suggestHost.querySelectorAll<HTMLButtonElement>('[data-suggest-idx]').forEach((btn) => {
+        btn.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+          const idx = Number(btn.dataset.suggestIdx);
+          const pick = suggestions[idx];
+          if (pick) void handleQuickAddSubmit(quickDraft, pick);
+        });
+      });
+    }
+  };
+
+  const renderItemRow = (item: ShoppingItem, compact = false): string => {
+    const isStaple = stapleKeySet().has(normaliseNameKey(item.name));
+    const isEditing = !compact && !shopMode && editingItemId === item.id;
+
+    if (isEditing) {
+      const shopOptions = allShopsForFilter();
+      return `
+        <div class="sl-editor" data-editor-id="${escapeHtml(item.id)}">
+          <div class="sl-form-grid">
+            <label class="sl-field">
+              <span class="sl-label">Item name</span>
+              <input class="sl-input" name="name" value="${escapeHtml(item.name)}" maxlength="120" />
+            </label>
+            <label class="sl-field">
+              <span class="sl-label">Quantity / unit</span>
+              <input class="sl-input" name="qty" value="${escapeHtml(item.qty)}" placeholder="e.g. 2L, 500g, 3" maxlength="24" />
+            </label>
+            <label class="sl-field">
+              <span class="sl-label">Aisle</span>
+              <select class="sl-select" name="aisleId">
+                ${lib.aisles
+                  .map(
+                    (a) =>
+                      `<option value="${escapeHtml(a.id)}" ${a.id === item.aisleId ? 'selected' : ''}>${escapeHtml(a.name)}</option>`
+                  )
+                  .join('')}
+              </select>
+            </label>
+            <label class="sl-field">
+              <span class="sl-label">Shop</span>
+              <input class="sl-input" name="shop" list="sl-shop-datalist" value="${escapeHtml(item.shop)}" placeholder="Any shop" maxlength="36" />
+              <datalist id="sl-shop-datalist">
+                ${shopOptions.map((s) => `<option value="${escapeHtml(s)}"></option>`).join('')}
+              </datalist>
+            </label>
+            <label class="sl-field">
+              <span class="sl-label">Price (${escapeHtml(currency.trim())})</span>
+              <input class="sl-input" name="price" type="number" step="0.01" min="0" value="${item.price !== null ? item.price : ''}" placeholder="Optional" />
+            </label>
+            <label class="sl-field">
+              <span class="sl-label">Short note</span>
+              <input class="sl-input" name="note" value="${escapeHtml(item.note)}" placeholder="e.g. green carton" maxlength="140" />
+            </label>
+          </div>
+          <div class="sl-editor-actions">
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button type="button" class="sl-btn sl-btn-sm" data-action="toggle-unavail" data-id="${escapeHtml(item.id)}">
+                ${icoAlert(13)} ${item.unavailable ? 'Mark available' : 'Mark unavailable'}
+              </button>
+              <button type="button" class="sl-btn sl-btn-sm sl-btn-danger" data-action="delete" data-id="${escapeHtml(item.id)}">
+                ${icoTrash(13)} Delete
+              </button>
+            </div>
+            <div style="display:flex;gap:6px">
+              <button type="button" class="sl-btn sl-btn-sm" data-action="cancel-edit">Cancel</button>
+              <button type="button" class="sl-btn sl-btn-sm sl-btn-primary" data-action="save-edit" data-id="${escapeHtml(item.id)}">Save</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    const rowClasses = [
+      'sl-row',
+      item.checked ? 'is-checked' : '',
+      item.unavailable ? 'is-unavailable' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    return `
+      <div class="${rowClasses}" data-row-id="${escapeHtml(item.id)}">
+        <button
+          type="button"
+          class="sl-check ${item.checked ? 'is-checked' : ''}"
+          data-action="toggle"
+          data-id="${escapeHtml(item.id)}"
+          aria-label="${item.checked ? 'Uncheck item' : 'Check item'}"
+          ${!canEdit ? 'disabled' : ''}
+        >
+          ${item.checked ? icoCheck(14) : ''}
+        </button>
+        <div class="sl-row-main">
+          <div class="sl-row-line">
+            <span class="sl-row-name">${escapeHtml(item.name)}</span>
+            ${item.qty ? `<span class="sl-chip sl-chip-qty">${escapeHtml(item.qty)}</span>` : ''}
+            ${item.unavailable ? `<span class="sl-chip sl-chip-warn">Out of stock</span>` : ''}
+            ${item.shop && shopFilter === '__all__' ? `<span class="sl-chip">${escapeHtml(item.shop)}</span>` : ''}
+            ${!shopMode && item.price !== null ? `<span class="sl-chip sl-chip-price">${escapeHtml(formatMoney(item.price, currency))}</span>` : ''}
+          </div>
+          ${item.note ? `<div class="sl-row-note">${escapeHtml(item.note)}</div>` : ''}
+        </div>
+        ${
+          canEdit && !compact
+            ? shopMode
+              ? `<div class="sl-row-actions">
+                  ${
+                    !item.checked
+                      ? `<button type="button" class="sl-btn sl-btn-sm sl-btn-ghost" data-action="toggle-unavail" data-id="${escapeHtml(item.id)}" title="${item.unavailable ? 'Back in stock' : 'Mark unavailable / out of stock'}">
+                          ${item.unavailable ? 'Restore' : 'Out'}
+                        </button>`
+                      : ''
+                  }
+                </div>`
+              : `<div class="sl-row-actions">
+                  <button type="button" class="sl-btn sl-btn-ghost sl-btn-icon" data-action="staple" data-id="${escapeHtml(item.id)}" title="${isStaple ? 'Remove from staples' : 'Save as staple'}">
+                    ${icoStar(isStaple, 14)}
+                  </button>
+                  <button type="button" class="sl-btn sl-btn-ghost sl-btn-icon" data-action="edit" data-id="${escapeHtml(item.id)}" title="Edit item">
+                    ${icoEdit(14)}
+                  </button>
+                  <button type="button" class="sl-btn sl-btn-ghost sl-btn-icon sl-btn-danger" data-action="delete" data-id="${escapeHtml(item.id)}" title="Delete item">
+                    ${icoTrash(14)}
+                  </button>
+                </div>`
+            : ''
+        }
+      </div>
+    `;
+  };
+
+  const renderShopFilterPills = (): string => {
+    const shops = allShopsForFilter();
+    const countFor = (filterVal: string) =>
+      state.items.filter((it) => {
+        if (it.checked) return false;
+        if (filterVal === '__all__') return true;
+        if (filterVal === '__any__') return !it.shop;
+        return it.shop.toLowerCase() === filterVal.toLowerCase();
+      }).length;
+
+    const anyCount = countFor('__any__');
+    const pills: string[] = [
+      `<button type="button" class="sl-pill ${shopFilter === '__all__' ? 'is-active' : ''}" data-shop-filter="__all__">All <span class="sl-pill-count">${countFor('__all__')}</span></button>`,
+    ];
+    if (shops.length > 0 && anyCount > 0) {
+      pills.push(
+        `<button type="button" class="sl-pill ${shopFilter === '__any__' ? 'is-active' : ''}" data-shop-filter="__any__">Any shop <span class="sl-pill-count">${anyCount}</span></button>`
+      );
+    }
+    for (const s of shops) {
+      const active = shopFilter.toLowerCase() === s.toLowerCase();
+      pills.push(
+        `<button type="button" class="sl-pill ${active ? 'is-active' : ''}" data-shop-filter="${escapeHtml(s)}">${escapeHtml(s)} <span class="sl-pill-count">${countFor(s)}</span></button>`
+      );
+    }
+    return `<div class="sl-pills">${pills.join('')}</div>`;
+  };
+
+  const renderEmbeddedView = () => {
+    const visible = filteredItems();
+    const pending = visible.filter((i) => !i.checked && !i.unavailable);
+    const unavailable = visible.filter((i) => !i.checked && i.unavailable);
+    const checked = visible.filter((i) => i.checked);
+    const stats = computeBudgetStats(visible, state.meta.budget);
+    const groups = groupByAisle(pending);
+    const shops = allShopsForFilter();
+
+    root.innerHTML = `
+      <div class="sl-embed">
+        <div class="sl-embed-head">
+          <span class="sl-embed-stats">
+            ${stats.remainingCount + stats.unavailableCount} to buy${stats.checkedCount > 0 ? ` · ${stats.checkedCount} in trolley` : ''}${stats.pricedCount > 0 ? ` · ${escapeHtml(formatMoney(stats.estimatedTotal, currency))}` : ''}
+          </span>
+          <div style="display:flex;align-items:center;gap:6px">
+            ${
+              shops.length > 0
+                ? `<select class="sl-select" id="sl-embed-shop" style="padding:3px 7px;font-size:12px">
+                    <option value="__all__" ${shopFilter === '__all__' ? 'selected' : ''}>All shops</option>
+                    <option value="__any__" ${shopFilter === '__any__' ? 'selected' : ''}>Any shop</option>
+                    ${shops.map((s) => `<option value="${escapeHtml(s)}" ${shopFilter.toLowerCase() === s.toLowerCase() ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
+                  </select>`
+                : ''
+            }
+            ${
+              canEdit && checked.length > 0
+                ? `<button type="button" class="sl-btn sl-btn-sm sl-btn-primary" data-action="finish-trip">Finish</button>`
+                : ''
+            }
+          </div>
+        </div>
+        ${
+          canEdit
+            ? `<form id="sl-quick-form" class="sl-quickadd-row">
+                <input id="sl-quick-input" class="sl-input" style="padding:6px 9px;font-size:13px" placeholder="Add item (e.g. 2L milk @Tesco)" value="${escapeHtml(quickDraft)}" autocomplete="off" />
+                <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)}</button>
+              </form>`
+            : ''
+        }
+        <div class="sl-embed-list">
+          ${
+            groups.length === 0 && unavailable.length === 0 && checked.length === 0
+              ? `<div class="sl-empty">No items on this list yet.</div>`
+              : `
+                ${groups
+                  .map(
+                    (g) => `
+                    <div class="sl-group">
+                      <div class="sl-group-head"><span>${escapeHtml(g.aisle.name)}</span><span>${g.items.length}</span></div>
+                      <div class="sl-group-list">${g.items.map((it) => renderItemRow(it, true)).join('')}</div>
+                    </div>
+                  `
+                  )
+                  .join('')}
+                ${
+                  unavailable.length > 0
+                    ? `<div class="sl-group">
+                        <div class="sl-group-head"><span>Out of stock</span><span>${unavailable.length}</span></div>
+                        <div class="sl-group-list">${unavailable.map((it) => renderItemRow(it, true)).join('')}</div>
+                      </div>`
+                    : ''
+                }
+                ${
+                  checked.length > 0
+                    ? `<div class="sl-group">
+                        <div class="sl-group-head"><span>In trolley</span><span>${checked.length}</span></div>
+                        <div class="sl-group-list">${checked.map((it) => renderItemRow(it, true)).join('')}</div>
+                      </div>`
+                    : ''
+                }
+              `
+          }
+        </div>
+      </div>
+    `;
+
+    bindCommonEvents();
+    const shopSel = root.querySelector<HTMLSelectElement>('#sl-embed-shop');
+    shopSel?.addEventListener('change', () => {
+      shopFilter = shopSel.value;
+      render();
+    });
+  };
+
+  const renderListTab = (): string => {
+    const visible = filteredItems();
+    const pending = visible.filter((i) => !i.checked && !i.unavailable);
+    const unavailable = visible.filter((i) => !i.checked && i.unavailable);
+    const checked = visible.filter((i) => i.checked);
+    const stats = computeBudgetStats(visible, state.meta.budget);
+    const groups = groupByAisle(pending);
+
+    const budgetHtml =
+      !shopMode && (stats.budget !== null || stats.pricedCount > 0)
+        ? `
+        <div class="sl-budget ${stats.overBudget ? 'sl-budget-over' : ''}">
+          <div class="sl-budget-top">
+            <div class="sl-budget-numbers">
+              <span>In trolley: <strong>${escapeHtml(formatMoney(stats.checkedTotal, currency))}</strong></span>
+              <span class="taro-muted">Remaining: ${escapeHtml(formatMoney(stats.remainingTotal, currency))}</span>
+              <span>Est. total: <strong>${escapeHtml(formatMoney(stats.estimatedTotal, currency))}</strong></span>
+            </div>
+            ${
+              stats.budget !== null
+                ? `<span class="${stats.overBudget ? 'sl-budget-over-text' : 'taro-muted'}">
+                    ${
+                      stats.overBudget
+                        ? `Over budget by ${escapeHtml(formatMoney(stats.estimatedTotal - stats.budget, currency))}`
+                        : `Budget: ${escapeHtml(formatMoney(stats.budget, currency))}`
+                    }
+                  </span>`
+                : ''
+            }
+          </div>
+          ${
+            stats.budget !== null
+              ? `<div class="sl-budget-track">
+                  <div class="sl-budget-fill-checked" style="width:${stats.checkedPct}%"></div>
+                  <div class="sl-budget-fill-pending" style="width:${stats.pendingPct}%"></div>
+                </div>`
+              : ''
+          }
+        </div>
+      `
+        : '';
+
+    const quickAddHtml = canEdit
+      ? `
+        <div class="sl-quickadd-wrap">
+          <form id="sl-quick-form" class="sl-quickadd-row">
+            <input
+              id="sl-quick-input"
+              class="sl-input"
+              placeholder="Add item, e.g. 2L milk £1.45 @Tesco (green carton)"
+              value="${escapeHtml(quickDraft)}"
+              autocomplete="off"
+            />
+            <button type="submit" class="sl-btn sl-btn-primary">${icoPlus(15)} Add</button>
+          </form>
+          <div id="sl-suggest-host"></div>
+          ${!shopMode ? `<div id="sl-quick-preview" class="sl-parse-preview"></div>` : ''}
+        </div>
+      `
+      : '';
+
+    const emptyHtml =
+      groups.length === 0 && unavailable.length === 0
+        ? `<div class="sl-empty">
+            <div>${
+              checked.length > 0
+                ? 'Everything on this list is in your trolley.'
+                : shopFilter === '__all__'
+                  ? 'Your shopping list is empty. Add an item above or drop in a staple.'
+                  : `No items left to buy for ${shopFilter === '__any__' ? 'Any shop' : escapeHtml(shopFilter)}.`
+            }</div>
+            ${
+              checked.length > 0 && canEdit
+                ? `<button type="button" class="sl-btn sl-btn-primary" data-action="finish-trip">${icoCheck(14)} Finish trip &amp; save to history</button>`
+                : ''
+            }
+            ${
+              checked.length === 0 && lib.staples.length > 0 && canEdit
+                ? `<button type="button" class="sl-btn sl-btn-sm" data-tab="staples">${icoStar(true, 13)} Browse Staples (${lib.staples.length})</button>`
+                : ''
+            }
+          </div>`
+        : '';
+
+    const groupsHtml = groups
+      .map(
+        (g) => `
+        <div class="sl-group">
+          <div class="sl-group-head">
+            <span>${escapeHtml(g.aisle.name)}</span>
+            <span>${g.items.length}</span>
+          </div>
+          <div class="sl-group-list">
+            ${g.items.map((it) => renderItemRow(it)).join('')}
+          </div>
+        </div>
+      `
+      )
+      .join('');
+
+    const unavailableHtml =
+      unavailable.length > 0
+        ? `
+        <div class="sl-group">
+          <div class="sl-group-head">
+            <span>Out of stock (kept after trip)</span>
+            <span>${unavailable.length}</span>
+          </div>
+          <div class="sl-group-list">
+            ${unavailable.map((it) => renderItemRow(it)).join('')}
+          </div>
+        </div>
+      `
+        : '';
+
+    const checkedHtml =
+      checked.length > 0
+        ? `
+        <div class="sl-checked-box">
+          <div class="sl-checked-head">
+            <button type="button" class="sl-checked-toggle" data-action="toggle-checked-drawer">
+              ${checkedExpanded ? icoChevronDown(15) : icoChevronRight(15)}
+              <span>In trolley (${checked.length})${stats.checkedTotal > 0 ? ` · ${escapeHtml(formatMoney(stats.checkedTotal, currency))}` : ''}</span>
+            </button>
+            ${
+              canEdit
+                ? `<div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <button type="button" class="sl-btn sl-btn-sm sl-btn-primary" data-action="finish-trip">Finish trip</button>
+                    ${!shopMode ? `<button type="button" class="sl-btn sl-btn-sm sl-btn-ghost" data-action="clear-checked">Clear</button>` : ''}
+                  </div>`
+                : ''
+            }
+          </div>
+          ${
+            checkedExpanded
+              ? `<div class="sl-group-list" style="border:none;border-radius:0">${checked.map((it) => renderItemRow(it)).join('')}</div>`
+              : ''
+          }
+        </div>
+      `
+        : '';
+
+    return `
+      ${budgetHtml}
+      ${quickAddHtml}
+      ${renderShopFilterPills()}
+      <div class="sl-groups">
+        ${emptyHtml}
+        ${groupsHtml}
+        ${unavailableHtml}
+      </div>
+      ${checkedHtml}
+    `;
+  };
+
+  const renderStaplesTab = (): string => {
+    const aMap = aisleMap();
+    const editingBundle = editingBundleId ? lib.bundles.find((b) => b.id === editingBundleId) || null : null;
+    const bundleLinesValue = editingBundle
+      ? editingBundle.items
+          .map((it) => {
+            const parts = [it.qty, it.name, it.price !== null ? `${currency}${it.price}` : '', it.shop ? `@${it.shop}` : '', it.note ? `(${it.note})` : ''].filter(Boolean);
+            return parts.join(' ');
+          })
+          .join('\n')
+      : '';
+
+    return `
+      <div class="sl-section">
+        <div class="sl-section-head">
+          <h3 class="sl-section-title">${icoPackage(15)} Reusable Bundles</h3>
+          ${
+            canEdit
+              ? `<div style="display:flex;gap:6px;flex-wrap:wrap">
+                  ${
+                    state.items.length > 0
+                      ? `<button type="button" class="sl-btn sl-btn-sm" data-action="bundle-from-list">Save current list as bundle</button>`
+                      : ''
+                  }
+                  <button type="button" class="sl-btn sl-btn-sm sl-btn-primary" data-action="new-bundle">${icoPlus(14)} New bundle</button>
+                </div>`
+              : ''
+          }
+        </div>
+
+        ${
+          canEdit && (showBundleForm || editingBundle)
+            ? `
+            <form id="sl-bundle-form" class="sl-card">
+              <div class="sl-field">
+                <label class="sl-label">Bundle name</label>
+                <input class="sl-input" name="bundleName" required placeholder="e.g. Weekly basics, Taco night" value="${escapeHtml(editingBundle?.name || '')}" maxlength="64" />
+              </div>
+              <div class="sl-field">
+                <label class="sl-label">Items (one per line, supports quantities, prices and @shop)</label>
+                <textarea class="sl-input" name="bundleItems" rows="5" placeholder="2L milk @Tesco&#10;6 eggs&#10;Sourdough loaf&#10;500g mince £4.50">${escapeHtml(bundleLinesValue)}</textarea>
+              </div>
+              <div class="sl-editor-actions">
+                <span class="taro-muted" style="font-size:12px">Shared across all Shopping Lists in this workspace.</span>
+                <div style="display:flex;gap:6px">
+                  <button type="button" class="sl-btn sl-btn-sm" data-action="cancel-bundle">Cancel</button>
+                  <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${editingBundle ? 'Update bundle' : 'Save bundle'}</button>
+                </div>
+              </div>
+            </form>
+          `
+            : ''
+        }
+
+        ${
+          lib.bundles.length === 0
+            ? `<div class="sl-empty">No bundles yet. Group repeat buys like "Weekly basics" or "Taco night" to add them in one tap.</div>`
+            : lib.bundles
+                .map(
+                  (b) => `
+                <div class="sl-card">
+                  <div class="sl-card-row">
+                    <div>
+                      <strong>${escapeHtml(b.name)}</strong>
+                      <span class="taro-muted" style="font-size:12px;margin-left:6px">${b.items.length} item${b.items.length === 1 ? '' : 's'}</span>
+                    </div>
+                    ${
+                      canEdit
+                        ? `<div style="display:flex;gap:6px">
+                            <button type="button" class="sl-btn sl-btn-sm sl-btn-primary" data-action="apply-bundle" data-bundle-id="${escapeHtml(b.id)}">${icoPlus(13)} Add to list</button>
+                            <button type="button" class="sl-btn sl-btn-sm sl-btn-ghost sl-btn-icon" data-action="edit-bundle" data-bundle-id="${escapeHtml(b.id)}" title="Edit bundle">${icoEdit(14)}</button>
+                            <button type="button" class="sl-btn sl-btn-sm sl-btn-ghost sl-btn-icon sl-btn-danger" data-action="delete-bundle" data-bundle-id="${escapeHtml(b.id)}" title="Delete bundle">${icoTrash(14)}</button>
+                          </div>`
+                        : ''
+                    }
+                  </div>
+                  <div class="sl-staple-chips">
+                    ${b.items
+                      .map(
+                        (it) =>
+                          `<span class="sl-chip">${it.qty ? `<strong>${escapeHtml(it.qty)}</strong> ` : ''}${escapeHtml(it.name)}</span>`
+                      )
+                      .join('')}
+                  </div>
+                </div>
+              `
+                )
+                .join('')
+        }
+      </div>
+
+      <div class="sl-section">
+        <div class="sl-section-head">
+          <h3 class="sl-section-title">${icoStar(true, 15)} Workspace Staples (${lib.staples.length})</h3>
+          ${
+            canEdit
+              ? `<button type="button" class="sl-btn sl-btn-sm" data-action="toggle-staple-form">${icoPlus(14)} Add staple</button>`
+              : ''
+          }
+        </div>
+
+        ${
+          canEdit && showStapleForm
+            ? `
+            <form id="sl-staple-form" class="sl-card">
+              <div class="sl-form-grid">
+                <label class="sl-field">
+                  <span class="sl-label">Item (supports quick-add format)</span>
+                  <input class="sl-input" name="stapleText" required placeholder="e.g. 2L milk £1.45 @Tesco" maxlength="140" />
+                </label>
+                <label class="sl-field">
+                  <span class="sl-label">Aisle (auto if left blank)</span>
+                  <select class="sl-select" name="stapleAisle">
+                    <option value="">Auto-detect</option>
+                    ${lib.aisles.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`).join('')}
+                  </select>
+                </label>
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:6px">
+                <button type="button" class="sl-btn sl-btn-sm" data-action="toggle-staple-form">Cancel</button>
+                <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">Save staple</button>
+              </div>
+            </form>
+          `
+            : ''
+        }
+
+        ${
+          lib.staples.length === 0
+            ? `<div class="sl-empty">Star any item on your shopping list (or click Add staple above) to keep everyday buys one tap away.</div>`
+            : `<div class="sl-group-list">
+                ${lib.staples
+                  .map((s) => {
+                    const aName = aMap.get(s.aisleId)?.name || 'Other';
+                    return `
+                    <div class="sl-row">
+                      <div class="sl-row-main">
+                        <div class="sl-row-line">
+                          <span class="sl-row-name">${escapeHtml(s.name)}</span>
+                          ${s.qty ? `<span class="sl-chip sl-chip-qty">${escapeHtml(s.qty)}</span>` : ''}
+                          <span class="sl-chip">${escapeHtml(aName)}</span>
+                          ${s.shop ? `<span class="sl-chip">@${escapeHtml(s.shop)}</span>` : ''}
+                          ${s.price !== null ? `<span class="sl-chip sl-chip-price">${escapeHtml(formatMoney(s.price, currency))}</span>` : ''}
+                        </div>
+                        ${s.note ? `<div class="sl-row-note">${escapeHtml(s.note)}</div>` : ''}
+                      </div>
+                      ${
+                        canEdit
+                          ? `<div class="sl-row-actions">
+                              <button type="button" class="sl-btn sl-btn-sm" data-action="add-staple-to-list" data-staple-id="${escapeHtml(s.id)}">${icoPlus(13)} Add</button>
+                              <button type="button" class="sl-btn sl-btn-ghost sl-btn-icon sl-btn-danger" data-action="delete-staple" data-staple-id="${escapeHtml(s.id)}" title="Remove staple">${icoTrash(14)}</button>
+                            </div>`
+                          : ''
+                      }
+                    </div>
+                  `;
+                  })
+                  .join('')}
+              </div>`
+        }
+      </div>
+    `;
+  };
+
+  const renderHistoryTab = (): string => {
+    if (state.trips.length === 0) {
+      return `
+        <div class="sl-empty">
+          <div>No completed trips recorded yet.</div>
+          <div style="font-size:12px">Tick off items in your list and press <strong>Finish trip</strong> to save a receipt here.</div>
+        </div>
+      `;
+    }
+
+    const aMap = aisleMap();
+    return `
+      <div class="sl-section">
+        ${state.trips
+          .map((t) => {
+            const expanded = expandedTripIds.has(t.id);
+            return `
+            <div class="sl-card">
+              <div class="sl-card-row">
+                <button type="button" class="sl-checked-toggle" data-action="toggle-trip" data-trip-id="${escapeHtml(t.id)}">
+                  ${expanded ? icoChevronDown(15) : icoChevronRight(15)}
+                  <span><strong>${escapeHtml(formatTripDate(t.finishedAt))}</strong></span>
+                  ${t.shop ? `<span class="sl-chip">${escapeHtml(t.shop)}</span>` : ''}
+                  <span class="taro-muted" style="font-size:12px">${t.itemCount} item${t.itemCount === 1 ? '' : 's'}${t.totalSpent !== null ? ` · ${escapeHtml(formatMoney(t.totalSpent, currency))}` : ''}</span>
+                </button>
+                ${
+                  canEdit
+                    ? `<div style="display:flex;gap:6px">
+                        <button type="button" class="sl-btn sl-btn-sm" data-action="readd-trip" data-trip-id="${escapeHtml(t.id)}">${icoPlus(13)} Buy all again</button>
+                        <button type="button" class="sl-btn sl-btn-ghost sl-btn-icon sl-btn-danger" data-action="delete-trip" data-trip-id="${escapeHtml(t.id)}" title="Delete trip">${icoTrash(14)}</button>
+                      </div>`
+                    : ''
+                }
+              </div>
+              ${
+                expanded
+                  ? `<div class="sl-group-list">
+                      ${t.items
+                        .map(
+                          (it, idx) => `
+                        <div class="sl-row">
+                          <div class="sl-row-main">
+                            <div class="sl-row-line">
+                              <span class="sl-row-name">${escapeHtml(it.name)}</span>
+                              ${it.qty ? `<span class="sl-chip sl-chip-qty">${escapeHtml(it.qty)}</span>` : ''}
+                              <span class="sl-chip">${escapeHtml(aMap.get(it.aisleId)?.name || 'Other')}</span>
+                              ${it.price !== null ? `<span class="sl-chip sl-chip-price">${escapeHtml(formatMoney(it.price, currency))}</span>` : ''}
+                            </div>
+                          </div>
+                          ${
+                            canEdit
+                              ? `<button type="button" class="sl-btn sl-btn-sm" data-action="readd-trip-item" data-trip-id="${escapeHtml(t.id)}" data-item-idx="${idx}">${icoPlus(13)} Buy again</button>`
+                              : ''
+                          }
+                        </div>
+                      `
+                        )
+                        .join('')}
+                    </div>`
+                  : ''
+              }
+            </div>
+          `;
+          })
+          .join('')}
+      </div>
+    `;
+  };
+
+  const renderAislesTab = (): string => {
+    const shops = allShopsForFilter();
+    return `
+      <div class="sl-section">
+        <div class="sl-card">
+          <h3 class="sl-section-title">Trip budget for this list</h3>
+          <p class="taro-muted" style="margin:0;font-size:12.5px">Set an optional spending target to track your trolley total against your budget. Currency (${escapeHtml(currency.trim())}) can be changed in Workspace Plugins settings.</p>
+          <form id="sl-budget-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input
+              class="sl-input"
+              name="budget"
+              type="number"
+              step="0.01"
+              min="0"
+              style="max-width:180px"
+              placeholder="e.g. 65.00"
+              value="${state.meta.budget !== null ? state.meta.budget : ''}"
+              ${!canEdit ? 'disabled' : ''}
+            />
+            ${
+              canEdit
+                ? `<button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">Save budget</button>
+                   ${state.meta.budget !== null ? `<button type="button" class="sl-btn sl-btn-sm" data-action="clear-budget">Clear</button>` : ''}`
+                : ''
+            }
+          </form>
+        </div>
+
+        <div class="sl-card">
+          <h3 class="sl-section-title">${icoStore(15)} Workspace Shops</h3>
+          <p class="taro-muted" style="margin:0;font-size:12.5px">Tag items with <code>@Tesco</code> or <code>@Costco</code> in quick-add, or manage saved shops here.</p>
+          ${
+            canEdit
+              ? `<form id="sl-shop-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <input class="sl-input" name="shopName" style="max-width:240px" placeholder="Add shop name (e.g. Tesco)" maxlength="36" />
+                  <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add shop</button>
+                </form>`
+              : ''
+          }
+          <div class="sl-staple-chips">
+            ${
+              shops.length === 0
+                ? `<span class="taro-muted" style="font-size:12.5px">No shops saved yet.</span>`
+                : shops
+                    .map(
+                      (s) => `
+                    <span class="sl-chip" style="padding:4px 9px;font-size:12.5px">
+                      ${escapeHtml(s)}
+                      ${
+                        canEdit && lib.shops.some((ls) => ls.toLowerCase() === s.toLowerCase())
+                          ? `<button type="button" class="sl-btn sl-btn-ghost" style="padding:0 2px;font-size:12px" data-action="remove-shop" data-shop-name="${escapeHtml(s)}" title="Remove shop">&times;</button>`
+                          : ''
+                      }
+                    </span>
+                  `
+                    )
+                    .join('')
+            }
+          </div>
+        </div>
+
+        <div class="sl-card">
+          <div class="sl-section-head">
+            <h3 class="sl-section-title">${icoSliders(15)} Aisle Walk Order</h3>
+            ${
+              canEdit
+                ? `<button type="button" class="sl-btn sl-btn-sm sl-btn-ghost" data-action="reset-aisles">Reset defaults</button>`
+                : ''
+            }
+          </div>
+          <p class="taro-muted" style="margin:0;font-size:12.5px">Arrange aisles to match how you walk round your supermarket. Shared across all lists in this workspace.</p>
+          ${
+            canEdit
+              ? `<form id="sl-aisle-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <input class="sl-input" name="aisleName" style="max-width:240px" placeholder="New custom aisle (e.g. World Foods)" maxlength="48" />
+                  <button type="submit" class="sl-btn sl-btn-sm sl-btn-primary">${icoPlus(14)} Add aisle</button>
+                </form>`
+              : ''
+          }
+          <div class="sl-group-list">
+            ${lib.aisles
+              .map(
+                (a, idx) => `
+              <div class="sl-row">
+                <div class="sl-row-main">
+                  <div class="sl-row-line">
+                    <span class="sl-row-name">${escapeHtml(a.name)}</span>
+                    ${!a.builtIn ? `<span class="sl-chip">Custom</span>` : ''}
+                  </div>
+                </div>
+                ${
+                  canEdit
+                    ? `<div class="sl-row-actions">
+                        <button type="button" class="sl-btn sl-btn-ghost sl-btn-icon" data-action="move-aisle" data-aisle-id="${escapeHtml(a.id)}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} title="Move up">${icoArrowUp(14)}</button>
+                        <button type="button" class="sl-btn sl-btn-ghost sl-btn-icon" data-action="move-aisle" data-aisle-id="${escapeHtml(a.id)}" data-dir="1" ${idx === lib.aisles.length - 1 ? 'disabled' : ''} title="Move down">${icoArrowDown(14)}</button>
+                        ${
+                          a.id !== 'other'
+                            ? `<button type="button" class="sl-btn sl-btn-ghost sl-btn-icon sl-btn-danger" data-action="delete-aisle" data-aisle-id="${escapeHtml(a.id)}" title="Remove aisle">${icoTrash(14)}</button>`
+                            : ''
+                        }
+                      </div>`
+                    : ''
+                }
+              </div>
+            `
+              )
+              .join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
+  const renderFullView = () => {
+    const visible = filteredItems();
+    const stats = computeBudgetStats(visible, state.meta.budget);
+    const remainingTotalCount = stats.remainingCount + stats.unavailableCount;
+
+    root.innerHTML = `
+      <div class="sl-shell ${shopMode ? 'sl-shop-active' : ''}">
+        <div class="sl-header">
+          <div class="sl-header-left">
+            <div class="sl-title-row">
+              <h2 class="sl-title">${icoCart(18)} ${shopMode ? 'Shop Mode' : 'Shopping List'}</h2>
+              ${
+                !canEdit
+                  ? `<span class="sl-chip">Read-only</span>`
+                  : ''
+              }
+            </div>
+            <div class="sl-subtitle">
+              <span>${remainingTotalCount} to buy</span>
+              <span>·</span>
+              <span>${stats.checkedCount} in trolley</span>
+              ${stats.pricedCount > 0 ? `<span>·</span><span>${escapeHtml(formatMoney(stats.estimatedTotal, currency))}</span>` : ''}
+            </div>
+          </div>
+          <div class="sl-header-actions">
+            ${
+              activeTab === 'list'
+                ? `<button type="button" class="sl-btn ${shopMode ? 'sl-btn-primary' : ''}" data-action="toggle-shop-mode">
+                    ${icoCart(14)} ${shopMode ? 'Exit shop mode' : 'Shop mode'}
+                  </button>`
+                : ''
+            }
+          </div>
+        </div>
+
+        ${
+          !shopMode
+            ? `
+            <div class="sl-tabs" role="tablist">
+              <button type="button" class="sl-tab ${activeTab === 'list' ? 'is-active' : ''}" data-tab="list">
+                ${icoList(14)} List <span class="sl-tab-count">${state.items.filter((i) => !i.checked).length}</span>
+              </button>
+              <button type="button" class="sl-tab ${activeTab === 'staples' ? 'is-active' : ''}" data-tab="staples">
+                ${icoStar(false, 14)} Staples &amp; Bundles <span class="sl-tab-count">${lib.staples.length + lib.bundles.length}</span>
+              </button>
+              <button type="button" class="sl-tab ${activeTab === 'history' ? 'is-active' : ''}" data-tab="history">
+                ${icoHistory(14)} History <span class="sl-tab-count">${state.trips.length}</span>
+              </button>
+              <button type="button" class="sl-tab ${activeTab === 'aisles' ? 'is-active' : ''}" data-tab="aisles">
+                ${icoSliders(14)} Aisles &amp; Budget
+              </button>
+            </div>
+          `
+            : ''
+        }
+
+        ${
+          shopMode || activeTab === 'list'
+            ? renderListTab()
+            : activeTab === 'staples'
+              ? renderStaplesTab()
+              : activeTab === 'history'
+                ? renderHistoryTab()
+                : renderAislesTab()
+        }
+
+        ${
+          shopMode
+            ? `
+            <div class="sl-shop-footer">
+              <div class="sl-shop-footer-stats">
+                <strong>${stats.checkedCount} of ${stats.totalCount} in trolley</strong>
+                <span class="taro-muted">${stats.checkedTotal > 0 ? `Trolley: ${escapeHtml(formatMoney(stats.checkedTotal, currency))}` : `${remainingTotalCount} left to pick up`}</span>
+              </div>
+              <div style="display:flex;gap:8px">
+                ${
+                  canEdit && stats.checkedCount > 0
+                    ? `<button type="button" class="sl-btn sl-btn-primary" data-action="finish-trip">${icoCheck(14)} Finish trip</button>`
+                    : ''
+                }
+                <button type="button" class="sl-btn" data-action="toggle-shop-mode">Done</button>
+              </div>
+            </div>
+          `
+            : ''
+        }
+      </div>
+    `;
+
+    bindCommonEvents();
+    renderQuickPreviewAndSuggestions();
+  };
+
+  const bindCommonEvents = () => {
+    // Tabs
+    root.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeTab = (btn.dataset.tab as ActiveTab) || 'list';
+        if (activeTab !== 'list') shopMode = false;
+        editingItemId = null;
+        render();
+      });
+    });
+
+    // Shop filter pills
+    root.querySelectorAll<HTMLButtonElement>('[data-shop-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        shopFilter = btn.dataset.shopFilter || '__all__';
+        render();
+      });
+    });
+
+    // Quick-add form & autocomplete
+    const quickForm = root.querySelector<HTMLFormElement>('#sl-quick-form');
+    const quickInput = root.querySelector<HTMLInputElement>('#sl-quick-input');
+    if (quickInput) {
+      quickInput.addEventListener('input', () => {
+        quickDraft = quickInput.value;
+        suggestIdx = -1;
+        renderQuickPreviewAndSuggestions();
+      });
+      quickInput.addEventListener('keydown', (ev) => {
+        const parsed = parseQuickAddInput(quickDraft, currency);
+        const suggestions = parsed.name.length >= 1 ? getAutocompleteSuggestions(parsed.name, lib, 5) : [];
+        if (ev.key === 'ArrowDown' && suggestions.length > 0) {
+          ev.preventDefault();
+          suggestIdx = (suggestIdx + 1) % suggestions.length;
+          renderQuickPreviewAndSuggestions();
+        } else if (ev.key === 'ArrowUp' && suggestions.length > 0) {
+          ev.preventDefault();
+          suggestIdx = suggestIdx <= 0 ? suggestions.length - 1 : suggestIdx - 1;
+          renderQuickPreviewAndSuggestions();
+        } else if (ev.key === 'Escape') {
+          suggestIdx = -1;
+          const host = root.querySelector<HTMLElement>('#sl-suggest-host');
+          if (host) host.innerHTML = '';
+        } else if (ev.key === 'Enter' && suggestIdx >= 0 && suggestions[suggestIdx]) {
+          ev.preventDefault();
+          void handleQuickAddSubmit(quickDraft, suggestions[suggestIdx]);
+        }
+      });
+      quickInput.addEventListener('blur', () => {
+        setTimeout(() => {
+          const host = root.querySelector<HTMLElement>('#sl-suggest-host');
+          if (host) host.innerHTML = '';
+        }, 120);
+      });
+    }
+    quickForm?.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      void handleQuickAddSubmit(quickInput ? quickInput.value : quickDraft);
+    });
+
+    // Row click in Shop mode (big tap target)
+    if (shopMode && canEdit) {
+      root.querySelectorAll<HTMLElement>('.sl-row[data-row-id]').forEach((row) => {
+        row.addEventListener('click', (ev) => {
+          const target = ev.target as HTMLElement | null;
+          if (target?.closest('button[data-action="toggle-unavail"]')) return;
+          const id = row.dataset.rowId;
+          if (id) void handleToggleChecked(id);
+        });
+      });
+    }
+
+    // Delegated action buttons
+    root.querySelectorAll<HTMLButtonElement>('[data-action]').forEach((btn) => {
+      btn.addEventListener('click', async (ev) => {
+        const action = btn.dataset.action;
+        const id = btn.dataset.id || '';
+        if (shopMode && action === 'toggle') {
+          // Handled by row click in Shop mode to avoid double toggle.
+          return;
+        }
+        ev.stopPropagation();
+
+        if (action === 'toggle-shop-mode') {
+          shopMode = !shopMode;
+          editingItemId = null;
+          checkedExpanded = false;
+          render();
+          return;
+        }
+        if (action === 'toggle-checked-drawer') {
+          checkedExpanded = !checkedExpanded;
+          render();
+          return;
+        }
+        if (action === 'toggle' && id) {
+          await handleToggleChecked(id);
+          return;
+        }
+        if (action === 'toggle-unavail' && id) {
+          await handleToggleUnavailable(id);
+          return;
+        }
+        if (action === 'edit' && id) {
+          editingItemId = editingItemId === id ? null : id;
+          render();
+          return;
+        }
+        if (action === 'cancel-edit') {
+          editingItemId = null;
+          render();
+          return;
+        }
+        if (action === 'save-edit' && id) {
+          const editor = root.querySelector<HTMLElement>(`[data-editor-id="${CSS.escape(id)}"]`);
+          if (!editor) return;
+          const nameVal = editor.querySelector<HTMLInputElement>('[name="name"]')?.value.trim() || '';
+          if (!nameVal) {
+            await taro.ui.toast('Item name cannot be empty.', 'error');
+            return;
+          }
+          const qtyVal = editor.querySelector<HTMLInputElement>('[name="qty"]')?.value.trim() || '';
+          const aisleVal = editor.querySelector<HTMLSelectElement>('[name="aisleId"]')?.value || 'other';
+          const shopValRaw = editor.querySelector<HTMLInputElement>('[name="shop"]')?.value.trim() || '';
+          const priceRaw = editor.querySelector<HTMLInputElement>('[name="price"]')?.value.trim() || '';
+          const noteVal = editor.querySelector<HTMLInputElement>('[name="note"]')?.value.trim() || '';
+          const priceNum = priceRaw === '' ? null : Number(priceRaw);
+          const safePrice = priceNum !== null && Number.isFinite(priceNum) && priceNum >= 0 ? Math.round(priceNum * 100) / 100 : null;
+          const shopVal = shopValRaw ? await ensureShopKnown(taro, lib, shopValRaw) : '';
+
+          const updated = await updateShoppingItem(
+            adapter,
+            state,
+            id,
+            (it) => ({
+              ...it,
+              name: nameVal.slice(0, 120),
+              qty: qtyVal.slice(0, 24),
+              aisleId: aisleVal,
+              shop: shopVal,
+              price: safePrice,
+              note: noteVal.slice(0, 140),
+            }),
+            currency
+          );
+          if (updated) {
+            state = { ...state, items: state.items.map((i) => (i.id === id ? updated : i)) };
+            editingItemId = null;
+            await recordLearnedItems(taro, lib, [
+              { name: updated.name, aisleId: updated.aisleId, price: updated.price, qty: updated.qty, shop: updated.shop },
+            ]).catch(() => {});
+            render();
+          }
+          return;
+        }
+        if (action === 'delete' && id) {
+          await handleDeleteItem(id);
+          return;
+        }
+        if (action === 'staple' && id) {
+          const item = state.items.find((i) => i.id === id);
+          if (!item) return;
+          const res = await toggleStapleForItem(taro, lib, item);
+          await taro.ui.toast(
+            res.isStaple ? `Saved "${item.name}" to workspace staples.` : `Removed "${item.name}" from staples.`,
+            'info'
+          );
+          render();
+          return;
+        }
+        if (action === 'finish-trip') {
+          await handleFinishTrip();
+          return;
+        }
+        if (action === 'clear-checked') {
+          await handleClearChecked();
+          return;
+        }
+        if (action === 'toggle-staple-form') {
+          showStapleForm = !showStapleForm;
+          render();
+          return;
+        }
+        if (action === 'add-staple-to-list') {
+          const st = lib.staples.find((s) => s.id === btn.dataset.stapleId);
+          if (!st) return;
+          const res = await addItemsToList(adapter, state, lib, [st], currency, { mergeDuplicates: true });
+          state = { ...state, items: res.nextItems };
+          await taro.ui.toast(res.merged > 0 ? `Updated ${st.name} on list.` : `Added ${st.name} to list.`, 'success');
+          render();
+          return;
+        }
+        if (action === 'delete-staple') {
+          const stId = btn.dataset.stapleId;
+          lib.staples = await saveStaples(taro, lib.staples.filter((s) => s.id !== stId), lib.aisles);
+          render();
+          return;
+        }
+        if (action === 'new-bundle') {
+          showBundleForm = true;
+          editingBundleId = null;
+          render();
+          return;
+        }
+        if (action === 'cancel-bundle') {
+          showBundleForm = false;
+          editingBundleId = null;
+          render();
+          return;
+        }
+        if (action === 'edit-bundle') {
+          editingBundleId = btn.dataset.bundleId || null;
+          showBundleForm = false;
+          render();
+          return;
+        }
+        if (action === 'delete-bundle') {
+          const bId = btn.dataset.bundleId;
+          lib.bundles = await saveBundles(taro, lib.bundles.filter((b) => b.id !== bId), lib.aisles);
+          if (editingBundleId === bId) editingBundleId = null;
+          render();
+          return;
+        }
+        if (action === 'apply-bundle') {
+          const bundle = lib.bundles.find((b) => b.id === btn.dataset.bundleId);
+          if (!bundle || bundle.items.length === 0) return;
+          const res = await addItemsToList(adapter, state, lib, bundle.items, currency, { mergeDuplicates: true });
+          state = { ...state, items: res.nextItems };
+          const parts: string[] = [];
+          if (res.added > 0) parts.push(`${res.added} added`);
+          if (res.merged > 0) parts.push(`${res.merged} merged`);
+          await taro.ui.toast(`Bundle "${bundle.name}": ${parts.join(', ') || 'nothing added'}.`, 'success');
+          activeTab = 'list';
+          render();
+          return;
+        }
+        if (action === 'bundle-from-list') {
+          const sourceItems = state.items.filter((i) => !i.checked);
+          const pick = sourceItems.length > 0 ? sourceItems : state.items;
+          if (pick.length === 0) return;
+          const newBundle: ShoppingBundle = {
+            id: makeId('bnd'),
+            name: `Saved list (${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })})`,
+            items: pick.map((it) => ({
+              name: it.name,
+              qty: it.qty,
+              aisleId: it.aisleId,
+              shop: it.shop,
+              price: it.price,
+              note: it.note,
+            })),
+          };
+          lib.bundles = await saveBundles(taro, [newBundle, ...lib.bundles], lib.aisles);
+          editingBundleId = newBundle.id;
+          await taro.ui.toast(`Saved ${pick.length} items as a bundle. Rename it if you like.`, 'success');
+          render();
+          return;
+        }
+        if (action === 'toggle-trip') {
+          const tripId = btn.dataset.tripId || '';
+          if (expandedTripIds.has(tripId)) expandedTripIds.delete(tripId);
+          else expandedTripIds.add(tripId);
+          render();
+          return;
+        }
+        if (action === 'readd-trip') {
+          const trip = state.trips.find((t) => t.id === btn.dataset.tripId);
+          if (!trip) return;
+          const res = await addItemsToList(adapter, state, lib, trip.items, currency, { mergeDuplicates: true });
+          state = { ...state, items: res.nextItems };
+          await taro.ui.toast(`Added ${res.added + res.merged} item${res.added + res.merged === 1 ? '' : 's'} back to your list.`, 'success');
+          activeTab = 'list';
+          render();
+          return;
+        }
+        if (action === 'readd-trip-item') {
+          const trip = state.trips.find((t) => t.id === btn.dataset.tripId);
+          const idx = Number(btn.dataset.itemIdx);
+          const item = trip?.items[idx];
+          if (!item) return;
+          const res = await addItemsToList(adapter, state, lib, [item], currency, { mergeDuplicates: true });
+          state = { ...state, items: res.nextItems };
+          await taro.ui.toast(`Added ${item.name} to list.`, 'success');
+          render();
+          return;
+        }
+        if (action === 'delete-trip') {
+          const tripId = btn.dataset.tripId || '';
+          await deleteTripRecord(adapter, state, tripId);
+          state = { ...state, trips: state.trips.filter((t) => t.id !== tripId) };
+          render();
+          return;
+        }
+        if (action === 'clear-budget') {
+          await setListBudget(adapter, state, null, currency);
+          state = { ...state, meta: { ...state.meta, budget: null } };
+          await taro.ui.toast('Cleared trip budget.', 'info');
+          render();
+          return;
+        }
+        if (action === 'remove-shop') {
+          const shopName = btn.dataset.shopName || '';
+          lib.shops = await saveShops(taro, lib.shops.filter((s) => s.toLowerCase() !== shopName.toLowerCase()));
+          if (shopFilter.toLowerCase() === shopName.toLowerCase()) shopFilter = '__all__';
+          render();
+          return;
+        }
+        if (action === 'move-aisle') {
+          const aisleId = btn.dataset.aisleId || '';
+          const dir = Number(btn.dataset.dir || 0);
+          const idx = lib.aisles.findIndex((a) => a.id === aisleId);
+          const targetIdx = idx + dir;
+          if (idx < 0 || targetIdx < 0 || targetIdx >= lib.aisles.length) return;
+          const copy = lib.aisles.map((a) => ({ ...a }));
+          const [moved] = copy.splice(idx, 1);
+          copy.splice(targetIdx, 0, moved);
+          lib.aisles = await saveAisles(taro, copy.map((a, i) => ({ ...a, order: i })));
+          render();
+          return;
+        }
+        if (action === 'delete-aisle') {
+          const aisleId = btn.dataset.aisleId || '';
+          if (aisleId === 'other') return;
+          lib.aisles = await saveAisles(
+            taro,
+            lib.aisles.filter((a) => a.id !== aisleId).map((a, i) => ({ ...a, order: i }))
+          );
+          render();
+          return;
+        }
+        if (action === 'reset-aisles') {
+          lib.aisles = await saveAisles(taro, DEFAULT_AISLES.map((a) => ({ ...a })));
+          await taro.ui.toast('Reset aisle walk order to defaults.', 'info');
+          render();
+        }
+      });
+    });
+
+    // Forms on secondary tabs
+    const stapleForm = root.querySelector<HTMLFormElement>('#sl-staple-form');
+    stapleForm?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const rawText = stapleForm.querySelector<HTMLInputElement>('[name="stapleText"]')?.value || '';
+      const chosenAisle = stapleForm.querySelector<HTMLSelectElement>('[name="stapleAisle"]')?.value || '';
+      const parsed = parseQuickAddInput(rawText, currency);
+      if (!parsed.name) return;
+      const shop = parsed.shop ? await ensureShopKnown(taro, lib, parsed.shop) : '';
+      const aisleId = chosenAisle || inferAisleId(parsed.name, lib.aisles, lib.memory, lib.staples);
+      const nextStaple = {
+        id: makeId('st'),
+        name: parsed.name,
+        qty: parsed.qty,
+        aisleId,
+        shop,
+        price: parsed.price,
+        note: parsed.note,
+      };
+      const filtered = lib.staples.filter((s) => normaliseNameKey(s.name) !== normaliseNameKey(parsed.name));
+      lib.staples = await saveStaples(taro, [...filtered, nextStaple], lib.aisles);
+      showStapleForm = false;
+      await taro.ui.toast(`Saved "${parsed.name}" to workspace staples.`, 'success');
+      render();
+    });
+
+    const bundleForm = root.querySelector<HTMLFormElement>('#sl-bundle-form');
+    bundleForm?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const nameVal = bundleForm.querySelector<HTMLInputElement>('[name="bundleName"]')?.value.trim() || '';
+      const rawLines = bundleForm.querySelector<HTMLTextAreaElement>('[name="bundleItems"]')?.value || '';
+      if (!nameVal) return;
+      const lines = rawLines
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const entries: BundleEntry[] = [];
+      for (const line of lines) {
+        const parsed = parseQuickAddInput(line, currency);
+        if (!parsed.name) continue;
+        const shop = parsed.shop ? await ensureShopKnown(taro, lib, parsed.shop) : '';
+        entries.push({
+          name: parsed.name,
+          qty: parsed.qty,
+          aisleId: inferAisleId(parsed.name, lib.aisles, lib.memory, lib.staples),
+          shop,
+          price: parsed.price,
+          note: parsed.note,
+        });
+      }
+      if (entries.length === 0) {
+        await taro.ui.toast('Add at least one item to the bundle.', 'error');
+        return;
+      }
+      if (editingBundleId) {
+        lib.bundles = await saveBundles(
+          taro,
+          lib.bundles.map((b) => (b.id === editingBundleId ? { ...b, name: nameVal.slice(0, 64), items: entries } : b)),
+          lib.aisles
+        );
+      } else {
+        lib.bundles = await saveBundles(
+          taro,
+          [{ id: makeId('bnd'), name: nameVal.slice(0, 64), items: entries }, ...lib.bundles],
+          lib.aisles
+        );
+      }
+      showBundleForm = false;
+      editingBundleId = null;
+      await taro.ui.toast(`Saved bundle "${nameVal}".`, 'success');
+      render();
+    });
+
+    const budgetForm = root.querySelector<HTMLFormElement>('#sl-budget-form');
+    budgetForm?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const raw = budgetForm.querySelector<HTMLInputElement>('[name="budget"]')?.value.trim() || '';
+      const val = raw === '' ? null : Number(raw);
+      await setListBudget(adapter, state, val, currency);
+      state = {
+        ...state,
+        meta: {
+          ...state.meta,
+          budget: val !== null && Number.isFinite(val) && val > 0 ? Math.round(val * 100) / 100 : null,
+        },
+      };
+      await taro.ui.toast(state.meta.budget !== null ? `Budget set to ${formatMoney(state.meta.budget, currency)}.` : 'Budget cleared.', 'success');
+      render();
+    });
+
+    const shopForm = root.querySelector<HTMLFormElement>('#sl-shop-form');
+    shopForm?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const inp = shopForm.querySelector<HTMLInputElement>('[name="shopName"]');
+      const val = inp?.value.trim() || '';
+      if (!val) return;
+      await ensureShopKnown(taro, lib, val);
+      render();
+    });
+
+    const aisleForm = root.querySelector<HTMLFormElement>('#sl-aisle-form');
+    aisleForm?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const inp = aisleForm.querySelector<HTMLInputElement>('[name="aisleName"]');
+      const val = inp?.value.trim().slice(0, 48) || '';
+      if (!val) return;
+      const newAisle: AisleDef = {
+        id: makeId('aisle'),
+        name: val,
+        order: Math.max(0, lib.aisles.length - 1),
+        builtIn: false,
+      };
+      const otherIdx = lib.aisles.findIndex((a) => a.id === 'other');
+      const next = [...lib.aisles];
+      if (otherIdx >= 0) next.splice(otherIdx, 0, newAisle);
+      else next.push(newAisle);
+      lib.aisles = await saveAisles(taro, next.map((a, i) => ({ ...a, order: i })));
+      render();
+    });
+  };
+
+  const render = () => {
+    if (unmounted) return;
+    if (embedded) renderEmbeddedView();
+    else renderFullView();
+  };
+
+  // Subscribe to live Yjs data, workspace storage, and currency config changes
+  const unsubItem = taro.item.onDataChange((rawData) => {
+    if (unmounted) return;
+    state = parseListState(rawData, lib.aisles);
+    // Avoid clobbering active typing in quick-add if user has focus there
+    const activeEl = document.activeElement as HTMLInputElement | null;
+    const wasQuickInput = activeEl?.id === 'sl-quick-input';
+    const selStart = wasQuickInput ? activeEl.selectionStart : null;
+    const selEnd = wasQuickInput ? activeEl.selectionEnd : null;
+    render();
+    if (wasQuickInput) {
+      const nextInput = root.querySelector<HTMLInputElement>('#sl-quick-input');
+      if (nextInput) {
+        nextInput.focus();
+        if (selStart !== null && selEnd !== null) {
+          try { nextInput.setSelectionRange(selStart, selEnd); } catch {}
+        }
+      }
+    }
+  });
+
+  const unsubStorage = taro.storage.onChange(async ({ scope }) => {
+    if (unmounted || scope !== 'workspace') return;
+    lib = await loadWorkspaceLibrary(taro);
+    state = parseListState(await adapter.getData().catch(() => ({})), lib.aisles);
+    render();
+  });
+
+  const unsubConfig = taro.config.onChange(async ({ scope }) => {
+    if (unmounted || scope !== 'workspace') return;
+    wsConfig = await taro.config.getWorkspace().catch(() => ({} as Record<string, unknown>));
+    currency = resolveCurrencySymbol(wsConfig);
+    render();
+  });
+
+  rootAny[CLEANUP_KEY] = () => {
+    unmounted = true;
+    unsubItem();
+    unsubStorage();
+    unsubConfig();
+  };
+
+  render();
+}

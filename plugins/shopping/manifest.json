@@ -1,0 +1,86 @@
+{
+  "$schema": "../../sdk/schema/manifest.schema.json",
+  "apiVersion": 1,
+  "id": "org.taro.shopping",
+  "name": "Shopping List",
+  "version": "1.0.0",
+  "description": "Offline collaborative shopping lists with smart quick-add, auto-aisles, multi-shop filters, budgets, staples, bundles, trip history, and a mobile Shop mode.",
+  "author": "Taro Contributors",
+  "homepage": "https://github.com/W1ll-Gale/Taro-Plugins/tree/main/plugins/shopping",
+  "icon": "🛒",
+  "iconUrl": "icon.svg",
+  "entry": "plugin.js",
+  "styles": "styles.css",
+  "permissions": [
+    "workspace:tree",
+    "storage:workspace"
+  ],
+  "settings": [
+    {
+      "key": "currency",
+      "label": "Currency",
+      "description": "Currency symbol used for item prices and trip budgets across this workspace.",
+      "type": "select",
+      "scope": "workspace",
+      "default": "£",
+      "options": [
+        { "label": "£ (GBP)", "value": "£" },
+        { "label": "$ (USD)", "value": "$" },
+        { "label": "€ (EUR)", "value": "€" },
+        { "label": "A$ (AUD)", "value": "A$" },
+        { "label": "C$ (CAD)", "value": "C$" },
+        { "label": "NZ$ (NZD)", "value": "NZ$" },
+        { "label": "CHF", "value": "CHF " },
+        { "label": "kr", "value": "kr " },
+        { "label": "¥ (JPY)", "value": "¥" }
+      ]
+    },
+    {
+      "key": "currency_custom",
+      "label": "Custom currency symbol (optional)",
+      "description": "Overrides the currency dropdown above if filled in (e.g. R$, ₹, zł).",
+      "type": "text",
+      "scope": "workspace",
+      "placeholder": "Leave blank to use the selection above"
+    },
+    {
+      "key": "default_list",
+      "label": "Default Shopping List for Home widget (optional)",
+      "description": "Shown first in the Home widget and opened by the Shopping command. Defaults to the first Shopping List in this workspace.",
+      "type": "item",
+      "scope": "workspace",
+      "itemKinds": ["plugin:org.taro.shopping:list"]
+    }
+  ],
+  "itemKinds": [
+    {
+      "id": "list",
+      "label": "Shopping List",
+      "description": "Collaborative grocery and household shopping list with aisles, shops, budgets, staples, bundles, trip history, and Shop mode.",
+      "icon": "🛒",
+      "embeddable": true
+    }
+  ],
+  "widgets": [
+    {
+      "id": "active_list",
+      "title": "Shopping List",
+      "description": "Quick-add items, filter by shop, and tick off groceries straight from Home.",
+      "minHeight": 280
+    }
+  ],
+  "commands": [
+    {
+      "id": "new_shopping_list",
+      "title": "Shopping: New shopping list",
+      "description": "Creates a new Shopping List item in this workspace.",
+      "keywords": ["shopping", "grocery", "groceries", "list", "supermarket", "new"]
+    },
+    {
+      "id": "open_active_list",
+      "title": "Shopping: Open active shopping list",
+      "description": "Opens the workspace's default Shopping List (or creates one if none exists).",
+      "keywords": ["shopping", "grocery", "groceries", "open", "list"]
+    }
+  ]
+}
