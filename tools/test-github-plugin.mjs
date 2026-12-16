@@ -22,6 +22,7 @@ async function loadTsBundle() {
     export * from ${JSON.stringify(path.join(ghSrc, 'privacy.ts'))};
     export * from ${JSON.stringify(path.join(ghSrc, 'gitGraph.ts'))};
     export * from ${JSON.stringify(path.join(ghSrc, 'diffHighlight.ts'))};
+    export * from ${JSON.stringify(path.join(ghSrc, 'fileIcons.ts'))};
     export * from ${JSON.stringify(path.join(ghSrc, 'markdown.ts'))};
     export * from ${JSON.stringify(path.join(ghSrc, 'charts.ts'))};
     export * from ${JSON.stringify(path.join(ghSrc, 'logFormat.ts'))};
@@ -672,6 +673,33 @@ try {
   await assert.rejects(() => mod.draftChangelogNote(roTaro, privSyncGh, { owner: 'a', repo: 'b' }), /edit permissions/i);
 
   console.log('  ok  v1.7.1 audit hardening: per-user private-sync consent, getRepoTree ref encoding, Link origin check, Markdown isolation, and canEdit guards');
+
+  // 13. File type & folder icons for Code tab, Search, and diffs
+  assert.equal(mod.resolveFileIcon('src/index.ts').kind, 'typescript');
+  assert.equal(mod.resolveFileIcon('src/App.tsx').kind, 'tsx');
+  assert.equal(mod.resolveFileIcon('types/global.d.ts').kind, 'dts');
+  assert.equal(mod.resolveFileIcon('scripts/build.mjs').kind, 'javascript');
+  assert.equal(mod.resolveFileIcon('package.json').kind, 'package');
+  assert.equal(mod.resolveFileIcon('package-lock.json').kind, 'lockfile');
+  assert.equal(mod.resolveFileIcon('README.md').kind, 'readme');
+  assert.equal(mod.resolveFileIcon('LICENSE').kind, 'licence');
+  assert.equal(mod.resolveFileIcon('Dockerfile.prod').kind, 'docker');
+  assert.equal(mod.resolveFileIcon('.env.local').kind, 'env');
+  assert.equal(mod.resolveFileIcon('.gitignore').kind, 'git');
+  assert.equal(mod.resolveFileIcon('tsconfig.backend.json').kind, 'tsconfig');
+  assert.equal(mod.resolveFileIcon('vite.config.ts').kind, 'config');
+  assert.equal(mod.resolveFileIcon('migrations/001.sql').kind, 'sql');
+  assert.equal(mod.resolveFileIcon('assets/logo.svg').kind, 'svg');
+  assert.equal(mod.resolveFileIcon('assets/hero.webp').kind, 'image');
+  assert.equal(mod.resolveFileIcon('unknown-binary').kind, 'file');
+
+  const tsSvg = mod.renderFileIcon('src/main.ts', 15);
+  assert.ok(tsSvg.includes('data-file-kind="typescript"') && tsSvg.includes('>TS<') && tsSvg.includes('<title>TypeScript</title>'));
+  const mdSvg = mod.renderFileIcon('docs/guide.md', 15);
+  assert.ok(mdSvg.includes('data-file-kind="markdown"') && mdSvg.includes('<svg'));
+  const dirSvg = mod.renderFolderIcon('src', 15);
+  assert.ok(dirSvg.includes('gh-folder-ico') && dirSvg.includes('#3b82f6'));
+  console.log('  ok  file type & folder icons resolve special filenames, extensions, and CSP-safe inline SVGs');
 
   console.log('All GitHub plugin tests passed.');
 } finally {

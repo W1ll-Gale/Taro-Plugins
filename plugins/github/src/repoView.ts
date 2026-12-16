@@ -16,6 +16,7 @@ import {
   renderSplitDiffHtml,
   renderUnifiedDiffHtml,
 } from './diffHighlight';
+import { renderFileIcon, renderFolderIcon } from './fileIcons';
 import {
   buildGitGraph,
   mergeBranchCommits,
@@ -1885,9 +1886,9 @@ export async function mountRepoView(
                 ${state.searchFileHits
                   .slice(0, 25)
                   .map((f) => `
-                    <div class="gh-list-row" data-jump-file="${escapeHtml(f.path)}">
+                    <div class="gh-list-row" role="button" tabindex="0" data-jump-file="${escapeHtml(f.path)}">
                       <div class="gh-list-main gh-row-inline">
-                        ${uiIcon('file', 14)}
+                        ${renderFileIcon(f.path, 15)}
                         <code class="gh-strong gh-small">${highlightSearchText(f.path, q)}</code>
                       </div>
                       ${f.size ? `<span class="taro-muted gh-small">${formatBytes(f.size)}</span>` : ''}
@@ -1906,7 +1907,7 @@ export async function mountRepoView(
                   .map((hit) => `
                     <div class="gh-list-row gh-search-code-row" role="button" tabindex="0" data-jump-file="${escapeHtml(hit.path)}">
                       <div class="gh-list-main">
-                        <div class="gh-row-inline">${uiIcon('code', 13)}<code class="gh-strong gh-small">${highlightSearchText(hit.path, q)}</code></div>
+                        <div class="gh-row-inline">${renderFileIcon(hit.path, 14)}<code class="gh-strong gh-small">${highlightSearchText(hit.path, q)}</code></div>
                         ${hit.fragment ? `<pre class="gh-search-snippet">${highlightSearchText(hit.fragment.slice(0, 240), q)}</pre>` : ''}
                       </div>
                     </div>
@@ -2070,6 +2071,7 @@ export async function mountRepoView(
                 <details class="gh-file-diff" ${idx < 4 ? 'open' : ''}>
                   <summary class="gh-file-diff-head">
                     <span class="gh-file-status gh-st-${escapeHtml(f.status)}">${escapeHtml(f.status)}</span>
+                    ${renderFileIcon(f.filename, 14)}
                     <code class="gh-file-name">${escapeHtml(f.filename)}</code>
                     <span class="gh-file-delta"><span class="gh-add">+${f.additions}</span> <span class="gh-del">-${f.deletions}</span></span>
                   </summary>
@@ -2123,6 +2125,7 @@ export async function mountRepoView(
               <details class="gh-file-diff" ${idx < 4 ? 'open' : ''}>
                 <summary class="gh-file-diff-head">
                   <span class="gh-file-status gh-st-${escapeHtml(f.status)}">${escapeHtml(f.status)}</span>
+                  ${renderFileIcon(f.filename, 14)}
                   <code class="gh-file-name">${escapeHtml(f.filename)}</code>
                   <span class="gh-file-delta"><span class="gh-add">+${f.additions}</span> <span class="gh-del">-${f.deletions}</span></span>
                 </summary>
@@ -2375,7 +2378,7 @@ export async function mountRepoView(
             ${entries
               .map((e) => `
                 <button type="button" class="gh-tree-item ${state.selectedFile === e.fullPath ? 'is-selected' : ''}" data-code-type="${e.type}" data-code-path="${escapeHtml(e.fullPath)}">
-                  <span class="gh-tree-kind">${e.type === 'tree' ? uiIcon('folder', 14) : uiIcon('file', 14)}</span>
+                  <span class="gh-tree-kind">${e.type === 'tree' ? renderFolderIcon(e.name, 15) : renderFileIcon(e.fullPath, 15)}</span>
                   <span class="gh-tree-name">${escapeHtml(e.name)}</span>
                   ${e.size ? `<span class="taro-muted gh-small">${formatBytes(e.size)}</span>` : ''}
                 </button>
@@ -2388,7 +2391,7 @@ export async function mountRepoView(
         <div class="taro-card gh-file-pane">
           ${state.selectedFile ? `
             <div class="gh-detail-head">
-              <code class="gh-strong">${escapeHtml(state.selectedFile)}</code>
+              <span class="gh-row-inline gh-file-title">${renderFileIcon(state.selectedFile, 15)}<code class="gh-strong">${escapeHtml(state.selectedFile)}</code></span>
               <div class="gh-row-inline">
                 ${isMd && canOperateOnTextFile && !state.editingFile ? `<button type="button" class="taro-btn gh-btn-xs" id="gh-toggle-md-view">${state.renderMdPreview ? 'Raw code' : 'Rendered'}</button>` : ''}
                 ${state.signedIn && canOperateOnTextFile ? `<button type="button" class="taro-btn gh-btn-xs ${state.editingFile ? 'taro-btn-primary' : ''}" id="gh-edit-file-toggle">${state.editingFile ? 'Cancel edit' : 'Edit'}</button>` : ''}
@@ -2834,6 +2837,7 @@ export async function mountRepoView(
                         <details class="gh-file-diff" ${idx < 3 || fileComments.length > 0 || Boolean(draftingHere) ? 'open' : ''}>
                           <summary class="gh-file-diff-head">
                             <span class="gh-file-status gh-st-${escapeHtml(f.status)}">${escapeHtml(f.status)}</span>
+                            ${renderFileIcon(f.filename, 14)}
                             <code class="gh-file-name">${escapeHtml(f.filename)}</code>
                             ${fileComments.length ? `<span class="gh-pill">${fileComments.length} comment${fileComments.length > 1 ? 's' : ''}</span>` : ''}
                             <span class="gh-file-delta"><span class="gh-add">+${f.additions}</span> <span class="gh-del">-${f.deletions}</span></span>
