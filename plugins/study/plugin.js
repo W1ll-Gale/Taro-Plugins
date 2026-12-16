@@ -1843,8 +1843,8 @@
       };
     }).filter((c2) => Boolean(c2));
     const rawQuestions = Array.isArray(raw.questions) ? raw.questions : [];
-    const questions = rawQuestions.map((q, idx) => validateAndNormalizeQuestion(q, idx, slug, errors, warnings)).filter((q) => Boolean(q));
-    if (flashcards.length === 0 && questions.length === 0) {
+    const questions2 = rawQuestions.map((q, idx) => validateAndNormalizeQuestion(q, idx, slug, errors, warnings)).filter((q) => Boolean(q));
+    if (flashcards.length === 0 && questions2.length === 0) {
       warnings.push(`Lesson "${title}" has no flashcards or questions yet.`);
     }
     return {
@@ -1855,7 +1855,7 @@
       glossary: glossary.length > 0 ? glossary : void 0,
       position: typeof raw.position === "number" ? raw.position : index,
       flashcards,
-      questions
+      questions: questions2
     };
   }
   function parseAndValidateStudyImport(rawText, fallbackTarget) {
@@ -2695,15 +2695,15 @@
   function countModuleTotals(mod) {
     let lessons = 0;
     let flashcards = 0;
-    let questions = 0;
+    let questions2 = 0;
     for (const u of mod.units || []) {
       lessons += u.lessons.length;
       for (const l of u.lessons) {
         flashcards += l.flashcards.length;
-        questions += l.questions.length;
+        questions2 += l.questions.length;
       }
     }
-    return { units: mod.units.length, lessons, flashcards, questions };
+    return { units: mod.units.length, lessons, flashcards, questions: questions2 };
   }
   function collectModuleGlossary(mod) {
     const map = /* @__PURE__ */ new Map();
@@ -2717,28 +2717,62 @@
     }
     return Array.from(map.values());
   }
+  function collectModuleTags(mod, unitIds) {
+    const unitSet = unitIds && unitIds.length > 0 ? new Set(unitIds) : null;
+    const tags = /* @__PURE__ */ new Set();
+    for (const unit of mod.units || []) {
+      if (unitSet && !unitSet.has(unit.id)) continue;
+      for (const lesson of unit.lessons || []) {
+        for (const fc of lesson.flashcards || []) {
+          for (const t of fc.tags || []) if (t.trim()) tags.add(t.trim());
+        }
+        for (const q of lesson.questions || []) {
+          for (const t of q.tags || []) if (t.trim()) tags.add(t.trim());
+        }
+      }
+    }
+    return Array.from(tags).sort((a2, b) => a2.localeCompare(b));
+  }
+  function collectLessonNotesMap(mod) {
+    const out = {};
+    for (const unit of mod.units || []) {
+      for (const lesson of unit.lessons || []) {
+        out[lesson.id] = {
+          title: lesson.title,
+          summary_md: lesson.summary_md,
+          glossary: lesson.glossary
+        };
+      }
+    }
+    return out;
+  }
   function collectModuleItems(mod, opts) {
     const flashcards = [];
-    const questions = [];
+    const questions2 = [];
+    const unitSet = opts?.unitIds && opts.unitIds.length > 0 ? new Set(opts.unitIds) : null;
+    const tagFilter = opts?.tag?.trim().toLowerCase() || "";
     for (const unit of mod.units || []) {
       if (opts?.unitId && unit.id !== opts.unitId) continue;
+      if (unitSet && !unitSet.has(unit.id)) continue;
       for (const lesson of unit.lessons || []) {
         if (opts?.lessonId && lesson.id !== opts.lessonId) continue;
         for (const fc of lesson.flashcards || []) {
+          if (tagFilter && !(fc.tags || []).some((t) => t.trim().toLowerCase() === tagFilter)) continue;
           flashcards.push({ ...fc, lessonTitle: lesson.title, unitTitle: unit.title, unitId: unit.id });
         }
         const lessonQuestions = lesson.questions.length > 0 ? lesson.questions : opts?.synthesizeIfEmpty ? synthesizeQuestionsFromFlashcards(lesson) : [];
         for (const q of lessonQuestions) {
-          questions.push({ ...q, lessonTitle: lesson.title, unitTitle: unit.title, unitId: unit.id });
+          if (tagFilter && !(q.tags || []).some((t) => t.trim().toLowerCase() === tagFilter)) continue;
+          questions2.push({ ...q, lessonTitle: lesson.title, unitTitle: unit.title, unitId: unit.id });
         }
       }
     }
-    return { flashcards, questions };
+    return { flashcards, questions: questions2 };
   }
   function buildWeakAreasPrompt(mod, progressMap) {
-    const { flashcards, questions } = collectModuleItems(mod);
+    const { flashcards, questions: questions2 } = collectModuleItems(mod);
     const entries2 = [];
-    for (const q of questions) {
+    for (const q of questions2) {
       const p = progressMap[q.id];
       if (!p || p.times_seen === 0) continue;
       if (p.lapses > 0 || p.mastery_score < 60) {
@@ -28025,6 +28059,7 @@ Please report this to https://github.com/markedjs/marked.`;
     const progressByItemId = {};
     const moduleIdByItemId = {};
     const glossaryMap = /* @__PURE__ */ new Map();
+    const lessonNotesById = {};
     const nowMs = Date.now();
     await Promise.all(
       items.map(async (item) => {
@@ -28034,12 +28069,13 @@ Please report this to https://github.com/markedjs/marked.`;
             loadModuleProgress(taro, item.id)
           ]);
           const mod = parseModuleFromDocData(item.id, data, item.title);
+          Object.assign(lessonNotesById, collectLessonNotesMap(mod));
           for (const g2 of collectModuleGlossary(mod)) {
             const k = g2.term.trim().toLowerCase();
             if (k && !glossaryMap.has(k)) glossaryMap.set(k, g2);
           }
-          const { flashcards, questions } = collectModuleItems(mod, { synthesizeIfEmpty: false });
-          for (const q of questions) {
+          const { flashcards, questions: questions2 } = collectModuleItems(mod, { synthesizeIfEmpty: false });
+          for (const q of questions2) {
             moduleIdByItemId[q.id] = item.id;
             if (prog[q.id]) progressByItemId[q.id] = prog[q.id];
             if (isItemDue(prog[q.id], nowMs)) {
@@ -28072,7 +28108,8 @@ Please report this to https://github.com/markedjs/marked.`;
       dueFlashcards,
       progressByItemId,
       moduleIdByItemId,
-      glossary: Array.from(glossaryMap.values())
+      glossary: Array.from(glossaryMap.values()),
+      lessonNotesById
     };
   }
   async function persistCrossModuleReviewBatch(taro, opts) {
@@ -28213,9 +28250,9 @@ Please report this to https://github.com/markedjs/marked.`;
     const reason = p.reasons && typeof p.correct_reason_index === "number" ? ` (${p.reasons[p.correct_reason_index]})` : "";
     return `Line ${p.buggy_line}${reason}`;
   }
-  function gradeMockExam(questions, answers, passThresholdPct = 70) {
+  function gradeMockExam(questions2, answers, passThresholdPct = 70) {
     const unitMap = /* @__PURE__ */ new Map();
-    const perQuestion = questions.map((q) => {
+    const perQuestion = questions2.map((q) => {
       const answer = answers[q.id];
       const correct2 = gradeQuestion(q, answer);
       const u = unitMap.get(q.unitTitle) || { unitTitle: q.unitTitle, correct: 0, total: 0 };
@@ -28225,7 +28262,7 @@ Please report this to https://github.com/markedjs/marked.`;
       return { question: q, answer, correct: correct2 };
     });
     const correct = perQuestion.filter((r) => r.correct).length;
-    const total = questions.length;
+    const total = questions2.length;
     const pct = total > 0 ? Math.round(correct / total * 100) : 0;
     const byUnit = Array.from(unitMap.values()).map((u) => ({ ...u, pct: u.total > 0 ? Math.round(u.correct / u.total * 100) : 0 })).sort((a2, b) => a2.pct - b.pct);
     return {
@@ -28593,33 +28630,78 @@ Please report this to https://github.com/markedjs/marked.`;
     paint();
     return wrap;
   }
+  function renderNotesDrawerHtml(notes, glossary) {
+    if (!notes) return "";
+    const hasSummary = Boolean(notes.summary_md?.trim());
+    const terms = notes.glossary || [];
+    if (!hasSummary && terms.length === 0) return "";
+    return `<div class="study-notes-drawer taro-card">
+    <div class="study-notes-drawer-head">
+      <strong>Lesson notes: ${escapeHtml(notes.title)}</strong>
+      <button type="button" class="study-ghost-btn" data-close-notes>Hide</button>
+    </div>
+    ${hasSummary ? `<div class="study-prose">${renderRichHtml(notes.summary_md, { inline: false, glossary })}</div>` : ""}
+    ${terms.length > 0 ? `<div class="study-notes-glossary">
+            ${terms.map(
+      (g2) => `<div class="study-notes-glossary-row"><code>${escapeHtml(g2.term)}</code>: ${escapeHtml(g2.info)}${g2.syntax ? ` <code>${escapeHtml(g2.syntax)}</code>` : ""}</div>`
+    ).join("")}
+          </div>` : ""}
+  </div>`;
+  }
   function renderQuestSession(root, opts) {
-    const { title, questions, progressMap, glossary, callbacks } = opts;
-    const startSnapshot = {};
-    for (const q of questions) startSnapshot[q.id] = progressMap[q.id];
+    const { title, progressMap, glossary, lessonNotesById, callbacks } = opts;
+    let activeQuestions = [...opts.questions];
+    let startSnapshot = {};
+    for (const q of activeQuestions) startSnapshot[q.id] = progressMap[q.id];
     let idx = 0;
-    let currentAnswer = questions[0] ? createInitialAnswer(questions[0]) : void 0;
+    let currentAnswer = activeQuestions[0] ? createInitialAnswer(activeQuestions[0]) : void 0;
     let checked = false;
     let isCorrect = false;
     let wasUnsure = false;
     let markedGuess = false;
     let showHint = false;
+    let showNotes = false;
     let combo = 0;
     let maxCombo = 0;
     let totalXp = 0;
     let correctCount = 0;
     let lastEarnedXp = 0;
     let finished = false;
-    const progressUpdates = {};
-    const missedQuestions = [];
+    let progressUpdates = {};
+    let missedQuestions = [];
+    const startRetryMissed = () => {
+      if (missedQuestions.length === 0) return;
+      activeQuestions = [...missedQuestions];
+      startSnapshot = {};
+      for (const q of activeQuestions) {
+        startSnapshot[q.id] = progressUpdates[q.id] ?? progressMap[q.id];
+      }
+      idx = 0;
+      currentAnswer = activeQuestions[0] ? createInitialAnswer(activeQuestions[0]) : void 0;
+      checked = false;
+      isCorrect = false;
+      wasUnsure = false;
+      markedGuess = false;
+      showHint = false;
+      showNotes = false;
+      combo = 0;
+      maxCombo = 0;
+      totalXp = 0;
+      correctCount = 0;
+      lastEarnedXp = 0;
+      finished = false;
+      progressUpdates = {};
+      missedQuestions = [];
+      render3();
+    };
     const advance = async () => {
-      if (idx + 1 >= questions.length) {
+      if (idx + 1 >= activeQuestions.length) {
         finished = true;
-        soundEngine.playSessionComplete(correctCount === questions.length && questions.length > 0);
+        soundEngine.playSessionComplete(correctCount === activeQuestions.length && activeQuestions.length > 0);
         await callbacks.onRecordReview({
           progressUpdates,
           xpEarned: totalXp,
-          answeredCount: questions.length,
+          answeredCount: activeQuestions.length,
           correctCount,
           sessionCompleted: true,
           maxCombo
@@ -28628,17 +28710,18 @@ Please report this to https://github.com/markedjs/marked.`;
         return;
       }
       idx += 1;
-      currentAnswer = createInitialAnswer(questions[idx]);
+      currentAnswer = createInitialAnswer(activeQuestions[idx]);
       checked = false;
       isCorrect = false;
       wasUnsure = false;
       markedGuess = false;
       showHint = false;
+      showNotes = false;
       lastEarnedXp = 0;
       render3();
     };
     const handleCheck = (unsure = false) => {
-      const q = questions[idx];
+      const q = activeQuestions[idx];
       if (!q || checked) return;
       checked = true;
       wasUnsure = unsure;
@@ -28670,7 +28753,7 @@ Please report this to https://github.com/markedjs/marked.`;
       render3();
     };
     const handleMarkGuess = () => {
-      const q = questions[idx];
+      const q = activeQuestions[idx];
       if (!q || !checked || !isCorrect || markedGuess) return;
       markedGuess = true;
       if (!q.synthesized) {
@@ -28683,8 +28766,16 @@ Please report this to https://github.com/markedjs/marked.`;
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       if (finished) return;
-      const q = questions[idx];
+      const q = activeQuestions[idx];
       if (!q) return;
+      if (e.key === "n" || e.key === "N") {
+        const notes = lessonNotesById?.[q.lesson_id];
+        if (notes && (notes.summary_md?.trim() || (notes.glossary?.length ?? 0) > 0)) {
+          showNotes = !showNotes;
+          render3();
+          return;
+        }
+      }
       if (e.key === "Enter") {
         e.preventDefault();
         if (!checked && isAnswerComplete(q, currentAnswer)) handleCheck(false);
@@ -28720,7 +28811,7 @@ Please report this to https://github.com/markedjs/marked.`;
     document.addEventListener("keydown", onKeyDown);
     const render3 = () => {
       if (finished) {
-        const accuracy = questions.length > 0 ? Math.round(correctCount / questions.length * 100) : 0;
+        const accuracy = activeQuestions.length > 0 ? Math.round(correctCount / activeQuestions.length * 100) : 0;
         root.innerHTML = `
         <div class="study-session-shell">
           <div class="study-complete-card taro-card">
@@ -28728,7 +28819,7 @@ Please report this to https://github.com/markedjs/marked.`;
             <h2 class="study-complete-title">${escapeHtml(title)}</h2>
             <div class="study-stat-row">
               <div class="study-stat-box"><div class="study-stat-num">+${totalXp}</div><div class="study-stat-label">XP earned</div></div>
-              <div class="study-stat-box"><div class="study-stat-num">${accuracy}%</div><div class="study-stat-label">${correctCount}/${questions.length} correct</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${accuracy}%</div><div class="study-stat-label">${correctCount}/${activeQuestions.length} correct</div></div>
               <div class="study-stat-box"><div class="study-stat-num">${maxCombo}x</div><div class="study-stat-label">Best combo</div></div>
             </div>
             ${missedQuestions.length > 0 ? `<div class="study-missed-box">
@@ -28741,29 +28832,35 @@ Please report this to https://github.com/markedjs/marked.`;
         ).join("")}
                   </div>` : `<div class="study-perfect-note">Clean run, every answer spot on.</div>`}
             <div class="study-row-end">
+              ${missedQuestions.length > 0 ? `<button type="button" class="taro-btn" data-retry-missed>Retry missed (${missedQuestions.length})</button>` : ""}
               <button type="button" class="taro-btn taro-btn-primary" data-done>Back to module</button>
             </div>
           </div>
         </div>
       `;
+        root.querySelector("[data-retry-missed]")?.addEventListener("click", () => startRetryMissed());
         root.querySelector("[data-done]")?.addEventListener("click", () => callbacks.onClose());
         return;
       }
-      const q = questions[idx];
-      const pct = Math.round((idx + (checked ? 1 : 0)) / Math.max(1, questions.length) * 100);
+      const q = activeQuestions[idx];
+      const pct = Math.round((idx + (checked ? 1 : 0)) / Math.max(1, activeQuestions.length) * 100);
       const val = getReviewValue(startSnapshot[q.id]);
       const canCheck = isAnswerComplete(q, currentAnswer);
+      const currentNotes = lessonNotesById?.[q.lesson_id];
+      const hasNotes = Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
       root.innerHTML = `
       <div class="study-session-shell">
         <div class="study-session-topbar">
           <button type="button" class="taro-btn" data-exit>Close</button>
           <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
           <div class="study-session-counters">
-            <span class="study-pill">${idx + 1}/${questions.length}</span>
+            ${hasNotes ? `<button type="button" class="taro-btn${showNotes ? " taro-btn-primary" : ""}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>` : ""}
+            <span class="study-pill">${idx + 1}/${activeQuestions.length}</span>
             ${combo >= 2 ? `<span class="study-pill is-accent">${combo}x combo</span>` : ""}
             <span class="study-pill">+${totalXp} XP</span>
           </div>
         </div>
+        ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ""}
         <div class="study-session-card taro-card">
           <div class="study-q-meta">
             <span class="study-badge">${escapeHtml(q.type.replace("_", " "))}</span>
@@ -28808,6 +28905,14 @@ Please report this to https://github.com/markedjs/marked.`;
         );
       }
       root.querySelector("[data-exit]")?.addEventListener("click", () => callbacks.onClose());
+      root.querySelector("[data-toggle-notes]")?.addEventListener("click", () => {
+        showNotes = !showNotes;
+        render3();
+      });
+      root.querySelector("[data-close-notes]")?.addEventListener("click", () => {
+        showNotes = false;
+        render3();
+      });
       root.querySelector("[data-hint]")?.addEventListener("click", () => {
         showHint = !showHint;
         render3();
@@ -28821,16 +28926,33 @@ Please report this to https://github.com/markedjs/marked.`;
     return () => document.removeEventListener("keydown", onKeyDown);
   }
   function renderFlashcardSession(root, opts) {
-    const { title, cards, progressMap, glossary, callbacks } = opts;
+    const { title, progressMap, glossary, lessonNotesById, callbacks } = opts;
+    let activeCards = [...opts.cards];
     let idx = 0;
     let flipped = false;
     let showHint = false;
+    let showNotes = false;
     let totalXp = 0;
     let goodCount = 0;
     let finished = false;
-    const progressUpdates = {};
+    let progressUpdates = {};
+    let againCards = [];
+    const startRetryAgain = () => {
+      if (againCards.length === 0) return;
+      activeCards = [...againCards];
+      idx = 0;
+      flipped = false;
+      showHint = false;
+      showNotes = false;
+      totalXp = 0;
+      goodCount = 0;
+      finished = false;
+      progressUpdates = {};
+      againCards = [];
+      render3();
+    };
     const rate = async (rating) => {
-      const card = cards[idx];
+      const card = activeCards[idx];
       if (!card) return;
       const prev = progressUpdates[card.id] ?? progressMap[card.id];
       progressUpdates[card.id] = computeSm2Next(prev, card.id, "flashcard", rating);
@@ -28840,15 +28962,16 @@ Please report this to https://github.com/markedjs/marked.`;
         goodCount += 1;
         soundEngine.playCorrect(1);
       } else {
+        againCards.push(card);
         soundEngine.playWrong();
       }
-      if (idx + 1 >= cards.length) {
+      if (idx + 1 >= activeCards.length) {
         finished = true;
-        soundEngine.playSessionComplete(goodCount === cards.length);
+        soundEngine.playSessionComplete(goodCount === activeCards.length);
         await callbacks.onRecordReview({
           progressUpdates,
           xpEarned: totalXp,
-          answeredCount: cards.length,
+          answeredCount: activeCards.length,
           correctCount: goodCount,
           sessionCompleted: true,
           maxCombo: goodCount
@@ -28859,12 +28982,22 @@ Please report this to https://github.com/markedjs/marked.`;
       idx += 1;
       flipped = false;
       showHint = false;
+      showNotes = false;
       render3();
     };
     const onKeyDown = (e) => {
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       if (finished) return;
+      const card = activeCards[idx];
+      if (card && (e.key === "n" || e.key === "N")) {
+        const notes = lessonNotesById?.[card.lesson_id];
+        if (notes && (notes.summary_md?.trim() || (notes.glossary?.length ?? 0) > 0)) {
+          showNotes = !showNotes;
+          render3();
+          return;
+        }
+      }
       if (e.key === " " || e.key === "Enter") {
         if (!flipped) {
           e.preventDefault();
@@ -28882,7 +29015,7 @@ Please report this to https://github.com/markedjs/marked.`;
     document.addEventListener("keydown", onKeyDown);
     const render3 = () => {
       if (finished) {
-        const pct2 = cards.length > 0 ? Math.round(goodCount / cards.length * 100) : 0;
+        const pct2 = activeCards.length > 0 ? Math.round(goodCount / activeCards.length * 100) : 0;
         root.innerHTML = `
         <div class="study-session-shell">
           <div class="study-complete-card taro-card">
@@ -28890,30 +29023,36 @@ Please report this to https://github.com/markedjs/marked.`;
             <h2 class="study-complete-title">${escapeHtml(title)}</h2>
             <div class="study-stat-row">
               <div class="study-stat-box"><div class="study-stat-num">+${totalXp}</div><div class="study-stat-label">XP earned</div></div>
-              <div class="study-stat-box"><div class="study-stat-num">${pct2}%</div><div class="study-stat-label">${goodCount}/${cards.length} recalled</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${pct2}%</div><div class="study-stat-label">${goodCount}/${activeCards.length} recalled</div></div>
             </div>
             <div class="study-row-end">
+              ${againCards.length > 0 ? `<button type="button" class="taro-btn" data-retry-again>Retry missed (${againCards.length})</button>` : ""}
               <button type="button" class="taro-btn taro-btn-primary" data-done>Back to module</button>
             </div>
           </div>
         </div>
       `;
+        root.querySelector("[data-retry-again]")?.addEventListener("click", () => startRetryAgain());
         root.querySelector("[data-done]")?.addEventListener("click", () => callbacks.onClose());
         return;
       }
-      const card = cards[idx];
+      const card = activeCards[idx];
       const prog = progressUpdates[card.id] ?? progressMap[card.id];
-      const pct = Math.round((idx + (flipped ? 0.5 : 0)) / Math.max(1, cards.length) * 100);
+      const pct = Math.round((idx + (flipped ? 0.5 : 0)) / Math.max(1, activeCards.length) * 100);
+      const currentNotes = lessonNotesById?.[card.lesson_id];
+      const hasNotes = Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
       root.innerHTML = `
       <div class="study-session-shell">
         <div class="study-session-topbar">
           <button type="button" class="taro-btn" data-exit>Close</button>
           <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
           <div class="study-session-counters">
-            <span class="study-pill">${idx + 1}/${cards.length}</span>
+            ${hasNotes ? `<button type="button" class="taro-btn${showNotes ? " taro-btn-primary" : ""}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>` : ""}
+            <span class="study-pill">${idx + 1}/${activeCards.length}</span>
             <span class="study-pill">+${totalXp} XP</span>
           </div>
         </div>
+        ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ""}
         <div class="study-flashcard-stage taro-card">
           <div class="study-q-meta">
             <span class="study-badge">Flashcard</span>
@@ -28947,6 +29086,14 @@ Please report this to https://github.com/markedjs/marked.`;
         renderBookmarkAndNoteStrip(card.id, "flashcard", progressMap, callbacks.onUpdateItemMeta, render3)
       );
       root.querySelector("[data-exit]")?.addEventListener("click", () => callbacks.onClose());
+      root.querySelector("[data-toggle-notes]")?.addEventListener("click", () => {
+        showNotes = !showNotes;
+        render3();
+      });
+      root.querySelector("[data-close-notes]")?.addEventListener("click", () => {
+        showNotes = false;
+        render3();
+      });
       root.querySelector("[data-hint]")?.addEventListener("click", () => {
         showHint = !showHint;
         render3();
@@ -29712,17 +29859,36 @@ Please report this to https://github.com/markedjs/marked.`;
 
         <div class="taro-card study-editor-section">
           <div class="study-editor-head" style="margin-bottom:8px">
-            <div class="study-section-label" style="margin:0">Units (${units.length})</div>
+            <div class="study-section-label" style="margin:0">Units &amp; Lessons (${units.length})</div>
             <button type="button" class="taro-btn" data-add-unit>+ Add unit</button>
           </div>
           ${units.length === 0 ? `<p class="taro-muted">No units yet. Add one to start creating lessons.</p>` : `<div class="study-manage-list">
                   ${units.map(
-        (u, idx) => `<div class="study-manage-row">
-                        <input type="text" class="taro-input" value="${escapeHtml(u.title)}" data-unit-title="${idx}" />
-                        <span class="taro-muted study-nowrap">${u.lessons.length} lesson${u.lessons.length === 1 ? "" : "s"}</span>
-                        <button type="button" class="taro-btn" data-unit-up="${idx}" ${idx === 0 ? "disabled" : ""}>↑</button>
-                        <button type="button" class="taro-btn" data-unit-down="${idx}" ${idx === units.length - 1 ? "disabled" : ""}>↓</button>
-                        <button type="button" class="taro-btn study-danger-btn" data-unit-del="${idx}">Delete</button>
+        (u, idx) => `<div class="study-unit-manage-block">
+                        <div class="study-manage-row">
+                          <input type="text" class="taro-input" value="${escapeHtml(u.title)}" data-unit-title="${idx}" />
+                          <span class="taro-muted study-nowrap">${u.lessons.length} lesson${u.lessons.length === 1 ? "" : "s"}</span>
+                          <button type="button" class="taro-btn" data-unit-add-les="${idx}">+ Lesson</button>
+                          <button type="button" class="taro-btn" data-unit-up="${idx}" ${idx === 0 ? "disabled" : ""}>↑</button>
+                          <button type="button" class="taro-btn" data-unit-down="${idx}" ${idx === units.length - 1 ? "disabled" : ""}>↓</button>
+                          <button type="button" class="taro-btn study-danger-btn" data-unit-del="${idx}">Delete</button>
+                        </div>
+                        ${u.lessons.length > 0 ? `<div class="study-lesson-manage-list">
+                                ${u.lessons.map(
+          (l, lIdx) => `<div class="study-manage-row study-lesson-manage-row">
+                                      <input type="text" class="taro-input" value="${escapeHtml(l.title)}" data-les-title="${idx}|${lIdx}" />
+                                      <span class="taro-muted study-nowrap">${l.flashcards.length}c · ${l.questions.length}q</span>
+                                      ${units.length > 1 ? `<select class="taro-input study-move-unit-select" aria-label="Move lesson to unit" data-les-move="${idx}|${lIdx}">
+                                              ${units.map(
+            (tu, tIdx) => `<option value="${tIdx}" ${tIdx === idx ? "selected" : ""}>${escapeHtml(tu.title)}</option>`
+          ).join("")}
+                                            </select>` : ""}
+                                      <button type="button" class="taro-btn" data-les-up="${idx}|${lIdx}" ${lIdx === 0 ? "disabled" : ""}>↑</button>
+                                      <button type="button" class="taro-btn" data-les-down="${idx}|${lIdx}" ${lIdx === u.lessons.length - 1 ? "disabled" : ""}>↓</button>
+                                      <button type="button" class="taro-btn study-danger-btn" data-les-del="${idx}|${lIdx}">Delete</button>
+                                    </div>`
+        ).join("")}
+                              </div>` : ""}
                       </div>`
       ).join("")}
                 </div>`}
@@ -29796,6 +29962,72 @@ Please report this to https://github.com/markedjs/marked.`;
           render3();
         });
       });
+      container.querySelectorAll("[data-unit-add-les]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.dataset.unitAddLes);
+          const u = units[idx];
+          if (!u) return;
+          const n = u.lessons.length + 1;
+          u.lessons.push({
+            id: makeId("les"),
+            unit_id: u.id,
+            slug: `lesson-${n}`,
+            title: `Lesson ${n}`,
+            position: u.lessons.length,
+            flashcards: [],
+            questions: []
+          });
+          render3();
+        });
+      });
+      container.querySelectorAll("[data-les-title]").forEach((inp) => {
+        inp.addEventListener("input", () => {
+          const [uIdx, lIdx] = (inp.dataset.lesTitle || "").split("|").map(Number);
+          if (units[uIdx]?.lessons[lIdx]) units[uIdx].lessons[lIdx].title = inp.value;
+        });
+      });
+      container.querySelectorAll("[data-les-up]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [uIdx, lIdx] = (btn.dataset.lesUp || "").split("|").map(Number);
+          const list = units[uIdx]?.lessons;
+          if (!list || lIdx <= 0) return;
+          [list[lIdx - 1], list[lIdx]] = [list[lIdx], list[lIdx - 1]];
+          render3();
+        });
+      });
+      container.querySelectorAll("[data-les-down]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [uIdx, lIdx] = (btn.dataset.lesDown || "").split("|").map(Number);
+          const list = units[uIdx]?.lessons;
+          if (!list || lIdx >= list.length - 1) return;
+          [list[lIdx], list[lIdx + 1]] = [list[lIdx + 1], list[lIdx]];
+          render3();
+        });
+      });
+      container.querySelectorAll("[data-les-move]").forEach((sel) => {
+        sel.addEventListener("change", () => {
+          const [fromU, lIdx] = (sel.dataset.lesMove || "").split("|").map(Number);
+          const toU = Number(sel.value);
+          if (fromU === toU || !units[fromU]?.lessons[lIdx] || !units[toU]) return;
+          const [moved] = units[fromU].lessons.splice(lIdx, 1);
+          moved.unit_id = units[toU].id;
+          units[toU].lessons.push(moved);
+          render3();
+        });
+      });
+      container.querySelectorAll("[data-les-del]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const [uIdx, lIdx] = (btn.dataset.lesDel || "").split("|").map(Number);
+          const lesson = units[uIdx]?.lessons[lIdx];
+          if (!lesson) return;
+          const count = lesson.flashcards.length + lesson.questions.length;
+          if (count > 0 && !await taro.ui.confirm(`Delete "${lesson.title}" and its ${count} item(s)?`)) {
+            return;
+          }
+          units[uIdx].lessons.splice(lIdx, 1);
+          render3();
+        });
+      });
       container.querySelector("[data-save-all]")?.addEventListener("click", async () => {
         const cleanTitle = title.trim() || "Untitled Study Module";
         const next = {
@@ -29809,7 +30041,14 @@ Please report this to https://github.com/markedjs/marked.`;
             ...u,
             title: u.title.trim() || `Unit ${i2 + 1}`,
             slug: u.slug || slugify(u.title, `unit-${i2 + 1}`),
-            position: i2
+            position: i2,
+            lessons: u.lessons.map((l, li) => ({
+              ...l,
+              unit_id: u.id,
+              title: l.title.trim() || `Lesson ${li + 1}`,
+              slug: l.slug || slugify(l.title, `lesson-${li + 1}`),
+              position: li
+            }))
           })),
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
         };
@@ -30378,7 +30617,9 @@ Please report this to https://github.com/markedjs/marked.`;
     let itemTitle = "Study Module";
     let dailyGoal = 50;
     let soundOn = true;
-    let launcherUnitId = "all";
+    let launcherUnitIds = /* @__PURE__ */ new Set();
+    let launcherTag = "";
+    let launcherOrder = "smart";
     let launcherLimit = 15;
     let mod = parseModuleFromDocData(itemId, null, itemTitle);
     let progressMap = {};
@@ -30573,7 +30814,8 @@ Please report this to https://github.com/markedjs/marked.`;
           questions: queue,
           progressByItemId: pool.progressByItemId,
           moduleIdByItemId: pool.moduleIdByItemId,
-          glossary: pool.glossary
+          glossary: pool.glossary,
+          lessonNotesById: pool.lessonNotesById
         };
         render3();
       });
@@ -30590,7 +30832,8 @@ Please report this to https://github.com/markedjs/marked.`;
           cards: queue,
           progressByItemId: pool.progressByItemId,
           moduleIdByItemId: pool.moduleIdByItemId,
-          glossary: pool.glossary
+          glossary: pool.glossary,
+          lessonNotesById: pool.lessonNotesById
         };
         render3();
       });
@@ -30620,14 +30863,23 @@ Please report this to https://github.com/markedjs/marked.`;
     };
     const renderPathTab = (mount) => {
       const totals = countModuleTotals(mod);
-      if (launcherUnitId !== "all" && !mod.units.some((u) => u.id === launcherUnitId)) {
-        launcherUnitId = "all";
+      const validUnitIds = new Set(mod.units.map((u) => u.id));
+      for (const id of Array.from(launcherUnitIds)) {
+        if (!validUnitIds.has(id)) launcherUnitIds.delete(id);
       }
-      const scopeOpts = launcherUnitId === "all" ? {} : { unitId: launcherUnitId };
-      const { flashcards, questions } = collectModuleItems(mod, { ...scopeOpts, synthesizeIfEmpty: true });
-      const dueQs = questions.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
-      const weakQs = questions.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
-      const starredQs = questions.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
+      const selectedUnitList = Array.from(launcherUnitIds);
+      const availableTags = collectModuleTags(mod, selectedUnitList);
+      if (launcherTag && !availableTags.includes(launcherTag)) {
+        launcherTag = "";
+      }
+      const scopeOpts = {
+        unitIds: selectedUnitList.length > 0 ? selectedUnitList : void 0,
+        tag: launcherTag || void 0
+      };
+      const { flashcards, questions: questions2 } = collectModuleItems(mod, { ...scopeOpts, synthesizeIfEmpty: true });
+      const dueQs = questions2.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
+      const weakQs = questions2.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
+      const starredQs = questions2.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
       if (mod.units.length === 0) {
         mount.innerHTML = `
         <div class="taro-card study-empty-hero">
@@ -30682,12 +30934,14 @@ Please report this to https://github.com/markedjs/marked.`;
             <span class="taro-muted"> · ${totals.units} units · ${totals.lessons} lessons · ${totals.flashcards} cards · ${totals.questions} questions</span>
           </div>
           <div class="study-launcher-filters">
-            <select class="taro-input study-select" aria-label="Practice scope" data-launcher-unit>
-              <option value="all" ${launcherUnitId === "all" ? "selected" : ""}>All units</option>
-              ${mod.units.map(
-        (u) => `<option value="${escapeHtml(u.id)}" ${launcherUnitId === u.id ? "selected" : ""}>${escapeHtml(u.title)}</option>`
-      ).join("")}
+            <select class="taro-input study-select study-limit-select" aria-label="Question order" data-launcher-order>
+              <option value="smart" ${launcherOrder === "smart" ? "selected" : ""}>Smart order</option>
+              <option value="random" ${launcherOrder === "random" ? "selected" : ""}>Random order</option>
             </select>
+            ${availableTags.length > 0 ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by tag" data-launcher-tag>
+                    <option value="">All tags</option>
+                    ${availableTags.map((t) => `<option value="${escapeHtml(t)}" ${launcherTag === t ? "selected" : ""}>#${escapeHtml(t)}</option>`).join("")}
+                  </select>` : ""}
             <select class="taro-input study-select study-limit-select" aria-label="Session length" data-launcher-limit>
               <option value="10" ${launcherLimit === 10 ? "selected" : ""}>10 items</option>
               <option value="15" ${launcherLimit === 15 ? "selected" : ""}>15 items</option>
@@ -30696,13 +30950,19 @@ Please report this to https://github.com/markedjs/marked.`;
             </select>
           </div>
         </div>
+        ${mod.units.length > 1 ? `<div class="study-launcher-units">
+                <button type="button" class="study-filter-pill${selectedUnitList.length === 0 ? " is-active" : ""}" data-unit-chip="all">All units</button>
+                ${mod.units.map(
+        (u) => `<button type="button" class="study-filter-pill${launcherUnitIds.has(u.id) ? " is-active" : ""}" data-unit-chip="${escapeHtml(u.id)}">${escapeHtml(u.title)}</button>`
+      ).join("")}
+              </div>` : ""}
         <div class="study-btn-group">
-          <button type="button" class="taro-btn taro-btn-primary" data-launch-quest="all" ${questions.length === 0 ? "disabled" : ""}>Smart Quest (${questions.length})</button>
+          <button type="button" class="taro-btn taro-btn-primary" data-launch-quest="all" ${questions2.length === 0 ? "disabled" : ""}>Smart Quest (${questions2.length})</button>
           <button type="button" class="taro-btn" data-launch-quest="due" ${dueQs.length === 0 ? "disabled" : ""}>Due Only (${dueQs.length})</button>
           <button type="button" class="taro-btn" data-launch-quest="weak" ${weakQs.length === 0 ? "disabled" : ""}>Weak Spots (${weakQs.length})</button>
           <button type="button" class="taro-btn" data-launch-quest="starred" ${starredQs.length === 0 ? "disabled" : ""}>Starred (${starredQs.length})</button>
           <button type="button" class="taro-btn" data-launch-cards="all" ${flashcards.length === 0 ? "disabled" : ""}>Flashcards (${flashcards.length})</button>
-          <button type="button" class="taro-btn" data-launch-exam ${questions.length === 0 ? "disabled" : ""}>Timed Mock Exam</button>
+          <button type="button" class="taro-btn" data-launch-exam ${questions2.length === 0 ? "disabled" : ""}>Timed Mock Exam</button>
         </div>
       </div>
 
@@ -30754,22 +31014,48 @@ Please report this to https://github.com/markedjs/marked.`;
       }).join("")}
       </div>
     `;
-      mount.querySelector("[data-launcher-unit]")?.addEventListener("change", (e) => {
-        launcherUnitId = e.target.value;
+      mount.querySelector("[data-launcher-order]")?.addEventListener("change", (e) => {
+        launcherOrder = e.target.value === "random" ? "random" : "smart";
+      });
+      mount.querySelector("[data-launcher-tag]")?.addEventListener("change", (e) => {
+        launcherTag = e.target.value;
         render3();
       });
       mount.querySelector("[data-launcher-limit]")?.addEventListener("change", (e) => {
         launcherLimit = Number(e.target.value) || 0;
       });
+      mount.querySelectorAll("[data-unit-chip]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const val = btn.dataset.unitChip || "all";
+          if (val === "all") {
+            launcherUnitIds.clear();
+          } else if (launcherUnitIds.has(val)) {
+            launcherUnitIds.delete(val);
+          } else {
+            launcherUnitIds.add(val);
+          }
+          render3();
+        });
+      });
+      const scopeLabel = () => {
+        if (selectedUnitList.length === 1) {
+          return mod.units.find((u) => u.id === selectedUnitList[0])?.title || mod.title;
+        }
+        if (selectedUnitList.length > 1) {
+          return `${mod.title} (${selectedUnitList.length} units)`;
+        }
+        return mod.title;
+      };
       mount.querySelectorAll("[data-launch-quest]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const f = btn.dataset.launchQuest;
           const label = f === "due" ? "Due Review" : f === "weak" ? "Weak Spots" : f === "starred" ? "Starred Items" : "Smart Quest";
-          const selectedUnit = launcherUnitId !== "all" ? mod.units.find((u) => u.id === launcherUnitId) : void 0;
           subView = {
             kind: "quest",
-            title: `${selectedUnit ? selectedUnit.title : mod.title}: ${label}`,
-            unitId: selectedUnit?.id,
+            title: `${scopeLabel()}: ${label}`,
+            unitIds: selectedUnitList.length > 0 ? selectedUnitList : void 0,
+            tag: launcherTag || void 0,
+            order: launcherOrder,
             filter: f,
             limit: launcherLimit
           };
@@ -30777,22 +31063,23 @@ Please report this to https://github.com/markedjs/marked.`;
         });
       });
       mount.querySelector("[data-launch-cards]")?.addEventListener("click", () => {
-        const selectedUnit = launcherUnitId !== "all" ? mod.units.find((u) => u.id === launcherUnitId) : void 0;
         subView = {
           kind: "flashcards",
-          title: `${selectedUnit ? selectedUnit.title : mod.title}: Flashcards`,
-          unitId: selectedUnit?.id,
+          title: `${scopeLabel()}: Flashcards`,
+          unitIds: selectedUnitList.length > 0 ? selectedUnitList : void 0,
+          tag: launcherTag || void 0,
+          order: launcherOrder,
           filter: "all",
           limit: launcherLimit
         };
         render3();
       });
       mount.querySelector("[data-launch-exam]")?.addEventListener("click", () => {
-        const selectedUnit = launcherUnitId !== "all" ? mod.units.find((u) => u.id === launcherUnitId) : void 0;
         subView = {
           kind: "mock_exam",
-          title: `${selectedUnit ? selectedUnit.title : mod.title}: Mock Exam`,
-          unitId: selectedUnit?.id
+          title: `${scopeLabel()}: Mock Exam`,
+          unitIds: selectedUnitList.length > 0 ? selectedUnitList : void 0,
+          tag: launcherTag || void 0
         };
         render3();
       });
@@ -30922,16 +31209,18 @@ Please report this to https://github.com/markedjs/marked.`;
         return;
       }
       if (subView.kind === "quest") {
-        const { questions } = collectModuleItems(mod, {
+        const { questions: questions2 } = collectModuleItems(mod, {
           unitId: subView.unitId,
+          unitIds: subView.unitIds,
           lessonId: subView.lessonId,
+          tag: subView.tag,
           synthesizeIfEmpty: true
         });
-        let pool = questions;
+        let pool = questions2;
         if (subView.filter === "due") pool = pool.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
         else if (subView.filter === "weak") pool = pool.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
         else if (subView.filter === "starred") pool = pool.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
-        const ordered = prioritizeItems(pool, progressMap, "smart");
+        const ordered = prioritizeItems(pool, progressMap, subView.order || "smart");
         const queue = subView.limit === 0 ? ordered : ordered.slice(0, subView.limit ?? 15);
         if (queue.length === 0) {
           void taro.ui.toast("No matching questions for this session", "info");
@@ -30943,6 +31232,7 @@ Please report this to https://github.com/markedjs/marked.`;
           questions: queue,
           progressMap,
           glossary,
+          lessonNotesById: collectLessonNotesMap(mod),
           callbacks: {
             onRecordReview: recordReview,
             onUpdateItemMeta: updateItemMeta,
@@ -30958,6 +31248,7 @@ Please report this to https://github.com/markedjs/marked.`;
           questions: sv.questions,
           progressMap: sv.progressByItemId,
           glossary: sv.glossary,
+          lessonNotesById: sv.lessonNotesById,
           callbacks: {
             onRecordReview: async (opts) => {
               const res = await persistCrossModuleReviewBatch(taro, {
@@ -30992,6 +31283,7 @@ Please report this to https://github.com/markedjs/marked.`;
           cards: sv.cards,
           progressMap: sv.progressByItemId,
           glossary: sv.glossary,
+          lessonNotesById: sv.lessonNotesById,
           callbacks: {
             onRecordReview: async (opts) => {
               const res = await persistCrossModuleReviewBatch(taro, {
@@ -31022,12 +31314,14 @@ Please report this to https://github.com/markedjs/marked.`;
       if (subView.kind === "flashcards") {
         const { flashcards } = collectModuleItems(mod, {
           unitId: subView.unitId,
-          lessonId: subView.lessonId
+          unitIds: subView.unitIds,
+          lessonId: subView.lessonId,
+          tag: subView.tag
         });
         let pool = flashcards;
         if (subView.filter === "due") pool = pool.filter((c2) => isItemDue(progressMap[c2.id]));
         else if (subView.filter === "starred") pool = pool.filter((c2) => Boolean(progressMap[c2.id]?.bookmarked));
-        const ordered = prioritizeItems(pool, progressMap, "smart");
+        const ordered = prioritizeItems(pool, progressMap, subView.order || "smart");
         const queue = subView.limit === 0 ? ordered : ordered.slice(0, subView.limit ?? 25);
         if (queue.length === 0) {
           void taro.ui.toast("No matching flashcards for this deck", "info");
@@ -31039,6 +31333,7 @@ Please report this to https://github.com/markedjs/marked.`;
           cards: queue,
           progressMap,
           glossary,
+          lessonNotesById: collectLessonNotesMap(mod),
           callbacks: {
             onRecordReview: recordReview,
             onUpdateItemMeta: updateItemMeta,
@@ -31048,8 +31343,13 @@ Please report this to https://github.com/markedjs/marked.`;
         return;
       }
       if (subView.kind === "mock_exam") {
-        const { questions } = collectModuleItems(mod, { unitId: subView.unitId, synthesizeIfEmpty: true });
-        if (questions.length === 0) {
+        const { questions: questions2 } = collectModuleItems(mod, {
+          unitId: subView.unitId,
+          unitIds: subView.unitIds,
+          tag: subView.tag,
+          synthesizeIfEmpty: true
+        });
+        if (questions2.length === 0) {
           void taro.ui.toast("Add questions or flashcards first to take a mock exam", "info");
           closeSubView();
           return;
@@ -31057,7 +31357,7 @@ Please report this to https://github.com/markedjs/marked.`;
         cleanupSubView = renderMockExamSession(root, {
           taro,
           title: subView.title,
-          allQuestions: questions,
+          allQuestions: questions2,
           progressMap,
           glossary,
           callbacks: {

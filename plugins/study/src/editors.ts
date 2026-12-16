@@ -260,7 +260,7 @@ export function renderModuleSettingsView(
 
         <div class="taro-card study-editor-section">
           <div class="study-editor-head" style="margin-bottom:8px">
-            <div class="study-section-label" style="margin:0">Units (${units.length})</div>
+            <div class="study-section-label" style="margin:0">Units &amp; Lessons (${units.length})</div>
             <button type="button" class="taro-btn" data-add-unit>+ Add unit</button>
           </div>
           ${
@@ -269,12 +269,44 @@ export function renderModuleSettingsView(
               : `<div class="study-manage-list">
                   ${units
                     .map(
-                      (u, idx) => `<div class="study-manage-row">
-                        <input type="text" class="taro-input" value="${escapeHtml(u.title)}" data-unit-title="${idx}" />
-                        <span class="taro-muted study-nowrap">${u.lessons.length} lesson${u.lessons.length === 1 ? '' : 's'}</span>
-                        <button type="button" class="taro-btn" data-unit-up="${idx}" ${idx === 0 ? 'disabled' : ''}>↑</button>
-                        <button type="button" class="taro-btn" data-unit-down="${idx}" ${idx === units.length - 1 ? 'disabled' : ''}>↓</button>
-                        <button type="button" class="taro-btn study-danger-btn" data-unit-del="${idx}">Delete</button>
+                      (u, idx) => `<div class="study-unit-manage-block">
+                        <div class="study-manage-row">
+                          <input type="text" class="taro-input" value="${escapeHtml(u.title)}" data-unit-title="${idx}" />
+                          <span class="taro-muted study-nowrap">${u.lessons.length} lesson${u.lessons.length === 1 ? '' : 's'}</span>
+                          <button type="button" class="taro-btn" data-unit-add-les="${idx}">+ Lesson</button>
+                          <button type="button" class="taro-btn" data-unit-up="${idx}" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                          <button type="button" class="taro-btn" data-unit-down="${idx}" ${idx === units.length - 1 ? 'disabled' : ''}>↓</button>
+                          <button type="button" class="taro-btn study-danger-btn" data-unit-del="${idx}">Delete</button>
+                        </div>
+                        ${
+                          u.lessons.length > 0
+                            ? `<div class="study-lesson-manage-list">
+                                ${u.lessons
+                                  .map(
+                                    (l, lIdx) => `<div class="study-manage-row study-lesson-manage-row">
+                                      <input type="text" class="taro-input" value="${escapeHtml(l.title)}" data-les-title="${idx}|${lIdx}" />
+                                      <span class="taro-muted study-nowrap">${l.flashcards.length}c · ${l.questions.length}q</span>
+                                      ${
+                                        units.length > 1
+                                          ? `<select class="taro-input study-move-unit-select" aria-label="Move lesson to unit" data-les-move="${idx}|${lIdx}">
+                                              ${units
+                                                .map(
+                                                  (tu, tIdx) =>
+                                                    `<option value="${tIdx}" ${tIdx === idx ? 'selected' : ''}>${escapeHtml(tu.title)}</option>`
+                                                )
+                                                .join('')}
+                                            </select>`
+                                          : ''
+                                      }
+                                      <button type="button" class="taro-btn" data-les-up="${idx}|${lIdx}" ${lIdx === 0 ? 'disabled' : ''}>↑</button>
+                                      <button type="button" class="taro-btn" data-les-down="${idx}|${lIdx}" ${lIdx === u.lessons.length - 1 ? 'disabled' : ''}>↓</button>
+                                      <button type="button" class="taro-btn study-danger-btn" data-les-del="${idx}|${lIdx}">Delete</button>
+                                    </div>`
+                                  )
+                                  .join('')}
+                              </div>`
+                            : ''
+                        }
                       </div>`
                     )
                     .join('')}
@@ -351,6 +383,72 @@ export function renderModuleSettingsView(
         render();
       });
     });
+    container.querySelectorAll<HTMLButtonElement>('[data-unit-add-les]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.unitAddLes);
+        const u = units[idx];
+        if (!u) return;
+        const n = u.lessons.length + 1;
+        u.lessons.push({
+          id: makeId('les'),
+          unit_id: u.id,
+          slug: `lesson-${n}`,
+          title: `Lesson ${n}`,
+          position: u.lessons.length,
+          flashcards: [],
+          questions: [],
+        });
+        render();
+      });
+    });
+    container.querySelectorAll<HTMLInputElement>('[data-les-title]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const [uIdx, lIdx] = (inp.dataset.lesTitle || '').split('|').map(Number);
+        if (units[uIdx]?.lessons[lIdx]) units[uIdx].lessons[lIdx].title = inp.value;
+      });
+    });
+    container.querySelectorAll<HTMLButtonElement>('[data-les-up]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [uIdx, lIdx] = (btn.dataset.lesUp || '').split('|').map(Number);
+        const list = units[uIdx]?.lessons;
+        if (!list || lIdx <= 0) return;
+        [list[lIdx - 1], list[lIdx]] = [list[lIdx], list[lIdx - 1]];
+        render();
+      });
+    });
+    container.querySelectorAll<HTMLButtonElement>('[data-les-down]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [uIdx, lIdx] = (btn.dataset.lesDown || '').split('|').map(Number);
+        const list = units[uIdx]?.lessons;
+        if (!list || lIdx >= list.length - 1) return;
+        [list[lIdx], list[lIdx + 1]] = [list[lIdx + 1], list[lIdx]];
+        render();
+      });
+    });
+    container.querySelectorAll<HTMLSelectElement>('[data-les-move]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const [fromU, lIdx] = (sel.dataset.lesMove || '').split('|').map(Number);
+        const toU = Number(sel.value);
+        if (fromU === toU || !units[fromU]?.lessons[lIdx] || !units[toU]) return;
+        const [moved] = units[fromU].lessons.splice(lIdx, 1);
+        moved.unit_id = units[toU].id;
+        units[toU].lessons.push(moved);
+        render();
+      });
+    });
+    container.querySelectorAll<HTMLButtonElement>('[data-les-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const [uIdx, lIdx] = (btn.dataset.lesDel || '').split('|').map(Number);
+        const lesson = units[uIdx]?.lessons[lIdx];
+        if (!lesson) return;
+        const count = lesson.flashcards.length + lesson.questions.length;
+        if (count > 0 && !(await taro.ui.confirm(`Delete "${lesson.title}" and its ${count} item(s)?`))) {
+          return;
+        }
+        units[uIdx].lessons.splice(lIdx, 1);
+        render();
+      });
+    });
     container.querySelector('[data-save-all]')?.addEventListener('click', async () => {
       const cleanTitle = title.trim() || 'Untitled Study Module';
       const next: StudyModule = {
@@ -365,6 +463,13 @@ export function renderModuleSettingsView(
           title: u.title.trim() || `Unit ${i + 1}`,
           slug: u.slug || slugify(u.title, `unit-${i + 1}`),
           position: i,
+          lessons: u.lessons.map((l, li) => ({
+            ...l,
+            unit_id: u.id,
+            title: l.title.trim() || `Lesson ${li + 1}`,
+            slug: l.slug || slugify(l.title, `lesson-${li + 1}`),
+            position: li,
+          })),
         })),
         updatedAt: new Date().toISOString(),
       };

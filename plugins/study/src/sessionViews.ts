@@ -34,6 +34,12 @@ import {
   getReviewValue,
 } from './srs';
 
+export interface LessonNotesEntry {
+  title: string;
+  summary_md?: string;
+  glossary?: StudyGlossaryTerm[];
+}
+
 export interface SessionSaveCallbacks {
   onRecordReview: (opts: {
     progressUpdates: Record<string, StudyProgress>;
@@ -473,9 +479,41 @@ function renderBookmarkAndNoteStrip(
   return wrap;
 }
 
+function renderNotesDrawerHtml(
+  notes: LessonNotesEntry | undefined,
+  glossary: StudyGlossaryTerm[]
+): string {
+  if (!notes) return '';
+  const hasSummary = Boolean(notes.summary_md?.trim());
+  const terms = notes.glossary || [];
+  if (!hasSummary && terms.length === 0) return '';
+  return `<div class="study-notes-drawer taro-card">
+    <div class="study-notes-drawer-head">
+      <strong>Lesson notes: ${escapeHtml(notes.title)}</strong>
+      <button type="button" class="study-ghost-btn" data-close-notes>Hide</button>
+    </div>
+    ${hasSummary ? `<div class="study-prose">${renderRichHtml(notes.summary_md!, { inline: false, glossary })}</div>` : ''}
+    ${
+      terms.length > 0
+        ? `<div class="study-notes-glossary">
+            ${terms
+              .map(
+                (g) =>
+                  `<div class="study-notes-glossary-row"><code>${escapeHtml(g.term)}</code>: ${escapeHtml(g.info)}${
+                    g.syntax ? ` <code>${escapeHtml(g.syntax)}</code>` : ''
+                  }</div>`
+              )
+              .join('')}
+          </div>`
+        : ''
+    }
+  </div>`;
+}
+
 /**
  * Interactive Quest session supporting all 7 question types, hints,
- * "Not sure", "That was a guess", live combo/XP, and SM-2 updates.
+ * mid-session lesson notes peek, "Not sure", "That was a guess",
+ * live combo/XP, retry missed, and SM-2 updates.
  */
 export function renderQuestSession(
   root: HTMLElement,
@@ -484,37 +522,66 @@ export function renderQuestSession(
     questions: EnrichedQuestion[];
     progressMap: Record<string, StudyProgress>;
     glossary: StudyGlossaryTerm[];
+    lessonNotesById?: Record<string, LessonNotesEntry>;
     callbacks: SessionSaveCallbacks;
   }
 ): () => void {
-  const { title, questions, progressMap, glossary, callbacks } = opts;
-  const startSnapshot: Record<string, StudyProgress | undefined> = {};
-  for (const q of questions) startSnapshot[q.id] = progressMap[q.id];
+  const { title, progressMap, glossary, lessonNotesById, callbacks } = opts;
+  let activeQuestions: EnrichedQuestion[] = [...opts.questions];
+  let startSnapshot: Record<string, StudyProgress | undefined> = {};
+  for (const q of activeQuestions) startSnapshot[q.id] = progressMap[q.id];
 
   let idx = 0;
-  let currentAnswer: ExamAnswer | undefined = questions[0] ? createInitialAnswer(questions[0]) : undefined;
+  let currentAnswer: ExamAnswer | undefined = activeQuestions[0] ? createInitialAnswer(activeQuestions[0]) : undefined;
   let checked = false;
   let isCorrect = false;
   let wasUnsure = false;
   let markedGuess = false;
   let showHint = false;
+  let showNotes = false;
   let combo = 0;
   let maxCombo = 0;
   let totalXp = 0;
   let correctCount = 0;
   let lastEarnedXp = 0;
   let finished = false;
-  const progressUpdates: Record<string, StudyProgress> = {};
-  const missedQuestions: EnrichedQuestion[] = [];
+  let progressUpdates: Record<string, StudyProgress> = {};
+  let missedQuestions: EnrichedQuestion[] = [];
+
+  const startRetryMissed = () => {
+    if (missedQuestions.length === 0) return;
+    activeQuestions = [...missedQuestions];
+    startSnapshot = {};
+    for (const q of activeQuestions) {
+      startSnapshot[q.id] = progressUpdates[q.id] ?? progressMap[q.id];
+    }
+    idx = 0;
+    currentAnswer = activeQuestions[0] ? createInitialAnswer(activeQuestions[0]) : undefined;
+    checked = false;
+    isCorrect = false;
+    wasUnsure = false;
+    markedGuess = false;
+    showHint = false;
+    showNotes = false;
+    combo = 0;
+    maxCombo = 0;
+    totalXp = 0;
+    correctCount = 0;
+    lastEarnedXp = 0;
+    finished = false;
+    progressUpdates = {};
+    missedQuestions = [];
+    render();
+  };
 
   const advance = async () => {
-    if (idx + 1 >= questions.length) {
+    if (idx + 1 >= activeQuestions.length) {
       finished = true;
-      soundEngine.playSessionComplete(correctCount === questions.length && questions.length > 0);
+      soundEngine.playSessionComplete(correctCount === activeQuestions.length && activeQuestions.length > 0);
       await callbacks.onRecordReview({
         progressUpdates,
         xpEarned: totalXp,
-        answeredCount: questions.length,
+        answeredCount: activeQuestions.length,
         correctCount,
         sessionCompleted: true,
         maxCombo,
@@ -523,18 +590,19 @@ export function renderQuestSession(
       return;
     }
     idx += 1;
-    currentAnswer = createInitialAnswer(questions[idx]);
+    currentAnswer = createInitialAnswer(activeQuestions[idx]);
     checked = false;
     isCorrect = false;
     wasUnsure = false;
     markedGuess = false;
     showHint = false;
+    showNotes = false;
     lastEarnedXp = 0;
     render();
   };
 
   const handleCheck = (unsure = false) => {
-    const q = questions[idx];
+    const q = activeQuestions[idx];
     if (!q || checked) return;
     checked = true;
     wasUnsure = unsure;
@@ -570,7 +638,7 @@ export function renderQuestSession(
   };
 
   const handleMarkGuess = () => {
-    const q = questions[idx];
+    const q = activeQuestions[idx];
     if (!q || !checked || !isCorrect || markedGuess) return;
     markedGuess = true;
     if (!q.synthesized) {
@@ -584,8 +652,17 @@ export function renderQuestSession(
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     if (finished) return;
-    const q = questions[idx];
+    const q = activeQuestions[idx];
     if (!q) return;
+
+    if (e.key === 'n' || e.key === 'N') {
+      const notes = lessonNotesById?.[q.lesson_id];
+      if (notes && (notes.summary_md?.trim() || (notes.glossary?.length ?? 0) > 0)) {
+        showNotes = !showNotes;
+        render();
+        return;
+      }
+    }
 
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -623,7 +700,7 @@ export function renderQuestSession(
 
   const render = () => {
     if (finished) {
-      const accuracy = questions.length > 0 ? Math.round((correctCount / questions.length) * 100) : 0;
+      const accuracy = activeQuestions.length > 0 ? Math.round((correctCount / activeQuestions.length) * 100) : 0;
       root.innerHTML = `
         <div class="study-session-shell">
           <div class="study-complete-card taro-card">
@@ -631,7 +708,7 @@ export function renderQuestSession(
             <h2 class="study-complete-title">${escapeHtml(title)}</h2>
             <div class="study-stat-row">
               <div class="study-stat-box"><div class="study-stat-num">+${totalXp}</div><div class="study-stat-label">XP earned</div></div>
-              <div class="study-stat-box"><div class="study-stat-num">${accuracy}%</div><div class="study-stat-label">${correctCount}/${questions.length} correct</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${accuracy}%</div><div class="study-stat-label">${correctCount}/${activeQuestions.length} correct</div></div>
               <div class="study-stat-box"><div class="study-stat-num">${maxCombo}x</div><div class="study-stat-label">Best combo</div></div>
             </div>
             ${
@@ -650,19 +727,27 @@ export function renderQuestSession(
                 : `<div class="study-perfect-note">Clean run, every answer spot on.</div>`
             }
             <div class="study-row-end">
+              ${
+                missedQuestions.length > 0
+                  ? `<button type="button" class="taro-btn" data-retry-missed>Retry missed (${missedQuestions.length})</button>`
+                  : ''
+              }
               <button type="button" class="taro-btn taro-btn-primary" data-done>Back to module</button>
             </div>
           </div>
         </div>
       `;
+      root.querySelector('[data-retry-missed]')?.addEventListener('click', () => startRetryMissed());
       root.querySelector('[data-done]')?.addEventListener('click', () => callbacks.onClose());
       return;
     }
 
-    const q = questions[idx];
-    const pct = Math.round(((idx + (checked ? 1 : 0)) / Math.max(1, questions.length)) * 100);
+    const q = activeQuestions[idx];
+    const pct = Math.round(((idx + (checked ? 1 : 0)) / Math.max(1, activeQuestions.length)) * 100);
     const val = getReviewValue(startSnapshot[q.id]);
     const canCheck = isAnswerComplete(q, currentAnswer);
+    const currentNotes = lessonNotesById?.[q.lesson_id];
+    const hasNotes = Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
 
     root.innerHTML = `
       <div class="study-session-shell">
@@ -670,11 +755,17 @@ export function renderQuestSession(
           <button type="button" class="taro-btn" data-exit>Close</button>
           <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
           <div class="study-session-counters">
-            <span class="study-pill">${idx + 1}/${questions.length}</span>
+            ${
+              hasNotes
+                ? `<button type="button" class="taro-btn${showNotes ? ' taro-btn-primary' : ''}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>`
+                : ''
+            }
+            <span class="study-pill">${idx + 1}/${activeQuestions.length}</span>
             ${combo >= 2 ? `<span class="study-pill is-accent">${combo}x combo</span>` : ''}
             <span class="study-pill">+${totalXp} XP</span>
           </div>
         </div>
+        ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ''}
         <div class="study-session-card taro-card">
           <div class="study-q-meta">
             <span class="study-badge">${escapeHtml(q.type.replace('_', ' '))}</span>
@@ -752,6 +843,14 @@ export function renderQuestSession(
     }
 
     root.querySelector('[data-exit]')?.addEventListener('click', () => callbacks.onClose());
+    root.querySelector('[data-toggle-notes]')?.addEventListener('click', () => {
+      showNotes = !showNotes;
+      render();
+    });
+    root.querySelector('[data-close-notes]')?.addEventListener('click', () => {
+      showNotes = false;
+      render();
+    });
     root.querySelector('[data-hint]')?.addEventListener('click', () => {
       showHint = !showHint;
       render();
@@ -776,20 +875,39 @@ export function renderFlashcardSession(
     cards: EnrichedFlashcard[];
     progressMap: Record<string, StudyProgress>;
     glossary: StudyGlossaryTerm[];
+    lessonNotesById?: Record<string, LessonNotesEntry>;
     callbacks: SessionSaveCallbacks;
   }
 ): () => void {
-  const { title, cards, progressMap, glossary, callbacks } = opts;
+  const { title, progressMap, glossary, lessonNotesById, callbacks } = opts;
+  let activeCards: EnrichedFlashcard[] = [...opts.cards];
   let idx = 0;
   let flipped = false;
   let showHint = false;
+  let showNotes = false;
   let totalXp = 0;
   let goodCount = 0;
   let finished = false;
-  const progressUpdates: Record<string, StudyProgress> = {};
+  let progressUpdates: Record<string, StudyProgress> = {};
+  let againCards: EnrichedFlashcard[] = [];
+
+  const startRetryAgain = () => {
+    if (againCards.length === 0) return;
+    activeCards = [...againCards];
+    idx = 0;
+    flipped = false;
+    showHint = false;
+    showNotes = false;
+    totalXp = 0;
+    goodCount = 0;
+    finished = false;
+    progressUpdates = {};
+    againCards = [];
+    render();
+  };
 
   const rate = async (rating: ReviewRating) => {
-    const card = cards[idx];
+    const card = activeCards[idx];
     if (!card) return;
     const prev = progressUpdates[card.id] ?? progressMap[card.id];
     progressUpdates[card.id] = computeSm2Next(prev, card.id, 'flashcard', rating);
@@ -799,16 +917,17 @@ export function renderFlashcardSession(
       goodCount += 1;
       soundEngine.playCorrect(1);
     } else {
+      againCards.push(card);
       soundEngine.playWrong();
     }
 
-    if (idx + 1 >= cards.length) {
+    if (idx + 1 >= activeCards.length) {
       finished = true;
-      soundEngine.playSessionComplete(goodCount === cards.length);
+      soundEngine.playSessionComplete(goodCount === activeCards.length);
       await callbacks.onRecordReview({
         progressUpdates,
         xpEarned: totalXp,
-        answeredCount: cards.length,
+        answeredCount: activeCards.length,
         correctCount: goodCount,
         sessionCompleted: true,
         maxCombo: goodCount,
@@ -820,6 +939,7 @@ export function renderFlashcardSession(
     idx += 1;
     flipped = false;
     showHint = false;
+    showNotes = false;
     render();
   };
 
@@ -827,6 +947,15 @@ export function renderFlashcardSession(
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     if (finished) return;
+    const card = activeCards[idx];
+    if (card && (e.key === 'n' || e.key === 'N')) {
+      const notes = lessonNotesById?.[card.lesson_id];
+      if (notes && (notes.summary_md?.trim() || (notes.glossary?.length ?? 0) > 0)) {
+        showNotes = !showNotes;
+        render();
+        return;
+      }
+    }
     if (e.key === ' ' || e.key === 'Enter') {
       if (!flipped) {
         e.preventDefault();
@@ -845,7 +974,7 @@ export function renderFlashcardSession(
 
   const render = () => {
     if (finished) {
-      const pct = cards.length > 0 ? Math.round((goodCount / cards.length) * 100) : 0;
+      const pct = activeCards.length > 0 ? Math.round((goodCount / activeCards.length) * 100) : 0;
       root.innerHTML = `
         <div class="study-session-shell">
           <div class="study-complete-card taro-card">
@@ -853,21 +982,29 @@ export function renderFlashcardSession(
             <h2 class="study-complete-title">${escapeHtml(title)}</h2>
             <div class="study-stat-row">
               <div class="study-stat-box"><div class="study-stat-num">+${totalXp}</div><div class="study-stat-label">XP earned</div></div>
-              <div class="study-stat-box"><div class="study-stat-num">${pct}%</div><div class="study-stat-label">${goodCount}/${cards.length} recalled</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${pct}%</div><div class="study-stat-label">${goodCount}/${activeCards.length} recalled</div></div>
             </div>
             <div class="study-row-end">
+              ${
+                againCards.length > 0
+                  ? `<button type="button" class="taro-btn" data-retry-again>Retry missed (${againCards.length})</button>`
+                  : ''
+              }
               <button type="button" class="taro-btn taro-btn-primary" data-done>Back to module</button>
             </div>
           </div>
         </div>
       `;
+      root.querySelector('[data-retry-again]')?.addEventListener('click', () => startRetryAgain());
       root.querySelector('[data-done]')?.addEventListener('click', () => callbacks.onClose());
       return;
     }
 
-    const card = cards[idx];
+    const card = activeCards[idx];
     const prog = progressUpdates[card.id] ?? progressMap[card.id];
-    const pct = Math.round(((idx + (flipped ? 0.5 : 0)) / Math.max(1, cards.length)) * 100);
+    const pct = Math.round(((idx + (flipped ? 0.5 : 0)) / Math.max(1, activeCards.length)) * 100);
+    const currentNotes = lessonNotesById?.[card.lesson_id];
+    const hasNotes = Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
 
     root.innerHTML = `
       <div class="study-session-shell">
@@ -875,10 +1012,16 @@ export function renderFlashcardSession(
           <button type="button" class="taro-btn" data-exit>Close</button>
           <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
           <div class="study-session-counters">
-            <span class="study-pill">${idx + 1}/${cards.length}</span>
+            ${
+              hasNotes
+                ? `<button type="button" class="taro-btn${showNotes ? ' taro-btn-primary' : ''}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>`
+                : ''
+            }
+            <span class="study-pill">${idx + 1}/${activeCards.length}</span>
             <span class="study-pill">+${totalXp} XP</span>
           </div>
         </div>
+        ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ''}
         <div class="study-flashcard-stage taro-card">
           <div class="study-q-meta">
             <span class="study-badge">Flashcard</span>
@@ -922,6 +1065,14 @@ export function renderFlashcardSession(
     );
 
     root.querySelector('[data-exit]')?.addEventListener('click', () => callbacks.onClose());
+    root.querySelector('[data-toggle-notes]')?.addEventListener('click', () => {
+      showNotes = !showNotes;
+      render();
+    });
+    root.querySelector('[data-close-notes]')?.addEventListener('click', () => {
+      showNotes = false;
+      render();
+    });
     root.querySelector('[data-hint]')?.addEventListener('click', () => {
       showHint = !showHint;
       render();

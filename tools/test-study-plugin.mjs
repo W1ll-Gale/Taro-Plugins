@@ -408,6 +408,16 @@ try {
   const duePool = await mod.loadWorkspaceDuePool(env.taro);
   assert.equal(duePool.dueQuestions.length, 10, '5 due questions from each of the 2 modules');
   assert.equal(duePool.dueFlashcards.length, 8, '4 due flashcards from each of the 2 modules');
+  assert.ok(Object.keys(duePool.lessonNotesById).length >= 2, 'cross-module due pool should include lesson notes map');
+
+  // 9. Multi-unit & tag filtering + lesson notes map
+  const tags = mod.collectModuleTags(modADoc);
+  assert.ok(tags.includes('memory') && tags.includes('spacing'));
+  const filteredByTag = mod.collectModuleItems(modADoc, { tag: 'memory' });
+  assert.equal(filteredByTag.flashcards.length, 1);
+  assert.equal(filteredByTag.questions.length, 2);
+  const notesMap = mod.collectLessonNotesMap(modADoc);
+  assert.ok(notesMap[modADoc.units[0].lessons[0].id]?.summary_md?.includes('Active recall'));
 
   const qFromA = modADoc.units[0].lessons[0].questions[0];
   const qFromB = modBDoc.units[0].lessons[0].questions[0];

@@ -21,8 +21,10 @@ import {
 import { ensureTooltipListeners, escapeHtml } from './rich';
 import { soundEngine } from './sound';
 import {
+  collectLessonNotesMap,
   collectModuleGlossary,
   collectModuleItems,
+  collectModuleTags,
   computeLevelFromXp,
   computeWeeklyRecap,
   countModuleTotals,
@@ -49,7 +51,12 @@ import {
   saveModuleProgress,
   STUDY_ITEM_KIND,
 } from './store';
-import { renderFlashcardSession, renderMockExamSession, renderQuestSession } from './sessionViews';
+import {
+  LessonNotesEntry,
+  renderFlashcardSession,
+  renderMockExamSession,
+  renderQuestSession,
+} from './sessionViews';
 import { renderCramView, renderStudyGuideView } from './guideAndCram';
 import { renderImportExportView, renderLessonEditorView, renderModuleSettingsView } from './editors';
 
@@ -67,8 +74,28 @@ type SubView =
   | { kind: 'import_export' }
   | { kind: 'settings' }
   | { kind: 'edit_lesson'; unitId: string; lessonId: string }
-  | { kind: 'quest'; title: string; unitId?: string; lessonId?: string; filter?: 'all' | 'due' | 'weak' | 'starred'; limit?: number }
-  | { kind: 'flashcards'; title: string; unitId?: string; lessonId?: string; filter?: 'all' | 'due' | 'starred'; limit?: number }
+  | {
+      kind: 'quest';
+      title: string;
+      unitId?: string;
+      unitIds?: string[];
+      lessonId?: string;
+      tag?: string;
+      order?: 'smart' | 'random';
+      filter?: 'all' | 'due' | 'weak' | 'starred';
+      limit?: number;
+    }
+  | {
+      kind: 'flashcards';
+      title: string;
+      unitId?: string;
+      unitIds?: string[];
+      lessonId?: string;
+      tag?: string;
+      order?: 'smart' | 'random';
+      filter?: 'all' | 'due' | 'starred';
+      limit?: number;
+    }
   | {
       kind: 'cross_quest';
       title: string;
@@ -76,6 +103,7 @@ type SubView =
       progressByItemId: Record<string, StudyProgress>;
       moduleIdByItemId: Record<string, string>;
       glossary: StudyGlossaryTerm[];
+      lessonNotesById: Record<string, LessonNotesEntry>;
     }
   | {
       kind: 'cross_flashcards';
@@ -84,8 +112,9 @@ type SubView =
       progressByItemId: Record<string, StudyProgress>;
       moduleIdByItemId: Record<string, string>;
       glossary: StudyGlossaryTerm[];
+      lessonNotesById: Record<string, LessonNotesEntry>;
     }
-  | { kind: 'mock_exam'; title: string; unitId?: string }
+  | { kind: 'mock_exam'; title: string; unitId?: string; unitIds?: string[]; tag?: string }
   | { kind: 'lesson_guide'; unitId: string; lessonId: string };
 
 export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSdk): Promise<void> {
@@ -98,7 +127,9 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   let itemTitle = 'Study Module';
   let dailyGoal = 50;
   let soundOn = true;
-  let launcherUnitId = 'all';
+  let launcherUnitIds = new Set<string>();
+  let launcherTag = '';
+  let launcherOrder: 'smart' | 'random' = 'smart';
   let launcherLimit = 15;
   let mod: StudyModule = parseModuleFromDocData(itemId, null, itemTitle);
   let progressMap: Record<string, StudyProgress> = {};
@@ -333,6 +364,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         progressByItemId: pool.progressByItemId,
         moduleIdByItemId: pool.moduleIdByItemId,
         glossary: pool.glossary,
+        lessonNotesById: pool.lessonNotesById,
       };
       render();
     });
@@ -351,6 +383,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         progressByItemId: pool.progressByItemId,
         moduleIdByItemId: pool.moduleIdByItemId,
         glossary: pool.glossary,
+        lessonNotesById: pool.lessonNotesById,
       };
       render();
     });
@@ -383,10 +416,20 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
 
   const renderPathTab = (mount: HTMLElement) => {
     const totals = countModuleTotals(mod);
-    if (launcherUnitId !== 'all' && !mod.units.some((u) => u.id === launcherUnitId)) {
-      launcherUnitId = 'all';
+    // Drop any selected unit IDs that no longer exist
+    const validUnitIds = new Set(mod.units.map((u) => u.id));
+    for (const id of Array.from(launcherUnitIds)) {
+      if (!validUnitIds.has(id)) launcherUnitIds.delete(id);
     }
-    const scopeOpts = launcherUnitId === 'all' ? {} : { unitId: launcherUnitId };
+    const selectedUnitList = Array.from(launcherUnitIds);
+    const availableTags = collectModuleTags(mod, selectedUnitList);
+    if (launcherTag && !availableTags.includes(launcherTag)) {
+      launcherTag = '';
+    }
+    const scopeOpts = {
+      unitIds: selectedUnitList.length > 0 ? selectedUnitList : undefined,
+      tag: launcherTag || undefined,
+    };
     const { flashcards, questions } = collectModuleItems(mod, { ...scopeOpts, synthesizeIfEmpty: true });
     const dueQs = questions.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
     const weakQs = questions.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
@@ -447,15 +490,20 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
             <span class="taro-muted"> · ${totals.units} units · ${totals.lessons} lessons · ${totals.flashcards} cards · ${totals.questions} questions</span>
           </div>
           <div class="study-launcher-filters">
-            <select class="taro-input study-select" aria-label="Practice scope" data-launcher-unit>
-              <option value="all" ${launcherUnitId === 'all' ? 'selected' : ''}>All units</option>
-              ${mod.units
-                .map(
-                  (u) =>
-                    `<option value="${escapeHtml(u.id)}" ${launcherUnitId === u.id ? 'selected' : ''}>${escapeHtml(u.title)}</option>`
-                )
-                .join('')}
+            <select class="taro-input study-select study-limit-select" aria-label="Question order" data-launcher-order>
+              <option value="smart" ${launcherOrder === 'smart' ? 'selected' : ''}>Smart order</option>
+              <option value="random" ${launcherOrder === 'random' ? 'selected' : ''}>Random order</option>
             </select>
+            ${
+              availableTags.length > 0
+                ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by tag" data-launcher-tag>
+                    <option value="">All tags</option>
+                    ${availableTags
+                      .map((t) => `<option value="${escapeHtml(t)}" ${launcherTag === t ? 'selected' : ''}>#${escapeHtml(t)}</option>`)
+                      .join('')}
+                  </select>`
+                : ''
+            }
             <select class="taro-input study-select study-limit-select" aria-label="Session length" data-launcher-limit>
               <option value="10" ${launcherLimit === 10 ? 'selected' : ''}>10 items</option>
               <option value="15" ${launcherLimit === 15 ? 'selected' : ''}>15 items</option>
@@ -464,6 +512,19 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
             </select>
           </div>
         </div>
+        ${
+          mod.units.length > 1
+            ? `<div class="study-launcher-units">
+                <button type="button" class="study-filter-pill${selectedUnitList.length === 0 ? ' is-active' : ''}" data-unit-chip="all">All units</button>
+                ${mod.units
+                  .map(
+                    (u) =>
+                      `<button type="button" class="study-filter-pill${launcherUnitIds.has(u.id) ? ' is-active' : ''}" data-unit-chip="${escapeHtml(u.id)}">${escapeHtml(u.title)}</button>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
         <div class="study-btn-group">
           <button type="button" class="taro-btn taro-btn-primary" data-launch-quest="all" ${questions.length === 0 ? 'disabled' : ''}>Smart Quest (${questions.length})</button>
           <button type="button" class="taro-btn" data-launch-quest="due" ${dueQs.length === 0 ? 'disabled' : ''}>Due Only (${dueQs.length})</button>
@@ -531,22 +592,50 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       </div>
     `;
 
-    mount.querySelector<HTMLSelectElement>('[data-launcher-unit]')?.addEventListener('change', (e) => {
-      launcherUnitId = (e.target as HTMLSelectElement).value;
+    mount.querySelector<HTMLSelectElement>('[data-launcher-order]')?.addEventListener('change', (e) => {
+      launcherOrder = (e.target as HTMLSelectElement).value === 'random' ? 'random' : 'smart';
+    });
+    mount.querySelector<HTMLSelectElement>('[data-launcher-tag]')?.addEventListener('change', (e) => {
+      launcherTag = (e.target as HTMLSelectElement).value;
       render();
     });
     mount.querySelector<HTMLSelectElement>('[data-launcher-limit]')?.addEventListener('change', (e) => {
       launcherLimit = Number((e.target as HTMLSelectElement).value) || 0;
     });
+    mount.querySelectorAll<HTMLButtonElement>('[data-unit-chip]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.unitChip || 'all';
+        if (val === 'all') {
+          launcherUnitIds.clear();
+        } else if (launcherUnitIds.has(val)) {
+          launcherUnitIds.delete(val);
+        } else {
+          launcherUnitIds.add(val);
+        }
+        render();
+      });
+    });
+
+    const scopeLabel = () => {
+      if (selectedUnitList.length === 1) {
+        return mod.units.find((u) => u.id === selectedUnitList[0])?.title || mod.title;
+      }
+      if (selectedUnitList.length > 1) {
+        return `${mod.title} (${selectedUnitList.length} units)`;
+      }
+      return mod.title;
+    };
+
     mount.querySelectorAll<HTMLButtonElement>('[data-launch-quest]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const f = btn.dataset.launchQuest as 'all' | 'due' | 'weak' | 'starred';
         const label = f === 'due' ? 'Due Review' : f === 'weak' ? 'Weak Spots' : f === 'starred' ? 'Starred Items' : 'Smart Quest';
-        const selectedUnit = launcherUnitId !== 'all' ? mod.units.find((u) => u.id === launcherUnitId) : undefined;
         subView = {
           kind: 'quest',
-          title: `${selectedUnit ? selectedUnit.title : mod.title}: ${label}`,
-          unitId: selectedUnit?.id,
+          title: `${scopeLabel()}: ${label}`,
+          unitIds: selectedUnitList.length > 0 ? selectedUnitList : undefined,
+          tag: launcherTag || undefined,
+          order: launcherOrder,
           filter: f,
           limit: launcherLimit,
         };
@@ -554,22 +643,23 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       });
     });
     mount.querySelector('[data-launch-cards]')?.addEventListener('click', () => {
-      const selectedUnit = launcherUnitId !== 'all' ? mod.units.find((u) => u.id === launcherUnitId) : undefined;
       subView = {
         kind: 'flashcards',
-        title: `${selectedUnit ? selectedUnit.title : mod.title}: Flashcards`,
-        unitId: selectedUnit?.id,
+        title: `${scopeLabel()}: Flashcards`,
+        unitIds: selectedUnitList.length > 0 ? selectedUnitList : undefined,
+        tag: launcherTag || undefined,
+        order: launcherOrder,
         filter: 'all',
         limit: launcherLimit,
       };
       render();
     });
     mount.querySelector('[data-launch-exam]')?.addEventListener('click', () => {
-      const selectedUnit = launcherUnitId !== 'all' ? mod.units.find((u) => u.id === launcherUnitId) : undefined;
       subView = {
         kind: 'mock_exam',
-        title: `${selectedUnit ? selectedUnit.title : mod.title}: Mock Exam`,
-        unitId: selectedUnit?.id,
+        title: `${scopeLabel()}: Mock Exam`,
+        unitIds: selectedUnitList.length > 0 ? selectedUnitList : undefined,
+        tag: launcherTag || undefined,
       };
       render();
     });
@@ -708,7 +798,9 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     if (subView.kind === 'quest') {
       const { questions } = collectModuleItems(mod, {
         unitId: subView.unitId,
+        unitIds: subView.unitIds,
         lessonId: subView.lessonId,
+        tag: subView.tag,
         synthesizeIfEmpty: true,
       });
       let pool = questions;
@@ -716,7 +808,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       else if (subView.filter === 'weak') pool = pool.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
       else if (subView.filter === 'starred') pool = pool.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
 
-      const ordered = prioritizeItems(pool, progressMap, 'smart');
+      const ordered = prioritizeItems(pool, progressMap, subView.order || 'smart');
       const queue = subView.limit === 0 ? ordered : ordered.slice(0, subView.limit ?? 15);
       if (queue.length === 0) {
         void taro.ui.toast('No matching questions for this session', 'info');
@@ -728,6 +820,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         questions: queue,
         progressMap,
         glossary,
+        lessonNotesById: collectLessonNotesMap(mod),
         callbacks: {
           onRecordReview: recordReview,
           onUpdateItemMeta: updateItemMeta,
@@ -743,6 +836,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         questions: sv.questions,
         progressMap: sv.progressByItemId,
         glossary: sv.glossary,
+        lessonNotesById: sv.lessonNotesById,
         callbacks: {
           onRecordReview: async (opts) => {
             const res = await persistCrossModuleReviewBatch(taro, {
@@ -777,6 +871,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         cards: sv.cards,
         progressMap: sv.progressByItemId,
         glossary: sv.glossary,
+        lessonNotesById: sv.lessonNotesById,
         callbacks: {
           onRecordReview: async (opts) => {
             const res = await persistCrossModuleReviewBatch(taro, {
@@ -807,13 +902,15 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     if (subView.kind === 'flashcards') {
       const { flashcards } = collectModuleItems(mod, {
         unitId: subView.unitId,
+        unitIds: subView.unitIds,
         lessonId: subView.lessonId,
+        tag: subView.tag,
       });
       let pool = flashcards;
       if (subView.filter === 'due') pool = pool.filter((c) => isItemDue(progressMap[c.id]));
       else if (subView.filter === 'starred') pool = pool.filter((c) => Boolean(progressMap[c.id]?.bookmarked));
 
-      const ordered = prioritizeItems(pool, progressMap, 'smart');
+      const ordered = prioritizeItems(pool, progressMap, subView.order || 'smart');
       const queue = subView.limit === 0 ? ordered : ordered.slice(0, subView.limit ?? 25);
       if (queue.length === 0) {
         void taro.ui.toast('No matching flashcards for this deck', 'info');
@@ -825,6 +922,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         cards: queue,
         progressMap,
         glossary,
+        lessonNotesById: collectLessonNotesMap(mod),
         callbacks: {
           onRecordReview: recordReview,
           onUpdateItemMeta: updateItemMeta,
@@ -834,7 +932,12 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       return;
     }
     if (subView.kind === 'mock_exam') {
-      const { questions } = collectModuleItems(mod, { unitId: subView.unitId, synthesizeIfEmpty: true });
+      const { questions } = collectModuleItems(mod, {
+        unitId: subView.unitId,
+        unitIds: subView.unitIds,
+        tag: subView.tag,
+        synthesizeIfEmpty: true,
+      });
       if (questions.length === 0) {
         void taro.ui.toast('Add questions or flashcards first to take a mock exam', 'info');
         closeSubView();

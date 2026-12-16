@@ -450,17 +450,55 @@ export function collectModuleGlossary(mod: StudyModule): StudyGlossaryTerm[] {
   return Array.from(map.values());
 }
 
+export function collectModuleTags(mod: StudyModule, unitIds?: string[]): string[] {
+  const unitSet = unitIds && unitIds.length > 0 ? new Set(unitIds) : null;
+  const tags = new Set<string>();
+  for (const unit of mod.units || []) {
+    if (unitSet && !unitSet.has(unit.id)) continue;
+    for (const lesson of unit.lessons || []) {
+      for (const fc of lesson.flashcards || []) {
+        for (const t of fc.tags || []) if (t.trim()) tags.add(t.trim());
+      }
+      for (const q of lesson.questions || []) {
+        for (const t of q.tags || []) if (t.trim()) tags.add(t.trim());
+      }
+    }
+  }
+  return Array.from(tags).sort((a, b) => a.localeCompare(b));
+}
+
+export function collectLessonNotesMap(
+  mod: StudyModule
+): Record<string, { title: string; summary_md?: string; glossary?: StudyGlossaryTerm[] }> {
+  const out: Record<string, { title: string; summary_md?: string; glossary?: StudyGlossaryTerm[] }> = {};
+  for (const unit of mod.units || []) {
+    for (const lesson of unit.lessons || []) {
+      out[lesson.id] = {
+        title: lesson.title,
+        summary_md: lesson.summary_md,
+        glossary: lesson.glossary,
+      };
+    }
+  }
+  return out;
+}
+
 export function collectModuleItems(
   mod: StudyModule,
-  opts?: { unitId?: string; lessonId?: string; synthesizeIfEmpty?: boolean }
+  opts?: { unitId?: string; unitIds?: string[]; lessonId?: string; tag?: string; synthesizeIfEmpty?: boolean }
 ): { flashcards: EnrichedFlashcard[]; questions: EnrichedQuestion[] } {
   const flashcards: EnrichedFlashcard[] = [];
   const questions: EnrichedQuestion[] = [];
+  const unitSet = opts?.unitIds && opts.unitIds.length > 0 ? new Set(opts.unitIds) : null;
+  const tagFilter = opts?.tag?.trim().toLowerCase() || '';
+
   for (const unit of mod.units || []) {
     if (opts?.unitId && unit.id !== opts.unitId) continue;
+    if (unitSet && !unitSet.has(unit.id)) continue;
     for (const lesson of unit.lessons || []) {
       if (opts?.lessonId && lesson.id !== opts.lessonId) continue;
       for (const fc of lesson.flashcards || []) {
+        if (tagFilter && !(fc.tags || []).some((t) => t.trim().toLowerCase() === tagFilter)) continue;
         flashcards.push({ ...fc, lessonTitle: lesson.title, unitTitle: unit.title, unitId: unit.id });
       }
       const lessonQuestions =
@@ -470,6 +508,7 @@ export function collectModuleItems(
             ? synthesizeQuestionsFromFlashcards(lesson)
             : [];
       for (const q of lessonQuestions) {
+        if (tagFilter && !(q.tags || []).some((t) => t.trim().toLowerCase() === tagFilter)) continue;
         questions.push({ ...q, lessonTitle: lesson.title, unitTitle: unit.title, unitId: unit.id });
       }
     }

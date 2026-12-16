@@ -23,6 +23,7 @@ import {
   recordActivityDelta,
 } from './profile';
 import {
+  collectLessonNotesMap,
   collectModuleGlossary,
   collectModuleItems,
   countModuleTotals,
@@ -487,6 +488,7 @@ export async function loadWorkspaceDuePool(taro: TaroPluginSdk): Promise<{
   progressByItemId: Record<string, StudyProgress>;
   moduleIdByItemId: Record<string, string>;
   glossary: StudyGlossaryTerm[];
+  lessonNotesById: Record<string, { title: string; summary_md?: string; glossary?: StudyGlossaryTerm[] }>;
 }> {
   const items = await taro.workspace.listItems({ kind: STUDY_ITEM_KIND });
   const dueQuestions: EnrichedQuestion[] = [];
@@ -494,6 +496,7 @@ export async function loadWorkspaceDuePool(taro: TaroPluginSdk): Promise<{
   const progressByItemId: Record<string, StudyProgress> = {};
   const moduleIdByItemId: Record<string, string> = {};
   const glossaryMap = new Map<string, StudyGlossaryTerm>();
+  const lessonNotesById: Record<string, { title: string; summary_md?: string; glossary?: StudyGlossaryTerm[] }> = {};
   const nowMs = Date.now();
 
   await Promise.all(
@@ -504,6 +507,7 @@ export async function loadWorkspaceDuePool(taro: TaroPluginSdk): Promise<{
           loadModuleProgress(taro, item.id),
         ]);
         const mod = parseModuleFromDocData(item.id, data, item.title);
+        Object.assign(lessonNotesById, collectLessonNotesMap(mod));
         for (const g of collectModuleGlossary(mod)) {
           const k = g.term.trim().toLowerCase();
           if (k && !glossaryMap.has(k)) glossaryMap.set(k, g);
@@ -545,6 +549,7 @@ export async function loadWorkspaceDuePool(taro: TaroPluginSdk): Promise<{
     progressByItemId,
     moduleIdByItemId,
     glossary: Array.from(glossaryMap.values()),
+    lessonNotesById,
   };
 }
 

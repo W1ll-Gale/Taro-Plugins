@@ -254,6 +254,63 @@
   pointer-events: none;
 }
 
+.study-launcher-units {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.study-notes-drawer {
+  border-color: var(--taro-accent);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.study-notes-drawer-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.study-notes-glossary {
+  border-top: 1px solid var(--taro-border);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.study-unit-manage-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: var(--taro-radius);
+  border: 1px solid var(--taro-border);
+  background: var(--taro-bg);
+}
+
+.study-lesson-manage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 14px;
+  border-left: 2px solid var(--taro-border);
+  margin-top: 2px;
+}
+
+.study-move-unit-select {
+  width: auto;
+  max-width: 170px;
+  font-size: 12px;
+}
+
 .study-units-list {
   display: flex;
   flex-direction: column;
