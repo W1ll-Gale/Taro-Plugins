@@ -64,8 +64,8 @@ export function renderStudyGuideView(
         : undefined;
 
     container.innerHTML = `
-      <div class="study-guide-shell">
-        <div class="study-guide-controls taro-card">
+      <div class="study-guide-shell study-print-sheet">
+        <div class="study-guide-controls taro-card study-no-print">
           <div class="study-guide-row">
             ${onBack ? `<button type="button" class="taro-btn" data-back>Back</button>` : ''}
             <select class="taro-input study-select" data-unit-filter>
@@ -98,6 +98,7 @@ export function renderStudyGuideView(
               <span>Include flashcard Q&amp;A recap</span>
             </label>
             <div class="study-btn-group">
+              <button type="button" class="taro-btn" data-print-guide>Print / PDF</button>
               <button type="button" class="taro-btn" data-copy-md>Copy Markdown</button>
               <button type="button" class="taro-btn taro-btn-primary" data-download-md>Download .md</button>
             </div>
@@ -204,6 +205,9 @@ export function renderStudyGuideView(
         includeFlashcards: includeCards,
       });
 
+    container.querySelector('[data-print-guide]')?.addEventListener('click', () => {
+      window.print();
+    });
     container.querySelector('[data-copy-md]')?.addEventListener('click', async () => {
       const res = await taro.ui.copyText(buildMd());
       await taro.ui.toast(res.ok ? 'Copied Markdown study guide' : 'Could not copy Markdown', res.ok ? 'success' : 'error');

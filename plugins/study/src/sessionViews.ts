@@ -10,6 +10,8 @@ import type {
   ReviewRating,
   SpotBugPayload,
   StudyGlossaryTerm,
+  StudyModule,
+  StudyProfile,
   StudyProgress,
   TrueFalsePayload,
 } from './types';
@@ -26,7 +28,20 @@ import {
 import { escapeHtml, highlightCode, renderRichHtml } from './rich';
 import { soundEngine } from './sound';
 import {
+  animateCountUp,
+  celebrate,
+  comboMilestoneLabel,
+  computeLessonTierUps,
+  isComboMilestone,
+  type LessonTierUp,
+  showComboToast,
+  showFloatingXp,
+  snapshotLessonTiers,
+  TIER_LABELS,
+} from './juice';
+import {
   computeGuessNext,
+  computeLevelFromXp,
   computeSm2Next,
   createEmptyProgress,
   formatIntervalPreview,
@@ -523,13 +538,21 @@ export function renderQuestSession(
     progressMap: Record<string, StudyProgress>;
     glossary: StudyGlossaryTerm[];
     lessonNotesById?: Record<string, LessonNotesEntry>;
+    mod?: StudyModule;
+    profileBefore?: StudyProfile;
+    nextLessonHint?: { label: string; onLaunch: () => void };
     callbacks: SessionSaveCallbacks;
   }
 ): () => void {
-  const { title, progressMap, glossary, lessonNotesById, callbacks } = opts;
+  const { title, progressMap, glossary, lessonNotesById, mod, profileBefore, nextLessonHint, callbacks } = opts;
   let activeQuestions: EnrichedQuestion[] = [...opts.questions];
   let startSnapshot: Record<string, StudyProgress | undefined> = {};
   for (const q of activeQuestions) startSnapshot[q.id] = progressMap[q.id];
+  const tiersBefore = snapshotLessonTiers(
+    mod,
+    activeQuestions.map((q) => q.lesson_id),
+    progressMap
+  );
 
   let idx = 0;
   let currentAnswer: ExamAnswer | undefined = activeQuestions[0] ? createInitialAnswer(activeQuestions[0]) : undefined;
@@ -544,12 +567,17 @@ export function renderQuestSession(
   let totalXp = 0;
   let correctCount = 0;
   let lastEarnedXp = 0;
+  let justShined = false;
   let finished = false;
   let progressUpdates: Record<string, StudyProgress> = {};
   let missedQuestions: EnrichedQuestion[] = [];
+  let lessonStats: Record<string, { lessonId: string; lessonTitle: string; unitTitle: string; correct: number; total: number }> = {};
+  let tierUps: LessonTierUp[] = [];
+  let cancelCountUp: (() => void) | null = null;
 
   const startRetryMissed = () => {
     if (missedQuestions.length === 0) return;
+    if (cancelCountUp) { cancelCountUp(); cancelCountUp = null; }
     activeQuestions = [...missedQuestions];
     startSnapshot = {};
     for (const q of activeQuestions) {
@@ -568,16 +596,19 @@ export function renderQuestSession(
     totalXp = 0;
     correctCount = 0;
     lastEarnedXp = 0;
+    justShined = false;
     finished = false;
     progressUpdates = {};
     missedQuestions = [];
+    lessonStats = {};
+    tierUps = [];
     render();
   };
 
   const advance = async () => {
     if (idx + 1 >= activeQuestions.length) {
       finished = true;
-      soundEngine.playSessionComplete(correctCount === activeQuestions.length && activeQuestions.length > 0);
+      const perfect = correctCount === activeQuestions.length && activeQuestions.length > 0;
       await callbacks.onRecordReview({
         progressUpdates,
         xpEarned: totalXp,
@@ -586,6 +617,20 @@ export function renderQuestSession(
         sessionCompleted: true,
         maxCombo,
       });
+      const mergedAfter: Record<string, StudyProgress> = { ...progressMap, ...progressUpdates };
+      tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
+      const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+      const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+      if (levelAfter > levelBefore) {
+        soundEngine.playLevelUp();
+        celebrate.levelUp();
+      } else {
+        soundEngine.playSessionComplete(perfect);
+        celebrate.session(perfect);
+      }
+      if (tierUps.length > 0) {
+        window.setTimeout(() => soundEngine.playTierUp(), 900);
+      }
       render();
       return;
     }
@@ -598,6 +643,7 @@ export function renderQuestSession(
     showHint = false;
     showNotes = false;
     lastEarnedXp = 0;
+    justShined = false;
     render();
   };
 
@@ -615,6 +661,17 @@ export function renderQuestSession(
       progressUpdates[q.id] = computeSm2Next(existing, q.id, 'question', rating);
     }
 
+    const ls = lessonStats[q.lesson_id] || {
+      lessonId: q.lesson_id,
+      lessonTitle: q.lessonTitle,
+      unitTitle: q.unitTitle,
+      correct: 0,
+      total: 0,
+    };
+    ls.total += 1;
+    if (isCorrect) ls.correct += 1;
+    lessonStats[q.lesson_id] = ls;
+
     if (isCorrect) {
       combo += 1;
       if (combo > maxCombo) maxCombo = combo;
@@ -623,18 +680,25 @@ export function renderQuestSession(
       const mult = getComboMultiplier(combo);
       lastEarnedXp = Math.max(4, Math.round(10 * val.mult * mult));
       totalXp += lastEarnedXp;
+      justShined = true;
       soundEngine.playCorrect(combo);
-      if (combo === 3 || combo === 5 || combo === 8 || combo === 10) {
+      if (isComboMilestone(combo)) {
         soundEngine.playComboMilestone(combo);
+        celebrate.combo(combo);
+        showComboToast(comboMilestoneLabel(combo));
       }
     } else {
       combo = 0;
       lastEarnedXp = 0;
+      justShined = false;
       missedQuestions.push(q);
       if (unsure) soundEngine.playUnsure();
       else soundEngine.playWrong();
     }
     render();
+    if (isCorrect && lastEarnedXp > 0) {
+      showFloatingXp(root.querySelector<HTMLElement>('[data-xp-pill]'), lastEarnedXp);
+    }
   };
 
   const handleMarkGuess = () => {
@@ -701,16 +765,74 @@ export function renderQuestSession(
   const render = () => {
     if (finished) {
       const accuracy = activeQuestions.length > 0 ? Math.round((correctCount / activeQuestions.length) * 100) : 0;
+      const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+      const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+      const leveledUp = levelAfter > levelBefore;
+      const hitDailyGoal =
+        Boolean(profileBefore) &&
+        profileBefore!.xp_today < profileBefore!.daily_xp_goal &&
+        profileBefore!.xp_today + totalXp >= profileBefore!.daily_xp_goal;
+      const breakdown = Object.values(lessonStats).sort(
+        (a, b) => a.correct / Math.max(1, a.total) - b.correct / Math.max(1, b.total)
+      );
+
       root.innerHTML = `
         <div class="study-session-shell">
-          <div class="study-complete-card taro-card">
-            <div class="study-complete-kicker">Session complete</div>
+          <div class="study-complete-card taro-card animate-pop-in">
+            ${
+              leveledUp
+                ? `<div class="study-celebration-pill is-level">Level up! You're now level ${levelAfter}</div>`
+                : ''
+            }
+            ${
+              hitDailyGoal
+                ? `<div class="study-celebration-pill is-goal">Daily goal hit!</div>`
+                : ''
+            }
+            <div class="study-complete-kicker">${accuracy === 100 ? 'Perfect run' : 'Session complete'}</div>
             <h2 class="study-complete-title">${escapeHtml(title)}</h2>
             <div class="study-stat-row">
-              <div class="study-stat-box"><div class="study-stat-num">+${totalXp}</div><div class="study-stat-label">XP earned</div></div>
-              <div class="study-stat-box"><div class="study-stat-num">${accuracy}%</div><div class="study-stat-label">${correctCount}/${activeQuestions.length} correct</div></div>
-              <div class="study-stat-box"><div class="study-stat-num">${maxCombo}x</div><div class="study-stat-label">Best combo</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:0ms"><div class="study-stat-num" data-xp-countup>+0</div><div class="study-stat-label">XP earned</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:90ms"><div class="study-stat-num">${accuracy}%</div><div class="study-stat-label">${correctCount}/${activeQuestions.length} correct</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:180ms"><div class="study-stat-num">${maxCombo}x</div><div class="study-stat-label">Best combo</div></div>
             </div>
+            ${
+              tierUps.length > 0
+                ? `<div class="study-tierup-box animate-pop-in">
+                    <div class="study-tierup-head">${tierUps.length === 1 ? 'Lesson levelled up' : `${tierUps.length} lessons levelled up`}</div>
+                    ${tierUps
+                      .slice(0, 4)
+                      .map(
+                        (u) => `<div class="study-tierup-row">
+                          <span>${escapeHtml(u.lessonTitle)}</span>
+                          <span>${TIER_LABELS[u.from]} → <strong>${TIER_LABELS[u.to]}</strong></span>
+                        </div>`
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
+            ${
+              breakdown.length > 1
+                ? `<div class="study-breakdown-box">
+                    <div class="study-section-label">By topic, weakest first</div>
+                    ${breakdown
+                      .map((b) => {
+                        const bpct = Math.round((b.correct / Math.max(1, b.total)) * 100);
+                        const barColor = bpct >= 80 ? '#1FBB74' : bpct >= 50 ? '#FFB700' : '#FA5130';
+                        return `<div class="study-breakdown-row">
+                          <div class="study-breakdown-info">
+                            <div class="study-breakdown-unit taro-muted">${escapeHtml(b.unitTitle)}</div>
+                            <div class="study-breakdown-title">${escapeHtml(b.lessonTitle)}</div>
+                            <div class="study-progress-track"><div class="study-progress-fill" style="width:${bpct}%;background:${barColor}"></div></div>
+                          </div>
+                          <span class="study-breakdown-pct" style="color:${barColor}">${b.correct}/${b.total} (${bpct}%)</span>
+                        </div>`;
+                      })
+                      .join('')}
+                  </div>`
+                : ''
+            }
             ${
               missedQuestions.length > 0
                 ? `<div class="study-missed-box">
@@ -732,12 +854,19 @@ export function renderQuestSession(
                   ? `<button type="button" class="taro-btn" data-retry-missed>Retry missed (${missedQuestions.length})</button>`
                   : ''
               }
-              <button type="button" class="taro-btn taro-btn-primary" data-done>Back to module</button>
+              ${
+                nextLessonHint
+                  ? `<button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-next-lesson>${escapeHtml(nextLessonHint.label)}</button>`
+                  : ''
+              }
+              <button type="button" class="taro-btn${nextLessonHint ? '' : ' taro-btn-primary'}" data-done>${nextLessonHint ? 'Done for now' : 'Back to module'}</button>
             </div>
           </div>
         </div>
       `;
+      cancelCountUp = animateCountUp(root.querySelector<HTMLElement>('[data-xp-countup]'), totalXp);
       root.querySelector('[data-retry-missed]')?.addEventListener('click', () => startRetryMissed());
+      root.querySelector('[data-next-lesson]')?.addEventListener('click', () => nextLessonHint?.onLaunch());
       root.querySelector('[data-done]')?.addEventListener('click', () => callbacks.onClose());
       return;
     }
@@ -753,7 +882,7 @@ export function renderQuestSession(
       <div class="study-session-shell">
         <div class="study-session-topbar">
           <button type="button" class="taro-btn" data-exit>Close</button>
-          <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
+          <div class="study-progress-track"><div class="study-progress-fill${justShined ? ' study-bar-shine' : ''}" style="width:${pct}%"></div></div>
           <div class="study-session-counters">
             ${
               hasNotes
@@ -761,8 +890,8 @@ export function renderQuestSession(
                 : ''
             }
             <span class="study-pill">${idx + 1}/${activeQuestions.length}</span>
-            ${combo >= 2 ? `<span class="study-pill is-accent">${combo}x combo</span>` : ''}
-            <span class="study-pill">+${totalXp} XP</span>
+            ${combo >= 2 ? `<span class="study-pill is-combo">${combo}x combo</span>` : ''}
+            <span class="study-pill" data-xp-pill>+${totalXp} XP</span>
           </div>
         </div>
         ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ''}
@@ -783,7 +912,7 @@ export function renderQuestSession(
           }
           ${
             checked
-              ? `<div class="study-feedback-box ${isCorrect ? 'is-correct' : 'is-wrong'}">
+              ? `<div class="study-feedback-box ${isCorrect ? 'is-correct study-correct-pop' : 'is-wrong'}">
                   <div class="study-feedback-head">
                     <strong>${
                       isCorrect
@@ -862,11 +991,14 @@ export function renderQuestSession(
   };
 
   render();
-  return () => document.removeEventListener('keydown', onKeyDown);
+  return () => {
+    document.removeEventListener('keydown', onKeyDown);
+    if (cancelCountUp) cancelCountUp();
+  };
 }
 
 /**
- * Interactive Flashcard flip session with Space flip, 1-4 SM-2 ratings, and interval previews.
+ * Interactive 3D Flashcard flip session with Space flip, touch swipe gestures, 1-4 SM-2 ratings, and interval previews.
  */
 export function renderFlashcardSession(
   root: HTMLElement,
@@ -876,23 +1008,39 @@ export function renderFlashcardSession(
     progressMap: Record<string, StudyProgress>;
     glossary: StudyGlossaryTerm[];
     lessonNotesById?: Record<string, LessonNotesEntry>;
+    mod?: StudyModule;
+    profileBefore?: StudyProfile;
+    nextLessonHint?: { label: string; onLaunch: () => void };
     callbacks: SessionSaveCallbacks;
   }
 ): () => void {
-  const { title, progressMap, glossary, lessonNotesById, callbacks } = opts;
+  const { title, progressMap, glossary, lessonNotesById, mod, profileBefore, nextLessonHint, callbacks } = opts;
   let activeCards: EnrichedFlashcard[] = [...opts.cards];
+  const tiersBefore = snapshotLessonTiers(
+    mod,
+    activeCards.map((c) => c.lesson_id),
+    progressMap
+  );
+
   let idx = 0;
   let flipped = false;
   let showHint = false;
   let showNotes = false;
   let totalXp = 0;
   let goodCount = 0;
+  let combo = 0;
+  let maxCombo = 0;
   let finished = false;
   let progressUpdates: Record<string, StudyProgress> = {};
   let againCards: EnrichedFlashcard[] = [];
+  let lessonStats: Record<string, { lessonId: string; lessonTitle: string; unitTitle: string; correct: number; total: number }> = {};
+  let tierUps: LessonTierUp[] = [];
+  let cancelCountUp: (() => void) | null = null;
+  let swipeLocked = false;
 
   const startRetryAgain = () => {
     if (againCards.length === 0) return;
+    if (cancelCountUp) { cancelCountUp(); cancelCountUp = null; }
     activeCards = [...againCards];
     idx = 0;
     flipped = false;
@@ -900,10 +1048,27 @@ export function renderFlashcardSession(
     showNotes = false;
     totalXp = 0;
     goodCount = 0;
+    combo = 0;
+    maxCombo = 0;
     finished = false;
     progressUpdates = {};
     againCards = [];
+    lessonStats = {};
+    tierUps = [];
     render();
+  };
+
+  const doFlip = () => {
+    if (flipped) return;
+    soundEngine.playFlip();
+    flipped = true;
+    const inner = root.querySelector<HTMLElement>('.study-card-inner');
+    if (inner) {
+      inner.classList.add('is-flipped');
+      window.setTimeout(() => render(), 240);
+    } else {
+      render();
+    }
   };
 
   const rate = async (rating: ReviewRating) => {
@@ -913,25 +1078,59 @@ export function renderFlashcardSession(
     progressUpdates[card.id] = computeSm2Next(prev, card.id, 'flashcard', rating);
     const xp = rating === 1 ? 2 : rating === 2 ? 6 : rating === 3 ? 10 : 12;
     totalXp += xp;
+
+    const ls = lessonStats[card.lesson_id] || {
+      lessonId: card.lesson_id,
+      lessonTitle: card.lessonTitle,
+      unitTitle: card.unitTitle,
+      correct: 0,
+      total: 0,
+    };
+    ls.total += 1;
+    if (rating >= 2) ls.correct += 1;
+    lessonStats[card.lesson_id] = ls;
+
     if (rating >= 2) {
       goodCount += 1;
-      soundEngine.playCorrect(1);
+      combo += 1;
+      if (combo > maxCombo) maxCombo = combo;
+      soundEngine.playCorrect(combo);
+      if (isComboMilestone(combo)) {
+        soundEngine.playComboMilestone(combo);
+        celebrate.combo(combo);
+        showComboToast(comboMilestoneLabel(combo));
+      }
     } else {
+      combo = 0;
       againCards.push(card);
       soundEngine.playWrong();
     }
 
     if (idx + 1 >= activeCards.length) {
       finished = true;
-      soundEngine.playSessionComplete(goodCount === activeCards.length);
+      const perfect = goodCount === activeCards.length && activeCards.length > 0;
       await callbacks.onRecordReview({
         progressUpdates,
         xpEarned: totalXp,
         answeredCount: activeCards.length,
         correctCount: goodCount,
         sessionCompleted: true,
-        maxCombo: goodCount,
+        maxCombo,
       });
+      const mergedAfter: Record<string, StudyProgress> = { ...progressMap, ...progressUpdates };
+      tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
+      const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+      const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+      if (levelAfter > levelBefore) {
+        soundEngine.playLevelUp();
+        celebrate.levelUp();
+      } else {
+        soundEngine.playSessionComplete(perfect);
+        celebrate.session(perfect);
+      }
+      if (tierUps.length > 0) {
+        window.setTimeout(() => soundEngine.playTierUp(), 900);
+      }
       render();
       return;
     }
@@ -941,12 +1140,13 @@ export function renderFlashcardSession(
     showHint = false;
     showNotes = false;
     render();
+    showFloatingXp(root.querySelector<HTMLElement>('[data-xp-pill]'), xp);
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-    if (finished) return;
+    if (finished || swipeLocked) return;
     const card = activeCards[idx];
     if (card && (e.key === 'n' || e.key === 'N')) {
       const notes = lessonNotesById?.[card.lesson_id];
@@ -956,12 +1156,15 @@ export function renderFlashcardSession(
         return;
       }
     }
+    if (!flipped && (e.key === 'h' || e.key === 'H') && card?.hint) {
+      showHint = !showHint;
+      render();
+      return;
+    }
     if (e.key === ' ' || e.key === 'Enter') {
       if (!flipped) {
         e.preventDefault();
-        soundEngine.playFlip();
-        flipped = true;
-        render();
+        doFlip();
       }
       return;
     }
@@ -975,27 +1178,85 @@ export function renderFlashcardSession(
   const render = () => {
     if (finished) {
       const pct = activeCards.length > 0 ? Math.round((goodCount / activeCards.length) * 100) : 0;
+      const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+      const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+      const leveledUp = levelAfter > levelBefore;
+      const hitDailyGoal =
+        Boolean(profileBefore) &&
+        profileBefore!.xp_today < profileBefore!.daily_xp_goal &&
+        profileBefore!.xp_today + totalXp >= profileBefore!.daily_xp_goal;
+      const breakdown = Object.values(lessonStats).sort(
+        (a, b) => a.correct / Math.max(1, a.total) - b.correct / Math.max(1, b.total)
+      );
+
       root.innerHTML = `
         <div class="study-session-shell">
-          <div class="study-complete-card taro-card">
-            <div class="study-complete-kicker">Deck complete</div>
+          <div class="study-complete-card taro-card animate-pop-in">
+            ${leveledUp ? `<div class="study-celebration-pill is-level">Level up! You're now level ${levelAfter}</div>` : ''}
+            ${hitDailyGoal ? `<div class="study-celebration-pill is-goal">Daily goal hit!</div>` : ''}
+            <div class="study-complete-kicker">${pct === 100 ? 'Perfect deck' : 'Deck complete'}</div>
             <h2 class="study-complete-title">${escapeHtml(title)}</h2>
             <div class="study-stat-row">
-              <div class="study-stat-box"><div class="study-stat-num">+${totalXp}</div><div class="study-stat-label">XP earned</div></div>
-              <div class="study-stat-box"><div class="study-stat-num">${pct}%</div><div class="study-stat-label">${goodCount}/${activeCards.length} recalled</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:0ms"><div class="study-stat-num" data-xp-countup>+0</div><div class="study-stat-label">XP earned</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:90ms"><div class="study-stat-num">${pct}%</div><div class="study-stat-label">${goodCount}/${activeCards.length} recalled</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:180ms"><div class="study-stat-num">${maxCombo}x</div><div class="study-stat-label">Best streak</div></div>
             </div>
+            ${
+              tierUps.length > 0
+                ? `<div class="study-tierup-box animate-pop-in">
+                    <div class="study-tierup-head">${tierUps.length === 1 ? 'Lesson levelled up' : `${tierUps.length} lessons levelled up`}</div>
+                    ${tierUps
+                      .slice(0, 4)
+                      .map(
+                        (u) => `<div class="study-tierup-row">
+                          <span>${escapeHtml(u.lessonTitle)}</span>
+                          <span>${TIER_LABELS[u.from]} → <strong>${TIER_LABELS[u.to]}</strong></span>
+                        </div>`
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
+            ${
+              breakdown.length > 1
+                ? `<div class="study-breakdown-box">
+                    <div class="study-section-label">By topic, weakest first</div>
+                    ${breakdown
+                      .map((b) => {
+                        const bpct = Math.round((b.correct / Math.max(1, b.total)) * 100);
+                        const barColor = bpct >= 80 ? '#1FBB74' : bpct >= 50 ? '#FFB700' : '#FA5130';
+                        return `<div class="study-breakdown-row">
+                          <div class="study-breakdown-info">
+                            <div class="study-breakdown-unit taro-muted">${escapeHtml(b.unitTitle)}</div>
+                            <div class="study-breakdown-title">${escapeHtml(b.lessonTitle)}</div>
+                            <div class="study-progress-track"><div class="study-progress-fill" style="width:${bpct}%;background:${barColor}"></div></div>
+                          </div>
+                          <span class="study-breakdown-pct" style="color:${barColor}">${b.correct}/${b.total} (${bpct}%)</span>
+                        </div>`;
+                      })
+                      .join('')}
+                  </div>`
+                : ''
+            }
             <div class="study-row-end">
               ${
                 againCards.length > 0
                   ? `<button type="button" class="taro-btn" data-retry-again>Retry missed (${againCards.length})</button>`
                   : ''
               }
-              <button type="button" class="taro-btn taro-btn-primary" data-done>Back to module</button>
+              ${
+                nextLessonHint
+                  ? `<button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-next-lesson>${escapeHtml(nextLessonHint.label)}</button>`
+                  : ''
+              }
+              <button type="button" class="taro-btn${nextLessonHint ? '' : ' taro-btn-primary'}" data-done>${nextLessonHint ? 'Done for now' : 'Back to module'}</button>
             </div>
           </div>
         </div>
       `;
+      cancelCountUp = animateCountUp(root.querySelector<HTMLElement>('[data-xp-countup]'), totalXp);
       root.querySelector('[data-retry-again]')?.addEventListener('click', () => startRetryAgain());
+      root.querySelector('[data-next-lesson]')?.addEventListener('click', () => nextLessonHint?.onLaunch());
       root.querySelector('[data-done]')?.addEventListener('click', () => callbacks.onClose());
       return;
     }
@@ -1018,45 +1279,62 @@ export function renderFlashcardSession(
                 : ''
             }
             <span class="study-pill">${idx + 1}/${activeCards.length}</span>
-            <span class="study-pill">+${totalXp} XP</span>
+            ${combo >= 2 ? `<span class="study-pill is-combo">${combo}x</span>` : ''}
+            <span class="study-pill" data-xp-pill>+${totalXp} XP</span>
           </div>
         </div>
         ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ''}
-        <div class="study-flashcard-stage taro-card">
-          <div class="study-q-meta">
-            <span class="study-badge">Flashcard</span>
-            <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
+
+        <div class="study-perspective" data-swipe-stage>
+          <div class="study-swipe-stamp" data-swipe-stamp></div>
+          <div class="study-card-inner${flipped ? ' is-flipped' : ''}" data-card-inner>
+            <div class="study-card-face study-card-front taro-card" data-flip-surface>
+              <div class="study-q-meta">
+                <span class="study-badge">Flashcard</span>
+                <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
+              </div>
+              <div class="study-card-body-center">
+                <div class="study-card-side-label">Front</div>
+                <div class="study-prose study-card-prose">${renderRichHtml(card.front, { inline: false, glossary })}</div>
+              </div>
+              ${
+                card.hint
+                  ? `<div class="study-hint-wrap">
+                      <button type="button" class="study-ghost-btn" data-hint>${showHint ? 'Hide hint' : 'Show hint (H)'}</button>
+                      ${showHint ? `<div class="study-hint-box">${renderRichHtml(card.hint, { inline: true, glossary })}</div>` : ''}
+                    </div>`
+                  : ''
+              }
+              <div class="study-flip-cta">
+                <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-flip>Flip card (Space)</button>
+              </div>
+            </div>
+
+            <div class="study-card-face study-card-back taro-card">
+              <div class="study-q-meta">
+                <span class="study-badge is-good">Answer</span>
+                <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
+              </div>
+              <div class="study-card-front-recap taro-muted">${renderRichHtml(card.front, { inline: true, glossary })}</div>
+              <div class="study-card-body-center">
+                <div class="study-prose study-card-prose">${renderRichHtml(card.back, { inline: false, glossary })}</div>
+              </div>
+              <div class="study-swipe-hint taro-muted">Swipe: ← Again · ↓ Hard · → Good · ↑ Easy</div>
+            </div>
           </div>
-          <div class="study-flashcard-front">
-            <div class="study-card-side-label">Front</div>
-            <div class="study-prose">${renderRichHtml(card.front, { inline: false, glossary })}</div>
-          </div>
-          ${
-            !flipped && card.hint
-              ? `<div class="study-hint-wrap">
-                  <button type="button" class="study-ghost-btn" data-hint>${showHint ? 'Hide hint' : 'Show hint'}</button>
-                  ${showHint ? `<div class="study-hint-box">${renderRichHtml(card.hint, { inline: true, glossary })}</div>` : ''}
-                </div>`
-              : ''
-          }
-          ${
-            flipped
-              ? `<div class="study-flashcard-back">
-                  <div class="study-card-side-label">Answer</div>
-                  <div class="study-prose">${renderRichHtml(card.back, { inline: false, glossary })}</div>
-                </div>
-                <div class="study-srs-grid">
-                  <button type="button" class="study-srs-btn is-again" data-rate="1"><span>1 · Again</span><small>${formatIntervalPreview(prog, 1)}</small></button>
-                  <button type="button" class="study-srs-btn is-hard" data-rate="2"><span>2 · Hard</span><small>${formatIntervalPreview(prog, 2)}</small></button>
-                  <button type="button" class="study-srs-btn is-good" data-rate="3"><span>3 · Good</span><small>${formatIntervalPreview(prog, 3)}</small></button>
-                  <button type="button" class="study-srs-btn is-easy" data-rate="4"><span>4 · Easy</span><small>${formatIntervalPreview(prog, 4)}</small></button>
-                </div>`
-              : `<div class="study-flip-cta">
-                  <button type="button" class="taro-btn taro-btn-primary" data-flip>Show answer (Space)</button>
-                </div>`
-          }
-          <div class="study-meta-mount"></div>
         </div>
+
+        ${
+          flipped
+            ? `<div class="study-srs-grid animate-pop-in">
+                <button type="button" class="study-srs-btn is-again study-btn-pop" data-rate="1"><span>1 · Again</span><small>${formatIntervalPreview(prog, 1)}</small></button>
+                <button type="button" class="study-srs-btn is-hard study-btn-pop" data-rate="2"><span>2 · Hard</span><small>${formatIntervalPreview(prog, 2)}</small></button>
+                <button type="button" class="study-srs-btn is-good study-btn-pop" data-rate="3"><span>3 · Good</span><small>${formatIntervalPreview(prog, 3)}</small></button>
+                <button type="button" class="study-srs-btn is-easy study-btn-pop" data-rate="4"><span>4 · Easy</span><small>${formatIntervalPreview(prog, 4)}</small></button>
+              </div>`
+            : ''
+        }
+        <div class="study-meta-mount"></div>
       </div>
     `;
 
@@ -1073,22 +1351,114 @@ export function renderFlashcardSession(
       showNotes = false;
       render();
     });
-    root.querySelector('[data-hint]')?.addEventListener('click', () => {
+    root.querySelector('[data-hint]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
       showHint = !showHint;
       render();
     });
-    root.querySelector('[data-flip]')?.addEventListener('click', () => {
-      soundEngine.playFlip();
-      flipped = true;
-      render();
+    root.querySelector('[data-flip]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      doFlip();
+    });
+    root.querySelector('[data-flip-surface]')?.addEventListener('click', (e) => {
+      if (flipped) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input, textarea, .study-tip-term')) return;
+      doFlip();
     });
     root.querySelectorAll<HTMLButtonElement>('[data-rate]').forEach((btn) => {
       btn.addEventListener('click', () => void rate(Number(btn.dataset.rate) as ReviewRating));
     });
+
+    if (flipped) {
+      const stage = root.querySelector<HTMLElement>('[data-swipe-stage]');
+      const stamp = root.querySelector<HTMLElement>('[data-swipe-stamp]');
+      if (stage && stamp) {
+        const SWIPE_THRESHOLD = 78;
+        let active = false;
+        let startX = 0;
+        let startY = 0;
+        let dx = 0;
+        let dy = 0;
+        let lockedAxis: 'none' | 'x' | 'y' = 'none';
+
+        stage.addEventListener('touchstart', (e) => {
+          if (swipeLocked || e.touches.length !== 1) return;
+          const t = e.target as HTMLElement | null;
+          if (t?.closest('button, input, textarea, a, .study-tip-term')) return;
+          active = true;
+          lockedAxis = 'none';
+          dx = 0;
+          dy = 0;
+          startX = e.touches[0].clientX;
+          startY = e.touches[0].clientY;
+        }, { passive: true });
+
+        stage.addEventListener('touchmove', (e) => {
+          if (!active || e.touches.length !== 1) return;
+          const rawDx = e.touches[0].clientX - startX;
+          const rawDy = e.touches[0].clientY - startY;
+          if (lockedAxis === 'none') {
+            if (Math.hypot(rawDx, rawDy) < 12) return;
+            lockedAxis = Math.abs(rawDx) >= Math.abs(rawDy) ? 'x' : 'y';
+          }
+          dx = lockedAxis === 'x' ? rawDx : rawDx * 0.18;
+          dy = lockedAxis === 'y' ? rawDy : rawDy * 0.18;
+          stage.style.transition = 'none';
+          stage.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(${dx * 0.035}deg)`;
+
+          const ratio = Math.min(1, Math.max(Math.abs(dx), Math.abs(dy)) / SWIPE_THRESHOLD);
+          let label = '';
+          let cls = '';
+          if (lockedAxis === 'x') {
+            label = dx > 0 ? 'GOOD' : 'AGAIN';
+            cls = dx > 0 ? 'is-good' : 'is-again';
+          } else {
+            label = dy < 0 ? 'EASY' : 'HARD';
+            cls = dy < 0 ? 'is-easy' : 'is-hard';
+          }
+          stamp.textContent = label;
+          stamp.className = `study-swipe-stamp is-visible ${cls}`;
+          stamp.style.opacity = String(Math.min(1, ratio * 1.15));
+        }, { passive: true });
+
+        stage.addEventListener('touchend', () => {
+          if (!active) return;
+          active = false;
+          let chosen: ReviewRating | null = null;
+          let flyX = 0;
+          let flyY = 0;
+          if (lockedAxis === 'x' && Math.abs(dx) >= SWIPE_THRESHOLD) {
+            chosen = dx > 0 ? 3 : 1;
+            flyX = dx > 0 ? 340 : -340;
+          } else if (lockedAxis === 'y' && Math.abs(dy) >= SWIPE_THRESHOLD) {
+            chosen = dy < 0 ? 4 : 2;
+            flyY = dy < 0 ? -300 : 300;
+          }
+          stage.style.transition = 'transform 160ms ease-out';
+          if (chosen) {
+            swipeLocked = true;
+            stage.style.transform = `translate3d(${flyX}px, ${flyY}px, 0) rotate(${flyX * 0.04}deg)`;
+            const ratingToApply = chosen;
+            window.setTimeout(() => {
+              swipeLocked = false;
+              void rate(ratingToApply);
+            }, 150);
+          } else {
+            stage.style.transform = '';
+            stamp.className = 'study-swipe-stamp';
+            stamp.style.opacity = '0';
+          }
+        });
+      }
+    }
   };
 
   render();
-  return () => document.removeEventListener('keydown', onKeyDown);
+  return () => {
+    document.removeEventListener('keydown', onKeyDown);
+    if (cancelCountUp) cancelCountUp();
+  };
 }
 
 /**

@@ -27616,10 +27616,45 @@ Please report this to https://github.com/markedjs/marked.`;
   var StudySoundEngine = class {
     constructor() {
       this.ctx = null;
+      this.outNode = null;
+      this.echoIn = null;
       this.enabled = true;
+      this.theme = "chime";
+      this.volume = 0.8;
+      if (typeof window !== "undefined") {
+        try {
+          const savedTheme = localStorage.getItem("taro_study_sound_theme");
+          if (savedTheme && ["chime", "arcade", "bubble"].includes(savedTheme)) {
+            this.theme = savedTheme;
+          }
+          const v = parseFloat(localStorage.getItem("taro_study_sound_volume") || "");
+          if (!Number.isNaN(v)) this.volume = Math.min(1, Math.max(0, v));
+        } catch {
+        }
+      }
+    }
+    setTheme(newTheme) {
+      this.theme = newTheme;
+      try {
+        localStorage.setItem("taro_study_sound_theme", newTheme);
+      } catch {
+      }
+    }
+    setVolume(v) {
+      this.volume = Math.min(1, Math.max(0, v));
+      try {
+        localStorage.setItem("taro_study_sound_volume", String(this.volume));
+      } catch {
+      }
+      if (this.ctx && this.outNode) {
+        this.outNode.gain.setValueAtTime(this.volume, this.ctx.currentTime);
+      }
+    }
+    get soundOn() {
+      return this.enabled && this.volume > 0;
     }
     getCtx() {
-      if (!this.enabled || typeof window === "undefined") return null;
+      if (!this.soundOn || typeof window === "undefined") return null;
       if (!this.ctx) {
         const Ctor = window.AudioContext || window.webkitAudioContext;
         if (Ctor) this.ctx = new Ctor();
@@ -27630,11 +27665,51 @@ Please report this to https://github.com/markedjs/marked.`;
       }
       return this.ctx;
     }
+    getOut(ctx) {
+      if (!this.outNode) {
+        this.outNode = ctx.createGain();
+        this.outNode.gain.setValueAtTime(this.volume, ctx.currentTime);
+        this.outNode.connect(ctx.destination);
+      }
+      return this.outNode;
+    }
+    /** Subtle warm feedback delay bus shared by bells and shimmer notes. */
+    getEcho(ctx) {
+      if (!this.echoIn) {
+        const input = ctx.createGain();
+        const delay = ctx.createDelay(0.5);
+        delay.delayTime.value = 0.145;
+        const fb = ctx.createGain();
+        fb.gain.value = 0.24;
+        const filter = ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.value = 3200;
+        const wet = ctx.createGain();
+        wet.gain.value = 0.28;
+        input.connect(delay);
+        delay.connect(filter);
+        filter.connect(fb);
+        fb.connect(delay);
+        filter.connect(wet);
+        wet.connect(this.getOut(ctx));
+        this.echoIn = input;
+      }
+      return this.echoIn;
+    }
     pent(step) {
       const degrees = [0, 2, 4, 7, 9];
       const octave = Math.floor(step / 5);
       const semis = degrees[(step % 5 + 5) % 5] + octave * 12;
       return 523.25 * Math.pow(2, semis / 12);
+    }
+    vibrate(pattern) {
+      if (!this.soundOn) return;
+      try {
+        if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+          navigator.vibrate(pattern);
+        }
+      } catch {
+      }
     }
     note(freq, delay, dur, opts) {
       const ctx = this.getCtx();
@@ -27644,79 +27719,431 @@ Please report this to https://github.com/markedjs/marked.`;
       const g2 = ctx.createGain();
       osc.type = opts?.type || "sine";
       osc.frequency.setValueAtTime(freq, t);
-      if (opts?.glideTo) osc.frequency.exponentialRampToValueAtTime(opts.glideTo, t + dur);
-      const vol = (opts?.gain ?? 0.08) * 0.75;
+      if (opts?.glideTo) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, opts.glideTo), t + dur);
+      }
+      const peak = opts?.gain ?? 0.08;
+      const attack = opts?.attack ?? 8e-3;
       g2.gain.setValueAtTime(1e-4, t);
-      g2.gain.linearRampToValueAtTime(vol, t + 0.01);
+      g2.gain.linearRampToValueAtTime(peak, t + attack);
       g2.gain.exponentialRampToValueAtTime(1e-4, t + dur);
       osc.connect(g2);
-      g2.connect(ctx.destination);
+      g2.connect(this.getOut(ctx));
+      if (opts?.echo && opts.echo > 0) {
+        const send = ctx.createGain();
+        send.gain.value = opts.echo;
+        g2.connect(send);
+        send.connect(this.getEcho(ctx));
+      }
       osc.start(t);
-      osc.stop(t + dur + 0.02);
+      osc.stop(t + dur + 0.03);
+    }
+    /** Warm harmonic bell: fundamental + soft 2nd/3rd overtones routed into subtle echo. */
+    bell(freq, delay, dur, gain = 0.1, echo = 0.45) {
+      this.note(freq, delay, dur, { type: "sine", gain, echo });
+      this.note(freq * 2, delay, dur * 0.55, { type: "triangle", gain: gain * 0.28, echo: echo * 0.6 });
+      this.note(freq * 3, delay, dur * 0.25, { type: "sine", gain: gain * 0.1 });
     }
     playFlip() {
+      if (!this.soundOn) return;
       try {
-        this.note(420, 0, 0.06, { type: "sine", gain: 0.06, glideTo: 680 });
+        if (this.theme === "arcade") {
+          this.note(440, 0, 0.055, { type: "square", gain: 0.04, glideTo: 660 });
+        } else if (this.theme === "bubble") {
+          this.note(340, 0, 0.085, { type: "sine", gain: 0.11, glideTo: 820 });
+        } else {
+          this.note(420, 0, 0.065, { type: "sine", gain: 0.06, glideTo: 680 });
+        }
       } catch {
       }
     }
     playSelect() {
+      if (!this.soundOn) return;
       try {
-        this.note(820, 0, 0.045, { type: "sine", gain: 0.045, glideTo: 1180 });
-      } catch {
-      }
-    }
-    playCorrect(combo = 1) {
-      try {
-        const step = Math.min(Math.max(combo - 1, 0), 9);
-        this.note(this.pent(step), 0, 0.22, { type: "sine", gain: 0.09 });
-        this.note(this.pent(step + 2), 0.07, 0.34, { type: "triangle", gain: 0.1 });
-        if (combo >= 3) {
-          this.note(this.pent(step + 5), 0.13, 0.2, { type: "sine", gain: 0.035 });
+        if (this.theme === "arcade") {
+          this.note(760, 0, 0.04, { type: "square", gain: 0.035 });
+        } else {
+          this.note(880, 0, 0.05, { type: "sine", gain: 0.045, glideTo: 1320 });
         }
       } catch {
       }
     }
+    /** Correct answer: bright two-note bell that climbs the pentatonic scale as the combo grows. */
+    playCorrect(combo = 1) {
+      if (!this.soundOn) return;
+      try {
+        const step = Math.min(Math.max(combo - 1, 0), 9);
+        const a2 = this.pent(step);
+        const b = this.pent(step + 2);
+        if (this.theme === "arcade") {
+          this.note(a2, 0, 0.09, { type: "square", gain: 0.05 });
+          this.note(b, 0.07, 0.16, { type: "square", gain: 0.05, echo: 0.3 });
+        } else if (this.theme === "bubble") {
+          this.note(a2 * 0.75, 0, 0.1, { type: "sine", gain: 0.14, glideTo: a2 * 1.5 });
+          this.note(b, 0.07, 0.18, { type: "sine", gain: 0.11, echo: 0.4 });
+        } else {
+          this.bell(a2, 0, 0.32, 0.1);
+          this.bell(b, 0.075, 0.5, 0.11);
+        }
+        if (combo >= 3) {
+          this.note(b * 2, 0.13, 0.25, { type: "triangle", gain: 0.025, echo: 0.6 });
+        }
+        this.vibrate(12);
+      } catch {
+      }
+    }
+    /** Combo milestone (3, 5, 8, 10...): quick upward arpeggio flourish. */
     playComboMilestone(combo) {
+      if (!this.soundOn) return;
       try {
         const base = Math.min(combo, 10);
         [0, 1, 2, 3, 5].forEach((s, i2) => {
-          this.note(this.pent(base - 3 + s), 0.14 + i2 * 0.05, 0.26, { type: "sine", gain: 0.06 });
+          this.bell(this.pent(base - 3 + s), 0.16 + i2 * 0.05, 0.35, 0.07, 0.6);
         });
+        this.vibrate([10, 40, 18]);
       } catch {
       }
     }
+    /** Wrong answer: soft, low two-note fall. Noticeable, never harsh. */
     playWrong() {
+      if (!this.soundOn) return;
       try {
-        this.note(311.13, 0, 0.15, { type: "triangle", gain: 0.085 });
-        this.note(233.08, 0.1, 0.24, { type: "triangle", gain: 0.08, glideTo: 215 });
+        this.note(311.13, 0, 0.16, { type: "triangle", gain: 0.09 });
+        this.note(233.08, 0.11, 0.26, { type: "triangle", gain: 0.085, glideTo: 220 });
+        this.vibrate([30, 50, 30]);
       } catch {
       }
     }
+    /** "Not sure": neutral single soft tone. */
     playUnsure() {
+      if (!this.soundOn) return;
       try {
-        this.note(392, 0, 0.2, { type: "sine", gain: 0.065 });
+        this.note(392, 0, 0.22, { type: "sine", gain: 0.07, echo: 0.3 });
       } catch {
       }
     }
+    /** Tiny blip used while the XP total counts up; pitch rises with progress (0..1). */
+    playXpTick(progress) {
+      if (!this.soundOn) return;
+      try {
+        const f = 900 + Math.min(1, Math.max(0, progress)) * 900;
+        this.note(f, 0, 0.035, { type: "triangle", gain: 0.03 });
+      } catch {
+      }
+    }
+    /** End of a quiz/deck: arpeggio into a held chord, bigger for a perfect run. */
     playSessionComplete(perfect = false) {
+      if (!this.soundOn) return;
       try {
         const run = [0, 2, 3, 5, 7];
-        run.forEach((s, i2) => this.note(this.pent(s), i2 * 0.065, 0.3, { type: "sine", gain: 0.075 }));
-        const at2 = run.length * 0.065 + 0.02;
-        [261.63, 329.63, 392, 523.25].forEach((f) => {
-          this.note(f, at2, 0.75, { type: "triangle", gain: 0.045 });
-        });
+        run.forEach((s, i2) => this.bell(this.pent(s), i2 * 0.07, 0.4, 0.08, 0.5));
+        const chordAt = run.length * 0.07 + 0.02;
+        [261.63, 329.63, 392, 523.25].forEach(
+          (f) => this.note(f, chordAt, 1.1, { type: "triangle", gain: 0.05, attack: 0.02, echo: 0.4 })
+        );
         if (perfect) {
-          [10, 12, 14].forEach(
-            (s, i2) => this.note(this.pent(s), at2 + 0.16 + i2 * 0.06, 0.25, { type: "sine", gain: 0.04 })
+          [10, 12, 13, 15].forEach(
+            (s, i2) => this.note(this.pent(s), chordAt + 0.18 + i2 * 0.06, 0.3, { type: "sine", gain: 0.04, echo: 0.7 })
           );
         }
+        this.vibrate(perfect ? [20, 60, 20, 60, 40] : [20, 60, 30]);
+      } catch {
+      }
+    }
+    /** A lesson moved up a mastery tier: bright bell triad plus a shimmer run. */
+    playTierUp() {
+      if (!this.soundOn) return;
+      try {
+        [0, 2, 4].forEach((st2, i2) => this.bell(this.pent(st2 + 5), i2 * 0.09, 0.6, 0.08, 0.6));
+        [12, 13, 14].forEach(
+          (st2, i2) => this.note(this.pent(st2), 0.3 + i2 * 0.05, 0.25, { type: "sine", gain: 0.03, echo: 0.7 })
+        );
+        this.vibrate([15, 40, 15]);
+      } catch {
+      }
+    }
+    /** Level up: brass-ish stabs then a rising shimmer. */
+    playLevelUp() {
+      if (!this.soundOn) return;
+      try {
+        const stab = (freqs, at2, dur) => freqs.forEach((f) => {
+          this.note(f, at2, dur, { type: "sawtooth", gain: 0.022, attack: 0.012 });
+          this.note(f, at2, dur, { type: "triangle", gain: 0.05, attack: 0.012, echo: 0.3 });
+        });
+        stab([392, 493.88, 587.33], 0, 0.14);
+        stab([392, 493.88, 587.33], 0.16, 0.12);
+        stab([523.25, 659.25, 783.99], 0.32, 0.9);
+        [10, 11, 12, 13, 14, 15].forEach(
+          (s, i2) => this.note(this.pent(s), 0.4 + i2 * 0.045, 0.22, { type: "sine", gain: 0.035, echo: 0.6 })
+        );
+        this.vibrate([30, 40, 30, 40, 60]);
       } catch {
       }
     }
   };
   var soundEngine = new StudySoundEngine();
+
+  // plugins/study/src/juice.ts
+  var TIER_LABELS = {
+    unstarted: "New",
+    bronze: "Learning",
+    silver: "Familiar",
+    gold: "Strong",
+    crowned: "Solid"
+  };
+  var TIER_RING_COLORS = {
+    unstarted: "#64748b",
+    bronze: "#d97706",
+    silver: "#38bdf8",
+    gold: "#f59e0b",
+    crowned: "#1FBB74"
+  };
+  var TIER_RANK = {
+    unstarted: 0,
+    bronze: 1,
+    silver: 2,
+    gold: 3,
+    crowned: 4
+  };
+  var prefersReducedMotion = () => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function isComboMilestone(combo) {
+    return combo === 3 || combo === 5 || combo === 8 || combo >= 10 && combo % 5 === 0;
+  }
+  function comboMilestoneLabel(combo) {
+    return `${combo} in a row · ${getComboMultiplier(combo)}× XP`;
+  }
+  var DEFAULT_CONFETTI_COLORS = [
+    "#8A52F7",
+    "#2E97F5",
+    "#1FBB74",
+    "#FFB700",
+    "#FF4785",
+    "#FA5130"
+  ];
+  var confettiCanvas = null;
+  var confettiParticles = [];
+  var confettiRaf = 0;
+  function ensureConfettiCanvas() {
+    if (typeof document === "undefined") return null;
+    if (!confettiCanvas || !document.body.contains(confettiCanvas)) {
+      confettiCanvas = document.createElement("canvas");
+      confettiCanvas.className = "study-confetti-canvas";
+      confettiCanvas.setAttribute("aria-hidden", "true");
+      document.body.appendChild(confettiCanvas);
+    }
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (confettiCanvas.width !== Math.floor(w * dpr) || confettiCanvas.height !== Math.floor(h * dpr)) {
+      confettiCanvas.width = Math.floor(w * dpr);
+      confettiCanvas.height = Math.floor(h * dpr);
+      confettiCanvas.style.width = `${w}px`;
+      confettiCanvas.style.height = `${h}px`;
+    }
+    return confettiCanvas;
+  }
+  function spawnBurst(opts) {
+    if (prefersReducedMotion()) return;
+    const canvas = ensureConfettiCanvas();
+    if (!canvas) return;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const ox = (opts.originX ?? 0.5) * w;
+    const oy = (opts.originY ?? 0.65) * h;
+    const baseAngle = (opts.angleDeg ?? 90) * Math.PI / 180;
+    const spread = (opts.spreadDeg ?? 65) * Math.PI / 180;
+    const baseSpeed = opts.speed ?? 9;
+    const palette = opts.colors ?? DEFAULT_CONFETTI_COLORS;
+    for (let i2 = 0; i2 < opts.count; i2++) {
+      const a2 = baseAngle + (Math.random() - 0.5) * spread;
+      const spd = baseSpeed * (0.45 + Math.random() * 0.85);
+      confettiParticles.push({
+        x: ox,
+        y: oy,
+        vx: Math.cos(a2) * spd,
+        vy: -Math.sin(a2) * spd,
+        size: 5 + Math.random() * 5,
+        color: palette[Math.floor(Math.random() * palette.length)],
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 0.28,
+        life: 0,
+        maxLife: 65 + Math.random() * 45,
+        shape: Math.random() < 0.3 ? "circle" : "rect"
+      });
+    }
+    if (!confettiRaf) {
+      const tick = () => {
+        const c2 = confettiCanvas;
+        if (!c2) {
+          confettiRaf = 0;
+          return;
+        }
+        const ctx = c2.getContext("2d");
+        if (!ctx) {
+          confettiRaf = 0;
+          return;
+        }
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+        const alive = [];
+        for (const p of confettiParticles) {
+          p.life += 1;
+          if (p.life >= p.maxLife) continue;
+          p.x += p.vx;
+          p.y += p.vy;
+          p.vy += 0.24;
+          p.vx *= 0.985;
+          p.rot += p.vrot;
+          const alpha = Math.max(0, 1 - p.life / p.maxLife);
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          ctx.fillStyle = p.color;
+          if (p.shape === "circle") {
+            ctx.beginPath();
+            ctx.arc(0, 0, p.size * 0.45, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            ctx.fillRect(-p.size / 2, -p.size * 0.32, p.size, p.size * 0.64);
+          }
+          ctx.restore();
+          alive.push(p);
+        }
+        confettiParticles = alive;
+        if (confettiParticles.length > 0) {
+          confettiRaf = requestAnimationFrame(tick);
+        } else {
+          confettiRaf = 0;
+          ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+        }
+      };
+      confettiRaf = requestAnimationFrame(tick);
+    }
+  }
+  var celebrate = {
+    combo(combo) {
+      spawnBurst({
+        count: Math.min(20 + combo * 3, 55),
+        originX: 0.5,
+        originY: 0.85,
+        angleDeg: 90,
+        spreadDeg: 60,
+        speed: 10
+      });
+    },
+    session(perfect) {
+      spawnBurst({
+        count: 70,
+        originX: 0.5,
+        originY: 0.6,
+        angleDeg: 90,
+        spreadDeg: 85,
+        speed: 11
+      });
+      if (perfect && !prefersReducedMotion()) {
+        for (let i2 = 0; i2 < 4; i2++) {
+          window.setTimeout(() => {
+            spawnBurst({ count: 14, originX: 0.04, originY: 0.72, angleDeg: 62, spreadDeg: 45, speed: 12 });
+            spawnBurst({ count: 14, originX: 0.96, originY: 0.72, angleDeg: 118, spreadDeg: 45, speed: 12 });
+          }, i2 * 180);
+        }
+      }
+    },
+    levelUp() {
+      spawnBurst({
+        count: 100,
+        originX: 0.5,
+        originY: 0.35,
+        angleDeg: 90,
+        spreadDeg: 110,
+        speed: 12,
+        colors: ["#FFB700", "#FFD24F", "#9E6EFF", "#FF4785"]
+      });
+    }
+  };
+  function showComboToast(text3) {
+    if (typeof document === "undefined") return;
+    document.querySelectorAll(".study-combo-toast-wrap").forEach((el) => el.remove());
+    const wrap = document.createElement("div");
+    wrap.className = "study-combo-toast-wrap";
+    const pill = document.createElement("div");
+    pill.className = "study-combo-toast";
+    pill.textContent = text3;
+    wrap.appendChild(pill);
+    document.body.appendChild(wrap);
+    window.setTimeout(() => wrap.remove(), 1850);
+  }
+  function showFloatingXp(anchor, xp) {
+    if (!anchor || xp <= 0 || typeof document === "undefined") return;
+    const pop = document.createElement("span");
+    pop.className = "study-xp-float";
+    pop.textContent = `+${xp} XP`;
+    anchor.style.position = "relative";
+    anchor.appendChild(pop);
+    window.setTimeout(() => pop.remove(), 1150);
+  }
+  function animateCountUp(el, target, opts) {
+    if (!el) return () => {
+    };
+    const prefix = opts?.prefix ?? "+";
+    const suffix = opts?.suffix ?? "";
+    const durationMs = opts?.durationMs ?? 850;
+    if (prefersReducedMotion() || target <= 0) {
+      el.textContent = `${prefix}${target}${suffix}`;
+      return () => {
+      };
+    }
+    let raf = 0;
+    let lastTick = 0;
+    const start = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, (now - start) / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const val = Math.round(target * eased);
+      el.textContent = `${prefix}${val}${suffix}`;
+      if (now - lastTick > 55 && t < 1) {
+        lastTick = now;
+        soundEngine.playXpTick(t);
+      }
+      if (t < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }
+  function snapshotLessonTiers(mod, lessonIds, progressMap) {
+    const out = {};
+    if (!mod) return out;
+    const wanted = new Set(lessonIds);
+    for (const u of mod.units) {
+      for (const l of u.lessons) {
+        if (!wanted.has(l.id)) continue;
+        out[l.id] = { title: l.title, tier: getLessonMastery(l, progressMap).tier };
+      }
+    }
+    return out;
+  }
+  function computeLessonTierUps(mod, before, afterProgress) {
+    if (!mod) return [];
+    const ups = [];
+    for (const u of mod.units) {
+      for (const l of u.lessons) {
+        const prev = before[l.id];
+        if (!prev) continue;
+        const next = getLessonMastery(l, afterProgress).tier;
+        if (TIER_RANK[next] > TIER_RANK[prev.tier] && next !== "bronze") {
+          ups.push({
+            lessonId: l.id,
+            lessonTitle: l.title,
+            from: prev.tier,
+            to: next
+          });
+        }
+      }
+    }
+    return ups;
+  }
 
   // plugins/study/src/store.ts
   var STUDY_ITEM_KIND = "plugin:org.taro.study:module";
@@ -28649,10 +29076,15 @@ Please report this to https://github.com/markedjs/marked.`;
   </div>`;
   }
   function renderQuestSession(root, opts) {
-    const { title, progressMap, glossary, lessonNotesById, callbacks } = opts;
+    const { title, progressMap, glossary, lessonNotesById, mod, profileBefore, nextLessonHint, callbacks } = opts;
     let activeQuestions = [...opts.questions];
     let startSnapshot = {};
     for (const q of activeQuestions) startSnapshot[q.id] = progressMap[q.id];
+    const tiersBefore = snapshotLessonTiers(
+      mod,
+      activeQuestions.map((q) => q.lesson_id),
+      progressMap
+    );
     let idx = 0;
     let currentAnswer = activeQuestions[0] ? createInitialAnswer(activeQuestions[0]) : void 0;
     let checked = false;
@@ -28666,11 +29098,19 @@ Please report this to https://github.com/markedjs/marked.`;
     let totalXp = 0;
     let correctCount = 0;
     let lastEarnedXp = 0;
+    let justShined = false;
     let finished = false;
     let progressUpdates = {};
     let missedQuestions = [];
+    let lessonStats = {};
+    let tierUps = [];
+    let cancelCountUp = null;
     const startRetryMissed = () => {
       if (missedQuestions.length === 0) return;
+      if (cancelCountUp) {
+        cancelCountUp();
+        cancelCountUp = null;
+      }
       activeQuestions = [...missedQuestions];
       startSnapshot = {};
       for (const q of activeQuestions) {
@@ -28689,15 +29129,18 @@ Please report this to https://github.com/markedjs/marked.`;
       totalXp = 0;
       correctCount = 0;
       lastEarnedXp = 0;
+      justShined = false;
       finished = false;
       progressUpdates = {};
       missedQuestions = [];
+      lessonStats = {};
+      tierUps = [];
       render3();
     };
     const advance = async () => {
       if (idx + 1 >= activeQuestions.length) {
         finished = true;
-        soundEngine.playSessionComplete(correctCount === activeQuestions.length && activeQuestions.length > 0);
+        const perfect = correctCount === activeQuestions.length && activeQuestions.length > 0;
         await callbacks.onRecordReview({
           progressUpdates,
           xpEarned: totalXp,
@@ -28706,6 +29149,20 @@ Please report this to https://github.com/markedjs/marked.`;
           sessionCompleted: true,
           maxCombo
         });
+        const mergedAfter = { ...progressMap, ...progressUpdates };
+        tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
+        const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+        const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+        if (levelAfter > levelBefore) {
+          soundEngine.playLevelUp();
+          celebrate.levelUp();
+        } else {
+          soundEngine.playSessionComplete(perfect);
+          celebrate.session(perfect);
+        }
+        if (tierUps.length > 0) {
+          window.setTimeout(() => soundEngine.playTierUp(), 900);
+        }
         render3();
         return;
       }
@@ -28718,6 +29175,7 @@ Please report this to https://github.com/markedjs/marked.`;
       showHint = false;
       showNotes = false;
       lastEarnedXp = 0;
+      justShined = false;
       render3();
     };
     const handleCheck = (unsure = false) => {
@@ -28731,6 +29189,16 @@ Please report this to https://github.com/markedjs/marked.`;
       if (!q.synthesized) {
         progressUpdates[q.id] = computeSm2Next(existing, q.id, "question", rating);
       }
+      const ls = lessonStats[q.lesson_id] || {
+        lessonId: q.lesson_id,
+        lessonTitle: q.lessonTitle,
+        unitTitle: q.unitTitle,
+        correct: 0,
+        total: 0
+      };
+      ls.total += 1;
+      if (isCorrect) ls.correct += 1;
+      lessonStats[q.lesson_id] = ls;
       if (isCorrect) {
         combo += 1;
         if (combo > maxCombo) maxCombo = combo;
@@ -28739,18 +29207,25 @@ Please report this to https://github.com/markedjs/marked.`;
         const mult = getComboMultiplier(combo);
         lastEarnedXp = Math.max(4, Math.round(10 * val.mult * mult));
         totalXp += lastEarnedXp;
+        justShined = true;
         soundEngine.playCorrect(combo);
-        if (combo === 3 || combo === 5 || combo === 8 || combo === 10) {
+        if (isComboMilestone(combo)) {
           soundEngine.playComboMilestone(combo);
+          celebrate.combo(combo);
+          showComboToast(comboMilestoneLabel(combo));
         }
       } else {
         combo = 0;
         lastEarnedXp = 0;
+        justShined = false;
         missedQuestions.push(q);
         if (unsure) soundEngine.playUnsure();
         else soundEngine.playWrong();
       }
       render3();
+      if (isCorrect && lastEarnedXp > 0) {
+        showFloatingXp(root.querySelector("[data-xp-pill]"), lastEarnedXp);
+      }
     };
     const handleMarkGuess = () => {
       const q = activeQuestions[idx];
@@ -28812,16 +29287,49 @@ Please report this to https://github.com/markedjs/marked.`;
     const render3 = () => {
       if (finished) {
         const accuracy = activeQuestions.length > 0 ? Math.round(correctCount / activeQuestions.length * 100) : 0;
+        const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+        const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+        const leveledUp = levelAfter > levelBefore;
+        const hitDailyGoal = Boolean(profileBefore) && profileBefore.xp_today < profileBefore.daily_xp_goal && profileBefore.xp_today + totalXp >= profileBefore.daily_xp_goal;
+        const breakdown = Object.values(lessonStats).sort(
+          (a2, b) => a2.correct / Math.max(1, a2.total) - b.correct / Math.max(1, b.total)
+        );
         root.innerHTML = `
         <div class="study-session-shell">
-          <div class="study-complete-card taro-card">
-            <div class="study-complete-kicker">Session complete</div>
+          <div class="study-complete-card taro-card animate-pop-in">
+            ${leveledUp ? `<div class="study-celebration-pill is-level">Level up! You're now level ${levelAfter}</div>` : ""}
+            ${hitDailyGoal ? `<div class="study-celebration-pill is-goal">Daily goal hit!</div>` : ""}
+            <div class="study-complete-kicker">${accuracy === 100 ? "Perfect run" : "Session complete"}</div>
             <h2 class="study-complete-title">${escapeHtml(title)}</h2>
             <div class="study-stat-row">
-              <div class="study-stat-box"><div class="study-stat-num">+${totalXp}</div><div class="study-stat-label">XP earned</div></div>
-              <div class="study-stat-box"><div class="study-stat-num">${accuracy}%</div><div class="study-stat-label">${correctCount}/${activeQuestions.length} correct</div></div>
-              <div class="study-stat-box"><div class="study-stat-num">${maxCombo}x</div><div class="study-stat-label">Best combo</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:0ms"><div class="study-stat-num" data-xp-countup>+0</div><div class="study-stat-label">XP earned</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:90ms"><div class="study-stat-num">${accuracy}%</div><div class="study-stat-label">${correctCount}/${activeQuestions.length} correct</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:180ms"><div class="study-stat-num">${maxCombo}x</div><div class="study-stat-label">Best combo</div></div>
             </div>
+            ${tierUps.length > 0 ? `<div class="study-tierup-box animate-pop-in">
+                    <div class="study-tierup-head">${tierUps.length === 1 ? "Lesson levelled up" : `${tierUps.length} lessons levelled up`}</div>
+                    ${tierUps.slice(0, 4).map(
+          (u) => `<div class="study-tierup-row">
+                          <span>${escapeHtml(u.lessonTitle)}</span>
+                          <span>${TIER_LABELS[u.from]} → <strong>${TIER_LABELS[u.to]}</strong></span>
+                        </div>`
+        ).join("")}
+                  </div>` : ""}
+            ${breakdown.length > 1 ? `<div class="study-breakdown-box">
+                    <div class="study-section-label">By topic, weakest first</div>
+                    ${breakdown.map((b) => {
+          const bpct = Math.round(b.correct / Math.max(1, b.total) * 100);
+          const barColor = bpct >= 80 ? "#1FBB74" : bpct >= 50 ? "#FFB700" : "#FA5130";
+          return `<div class="study-breakdown-row">
+                          <div class="study-breakdown-info">
+                            <div class="study-breakdown-unit taro-muted">${escapeHtml(b.unitTitle)}</div>
+                            <div class="study-breakdown-title">${escapeHtml(b.lessonTitle)}</div>
+                            <div class="study-progress-track"><div class="study-progress-fill" style="width:${bpct}%;background:${barColor}"></div></div>
+                          </div>
+                          <span class="study-breakdown-pct" style="color:${barColor}">${b.correct}/${b.total} (${bpct}%)</span>
+                        </div>`;
+        }).join("")}
+                  </div>` : ""}
             ${missedQuestions.length > 0 ? `<div class="study-missed-box">
                     <div class="study-section-label">Review what you missed (${missedQuestions.length})</div>
                     ${missedQuestions.map(
@@ -28833,12 +29341,15 @@ Please report this to https://github.com/markedjs/marked.`;
                   </div>` : `<div class="study-perfect-note">Clean run, every answer spot on.</div>`}
             <div class="study-row-end">
               ${missedQuestions.length > 0 ? `<button type="button" class="taro-btn" data-retry-missed>Retry missed (${missedQuestions.length})</button>` : ""}
-              <button type="button" class="taro-btn taro-btn-primary" data-done>Back to module</button>
+              ${nextLessonHint ? `<button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-next-lesson>${escapeHtml(nextLessonHint.label)}</button>` : ""}
+              <button type="button" class="taro-btn${nextLessonHint ? "" : " taro-btn-primary"}" data-done>${nextLessonHint ? "Done for now" : "Back to module"}</button>
             </div>
           </div>
         </div>
       `;
+        cancelCountUp = animateCountUp(root.querySelector("[data-xp-countup]"), totalXp);
         root.querySelector("[data-retry-missed]")?.addEventListener("click", () => startRetryMissed());
+        root.querySelector("[data-next-lesson]")?.addEventListener("click", () => nextLessonHint?.onLaunch());
         root.querySelector("[data-done]")?.addEventListener("click", () => callbacks.onClose());
         return;
       }
@@ -28852,12 +29363,12 @@ Please report this to https://github.com/markedjs/marked.`;
       <div class="study-session-shell">
         <div class="study-session-topbar">
           <button type="button" class="taro-btn" data-exit>Close</button>
-          <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
+          <div class="study-progress-track"><div class="study-progress-fill${justShined ? " study-bar-shine" : ""}" style="width:${pct}%"></div></div>
           <div class="study-session-counters">
             ${hasNotes ? `<button type="button" class="taro-btn${showNotes ? " taro-btn-primary" : ""}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>` : ""}
             <span class="study-pill">${idx + 1}/${activeQuestions.length}</span>
-            ${combo >= 2 ? `<span class="study-pill is-accent">${combo}x combo</span>` : ""}
-            <span class="study-pill">+${totalXp} XP</span>
+            ${combo >= 2 ? `<span class="study-pill is-combo">${combo}x combo</span>` : ""}
+            <span class="study-pill" data-xp-pill>+${totalXp} XP</span>
           </div>
         </div>
         ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ""}
@@ -28872,7 +29383,7 @@ Please report this to https://github.com/markedjs/marked.`;
                   <button type="button" class="study-ghost-btn" data-hint>${showHint ? "Hide hint" : "Show hint (H)"}</button>
                   ${showHint ? `<div class="study-hint-box">${renderRichHtml(q.payload.hint, { inline: true, glossary })}</div>` : ""}
                 </div>` : ""}
-          ${checked ? `<div class="study-feedback-box ${isCorrect ? "is-correct" : "is-wrong"}">
+          ${checked ? `<div class="study-feedback-box ${isCorrect ? "is-correct study-correct-pop" : "is-wrong"}">
                   <div class="study-feedback-head">
                     <strong>${isCorrect ? markedGuess ? "Scheduled back in 6 hours" : `Correct (+${lastEarnedXp} XP)` : wasUnsure ? "Revealed (scheduled for review)" : "Not quite"}</strong>
                     ${isCorrect && !markedGuess && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-guess>That was a guess</button>` : ""}
@@ -28923,22 +29434,40 @@ Please report this to https://github.com/markedjs/marked.`;
       root.querySelector("[data-next]")?.addEventListener("click", () => void advance());
     };
     render3();
-    return () => document.removeEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      if (cancelCountUp) cancelCountUp();
+    };
   }
   function renderFlashcardSession(root, opts) {
-    const { title, progressMap, glossary, lessonNotesById, callbacks } = opts;
+    const { title, progressMap, glossary, lessonNotesById, mod, profileBefore, nextLessonHint, callbacks } = opts;
     let activeCards = [...opts.cards];
+    const tiersBefore = snapshotLessonTiers(
+      mod,
+      activeCards.map((c2) => c2.lesson_id),
+      progressMap
+    );
     let idx = 0;
     let flipped = false;
     let showHint = false;
     let showNotes = false;
     let totalXp = 0;
     let goodCount = 0;
+    let combo = 0;
+    let maxCombo = 0;
     let finished = false;
     let progressUpdates = {};
     let againCards = [];
+    let lessonStats = {};
+    let tierUps = [];
+    let cancelCountUp = null;
+    let swipeLocked = false;
     const startRetryAgain = () => {
       if (againCards.length === 0) return;
+      if (cancelCountUp) {
+        cancelCountUp();
+        cancelCountUp = null;
+      }
       activeCards = [...againCards];
       idx = 0;
       flipped = false;
@@ -28946,10 +29475,26 @@ Please report this to https://github.com/markedjs/marked.`;
       showNotes = false;
       totalXp = 0;
       goodCount = 0;
+      combo = 0;
+      maxCombo = 0;
       finished = false;
       progressUpdates = {};
       againCards = [];
+      lessonStats = {};
+      tierUps = [];
       render3();
+    };
+    const doFlip = () => {
+      if (flipped) return;
+      soundEngine.playFlip();
+      flipped = true;
+      const inner2 = root.querySelector(".study-card-inner");
+      if (inner2) {
+        inner2.classList.add("is-flipped");
+        window.setTimeout(() => render3(), 240);
+      } else {
+        render3();
+      }
     };
     const rate = async (rating) => {
       const card = activeCards[idx];
@@ -28958,24 +29503,56 @@ Please report this to https://github.com/markedjs/marked.`;
       progressUpdates[card.id] = computeSm2Next(prev, card.id, "flashcard", rating);
       const xp = rating === 1 ? 2 : rating === 2 ? 6 : rating === 3 ? 10 : 12;
       totalXp += xp;
+      const ls = lessonStats[card.lesson_id] || {
+        lessonId: card.lesson_id,
+        lessonTitle: card.lessonTitle,
+        unitTitle: card.unitTitle,
+        correct: 0,
+        total: 0
+      };
+      ls.total += 1;
+      if (rating >= 2) ls.correct += 1;
+      lessonStats[card.lesson_id] = ls;
       if (rating >= 2) {
         goodCount += 1;
-        soundEngine.playCorrect(1);
+        combo += 1;
+        if (combo > maxCombo) maxCombo = combo;
+        soundEngine.playCorrect(combo);
+        if (isComboMilestone(combo)) {
+          soundEngine.playComboMilestone(combo);
+          celebrate.combo(combo);
+          showComboToast(comboMilestoneLabel(combo));
+        }
       } else {
+        combo = 0;
         againCards.push(card);
         soundEngine.playWrong();
       }
       if (idx + 1 >= activeCards.length) {
         finished = true;
-        soundEngine.playSessionComplete(goodCount === activeCards.length);
+        const perfect = goodCount === activeCards.length && activeCards.length > 0;
         await callbacks.onRecordReview({
           progressUpdates,
           xpEarned: totalXp,
           answeredCount: activeCards.length,
           correctCount: goodCount,
           sessionCompleted: true,
-          maxCombo: goodCount
+          maxCombo
         });
+        const mergedAfter = { ...progressMap, ...progressUpdates };
+        tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
+        const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+        const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+        if (levelAfter > levelBefore) {
+          soundEngine.playLevelUp();
+          celebrate.levelUp();
+        } else {
+          soundEngine.playSessionComplete(perfect);
+          celebrate.session(perfect);
+        }
+        if (tierUps.length > 0) {
+          window.setTimeout(() => soundEngine.playTierUp(), 900);
+        }
         render3();
         return;
       }
@@ -28984,11 +29561,12 @@ Please report this to https://github.com/markedjs/marked.`;
       showHint = false;
       showNotes = false;
       render3();
+      showFloatingXp(root.querySelector("[data-xp-pill]"), xp);
     };
     const onKeyDown = (e) => {
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
-      if (finished) return;
+      if (finished || swipeLocked) return;
       const card = activeCards[idx];
       if (card && (e.key === "n" || e.key === "N")) {
         const notes = lessonNotesById?.[card.lesson_id];
@@ -28998,12 +29576,15 @@ Please report this to https://github.com/markedjs/marked.`;
           return;
         }
       }
+      if (!flipped && (e.key === "h" || e.key === "H") && card?.hint) {
+        showHint = !showHint;
+        render3();
+        return;
+      }
       if (e.key === " " || e.key === "Enter") {
         if (!flipped) {
           e.preventDefault();
-          soundEngine.playFlip();
-          flipped = true;
-          render3();
+          doFlip();
         }
         return;
       }
@@ -29016,23 +29597,60 @@ Please report this to https://github.com/markedjs/marked.`;
     const render3 = () => {
       if (finished) {
         const pct2 = activeCards.length > 0 ? Math.round(goodCount / activeCards.length * 100) : 0;
+        const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+        const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+        const leveledUp = levelAfter > levelBefore;
+        const hitDailyGoal = Boolean(profileBefore) && profileBefore.xp_today < profileBefore.daily_xp_goal && profileBefore.xp_today + totalXp >= profileBefore.daily_xp_goal;
+        const breakdown = Object.values(lessonStats).sort(
+          (a2, b) => a2.correct / Math.max(1, a2.total) - b.correct / Math.max(1, b.total)
+        );
         root.innerHTML = `
         <div class="study-session-shell">
-          <div class="study-complete-card taro-card">
-            <div class="study-complete-kicker">Deck complete</div>
+          <div class="study-complete-card taro-card animate-pop-in">
+            ${leveledUp ? `<div class="study-celebration-pill is-level">Level up! You're now level ${levelAfter}</div>` : ""}
+            ${hitDailyGoal ? `<div class="study-celebration-pill is-goal">Daily goal hit!</div>` : ""}
+            <div class="study-complete-kicker">${pct2 === 100 ? "Perfect deck" : "Deck complete"}</div>
             <h2 class="study-complete-title">${escapeHtml(title)}</h2>
             <div class="study-stat-row">
-              <div class="study-stat-box"><div class="study-stat-num">+${totalXp}</div><div class="study-stat-label">XP earned</div></div>
-              <div class="study-stat-box"><div class="study-stat-num">${pct2}%</div><div class="study-stat-label">${goodCount}/${activeCards.length} recalled</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:0ms"><div class="study-stat-num" data-xp-countup>+0</div><div class="study-stat-label">XP earned</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:90ms"><div class="study-stat-num">${pct2}%</div><div class="study-stat-label">${goodCount}/${activeCards.length} recalled</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:180ms"><div class="study-stat-num">${maxCombo}x</div><div class="study-stat-label">Best streak</div></div>
             </div>
+            ${tierUps.length > 0 ? `<div class="study-tierup-box animate-pop-in">
+                    <div class="study-tierup-head">${tierUps.length === 1 ? "Lesson levelled up" : `${tierUps.length} lessons levelled up`}</div>
+                    ${tierUps.slice(0, 4).map(
+          (u) => `<div class="study-tierup-row">
+                          <span>${escapeHtml(u.lessonTitle)}</span>
+                          <span>${TIER_LABELS[u.from]} → <strong>${TIER_LABELS[u.to]}</strong></span>
+                        </div>`
+        ).join("")}
+                  </div>` : ""}
+            ${breakdown.length > 1 ? `<div class="study-breakdown-box">
+                    <div class="study-section-label">By topic, weakest first</div>
+                    ${breakdown.map((b) => {
+          const bpct = Math.round(b.correct / Math.max(1, b.total) * 100);
+          const barColor = bpct >= 80 ? "#1FBB74" : bpct >= 50 ? "#FFB700" : "#FA5130";
+          return `<div class="study-breakdown-row">
+                          <div class="study-breakdown-info">
+                            <div class="study-breakdown-unit taro-muted">${escapeHtml(b.unitTitle)}</div>
+                            <div class="study-breakdown-title">${escapeHtml(b.lessonTitle)}</div>
+                            <div class="study-progress-track"><div class="study-progress-fill" style="width:${bpct}%;background:${barColor}"></div></div>
+                          </div>
+                          <span class="study-breakdown-pct" style="color:${barColor}">${b.correct}/${b.total} (${bpct}%)</span>
+                        </div>`;
+        }).join("")}
+                  </div>` : ""}
             <div class="study-row-end">
               ${againCards.length > 0 ? `<button type="button" class="taro-btn" data-retry-again>Retry missed (${againCards.length})</button>` : ""}
-              <button type="button" class="taro-btn taro-btn-primary" data-done>Back to module</button>
+              ${nextLessonHint ? `<button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-next-lesson>${escapeHtml(nextLessonHint.label)}</button>` : ""}
+              <button type="button" class="taro-btn${nextLessonHint ? "" : " taro-btn-primary"}" data-done>${nextLessonHint ? "Done for now" : "Back to module"}</button>
             </div>
           </div>
         </div>
       `;
+        cancelCountUp = animateCountUp(root.querySelector("[data-xp-countup]"), totalXp);
         root.querySelector("[data-retry-again]")?.addEventListener("click", () => startRetryAgain());
+        root.querySelector("[data-next-lesson]")?.addEventListener("click", () => nextLessonHint?.onLaunch());
         root.querySelector("[data-done]")?.addEventListener("click", () => callbacks.onClose());
         return;
       }
@@ -29049,37 +29667,54 @@ Please report this to https://github.com/markedjs/marked.`;
           <div class="study-session-counters">
             ${hasNotes ? `<button type="button" class="taro-btn${showNotes ? " taro-btn-primary" : ""}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>` : ""}
             <span class="study-pill">${idx + 1}/${activeCards.length}</span>
-            <span class="study-pill">+${totalXp} XP</span>
+            ${combo >= 2 ? `<span class="study-pill is-combo">${combo}x</span>` : ""}
+            <span class="study-pill" data-xp-pill>+${totalXp} XP</span>
           </div>
         </div>
         ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ""}
-        <div class="study-flashcard-stage taro-card">
-          <div class="study-q-meta">
-            <span class="study-badge">Flashcard</span>
-            <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
+
+        <div class="study-perspective" data-swipe-stage>
+          <div class="study-swipe-stamp" data-swipe-stamp></div>
+          <div class="study-card-inner${flipped ? " is-flipped" : ""}" data-card-inner>
+            <div class="study-card-face study-card-front taro-card" data-flip-surface>
+              <div class="study-q-meta">
+                <span class="study-badge">Flashcard</span>
+                <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
+              </div>
+              <div class="study-card-body-center">
+                <div class="study-card-side-label">Front</div>
+                <div class="study-prose study-card-prose">${renderRichHtml(card.front, { inline: false, glossary })}</div>
+              </div>
+              ${card.hint ? `<div class="study-hint-wrap">
+                      <button type="button" class="study-ghost-btn" data-hint>${showHint ? "Hide hint" : "Show hint (H)"}</button>
+                      ${showHint ? `<div class="study-hint-box">${renderRichHtml(card.hint, { inline: true, glossary })}</div>` : ""}
+                    </div>` : ""}
+              <div class="study-flip-cta">
+                <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-flip>Flip card (Space)</button>
+              </div>
+            </div>
+
+            <div class="study-card-face study-card-back taro-card">
+              <div class="study-q-meta">
+                <span class="study-badge is-good">Answer</span>
+                <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
+              </div>
+              <div class="study-card-front-recap taro-muted">${renderRichHtml(card.front, { inline: true, glossary })}</div>
+              <div class="study-card-body-center">
+                <div class="study-prose study-card-prose">${renderRichHtml(card.back, { inline: false, glossary })}</div>
+              </div>
+              <div class="study-swipe-hint taro-muted">Swipe: ← Again · ↓ Hard · → Good · ↑ Easy</div>
+            </div>
           </div>
-          <div class="study-flashcard-front">
-            <div class="study-card-side-label">Front</div>
-            <div class="study-prose">${renderRichHtml(card.front, { inline: false, glossary })}</div>
-          </div>
-          ${!flipped && card.hint ? `<div class="study-hint-wrap">
-                  <button type="button" class="study-ghost-btn" data-hint>${showHint ? "Hide hint" : "Show hint"}</button>
-                  ${showHint ? `<div class="study-hint-box">${renderRichHtml(card.hint, { inline: true, glossary })}</div>` : ""}
-                </div>` : ""}
-          ${flipped ? `<div class="study-flashcard-back">
-                  <div class="study-card-side-label">Answer</div>
-                  <div class="study-prose">${renderRichHtml(card.back, { inline: false, glossary })}</div>
-                </div>
-                <div class="study-srs-grid">
-                  <button type="button" class="study-srs-btn is-again" data-rate="1"><span>1 · Again</span><small>${formatIntervalPreview(prog, 1)}</small></button>
-                  <button type="button" class="study-srs-btn is-hard" data-rate="2"><span>2 · Hard</span><small>${formatIntervalPreview(prog, 2)}</small></button>
-                  <button type="button" class="study-srs-btn is-good" data-rate="3"><span>3 · Good</span><small>${formatIntervalPreview(prog, 3)}</small></button>
-                  <button type="button" class="study-srs-btn is-easy" data-rate="4"><span>4 · Easy</span><small>${formatIntervalPreview(prog, 4)}</small></button>
-                </div>` : `<div class="study-flip-cta">
-                  <button type="button" class="taro-btn taro-btn-primary" data-flip>Show answer (Space)</button>
-                </div>`}
-          <div class="study-meta-mount"></div>
         </div>
+
+        ${flipped ? `<div class="study-srs-grid animate-pop-in">
+                <button type="button" class="study-srs-btn is-again study-btn-pop" data-rate="1"><span>1 · Again</span><small>${formatIntervalPreview(prog, 1)}</small></button>
+                <button type="button" class="study-srs-btn is-hard study-btn-pop" data-rate="2"><span>2 · Hard</span><small>${formatIntervalPreview(prog, 2)}</small></button>
+                <button type="button" class="study-srs-btn is-good study-btn-pop" data-rate="3"><span>3 · Good</span><small>${formatIntervalPreview(prog, 3)}</small></button>
+                <button type="button" class="study-srs-btn is-easy study-btn-pop" data-rate="4"><span>4 · Easy</span><small>${formatIntervalPreview(prog, 4)}</small></button>
+              </div>` : ""}
+        <div class="study-meta-mount"></div>
       </div>
     `;
       root.querySelector(".study-meta-mount")?.appendChild(
@@ -29094,21 +29729,108 @@ Please report this to https://github.com/markedjs/marked.`;
         showNotes = false;
         render3();
       });
-      root.querySelector("[data-hint]")?.addEventListener("click", () => {
+      root.querySelector("[data-hint]")?.addEventListener("click", (e) => {
+        e.stopPropagation();
         showHint = !showHint;
         render3();
       });
-      root.querySelector("[data-flip]")?.addEventListener("click", () => {
-        soundEngine.playFlip();
-        flipped = true;
-        render3();
+      root.querySelector("[data-flip]")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        doFlip();
+      });
+      root.querySelector("[data-flip-surface]")?.addEventListener("click", (e) => {
+        if (flipped) return;
+        const target = e.target;
+        if (target?.closest("button, a, input, textarea, .study-tip-term")) return;
+        doFlip();
       });
       root.querySelectorAll("[data-rate]").forEach((btn) => {
         btn.addEventListener("click", () => void rate(Number(btn.dataset.rate)));
       });
+      if (flipped) {
+        const stage = root.querySelector("[data-swipe-stage]");
+        const stamp = root.querySelector("[data-swipe-stamp]");
+        if (stage && stamp) {
+          const SWIPE_THRESHOLD = 78;
+          let active = false;
+          let startX = 0;
+          let startY = 0;
+          let dx = 0;
+          let dy = 0;
+          let lockedAxis = "none";
+          stage.addEventListener("touchstart", (e) => {
+            if (swipeLocked || e.touches.length !== 1) return;
+            const t = e.target;
+            if (t?.closest("button, input, textarea, a, .study-tip-term")) return;
+            active = true;
+            lockedAxis = "none";
+            dx = 0;
+            dy = 0;
+            startX = e.touches[0].clientX;
+            startY = e.touches[0].clientY;
+          }, { passive: true });
+          stage.addEventListener("touchmove", (e) => {
+            if (!active || e.touches.length !== 1) return;
+            const rawDx = e.touches[0].clientX - startX;
+            const rawDy = e.touches[0].clientY - startY;
+            if (lockedAxis === "none") {
+              if (Math.hypot(rawDx, rawDy) < 12) return;
+              lockedAxis = Math.abs(rawDx) >= Math.abs(rawDy) ? "x" : "y";
+            }
+            dx = lockedAxis === "x" ? rawDx : rawDx * 0.18;
+            dy = lockedAxis === "y" ? rawDy : rawDy * 0.18;
+            stage.style.transition = "none";
+            stage.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(${dx * 0.035}deg)`;
+            const ratio = Math.min(1, Math.max(Math.abs(dx), Math.abs(dy)) / SWIPE_THRESHOLD);
+            let label = "";
+            let cls = "";
+            if (lockedAxis === "x") {
+              label = dx > 0 ? "GOOD" : "AGAIN";
+              cls = dx > 0 ? "is-good" : "is-again";
+            } else {
+              label = dy < 0 ? "EASY" : "HARD";
+              cls = dy < 0 ? "is-easy" : "is-hard";
+            }
+            stamp.textContent = label;
+            stamp.className = `study-swipe-stamp is-visible ${cls}`;
+            stamp.style.opacity = String(Math.min(1, ratio * 1.15));
+          }, { passive: true });
+          stage.addEventListener("touchend", () => {
+            if (!active) return;
+            active = false;
+            let chosen = null;
+            let flyX = 0;
+            let flyY = 0;
+            if (lockedAxis === "x" && Math.abs(dx) >= SWIPE_THRESHOLD) {
+              chosen = dx > 0 ? 3 : 1;
+              flyX = dx > 0 ? 340 : -340;
+            } else if (lockedAxis === "y" && Math.abs(dy) >= SWIPE_THRESHOLD) {
+              chosen = dy < 0 ? 4 : 2;
+              flyY = dy < 0 ? -300 : 300;
+            }
+            stage.style.transition = "transform 160ms ease-out";
+            if (chosen) {
+              swipeLocked = true;
+              stage.style.transform = `translate3d(${flyX}px, ${flyY}px, 0) rotate(${flyX * 0.04}deg)`;
+              const ratingToApply = chosen;
+              window.setTimeout(() => {
+                swipeLocked = false;
+                void rate(ratingToApply);
+              }, 150);
+            } else {
+              stage.style.transform = "";
+              stamp.className = "study-swipe-stamp";
+              stamp.style.opacity = "0";
+            }
+          });
+        }
+      }
     };
     render3();
-    return () => document.removeEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      if (cancelCountUp) cancelCountUp();
+    };
   }
   function renderMockExamSession(root, opts) {
     const { taro, title, allQuestions, progressMap, glossary, callbacks } = opts;
@@ -29385,8 +30107,8 @@ Please report this to https://github.com/markedjs/marked.`;
       const activeUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
       const singleLessonObj = lessonFilter !== "all" && activeUnit ? activeUnit.lessons.find((l) => l.id === lessonFilter) : void 0;
       container.innerHTML = `
-      <div class="study-guide-shell">
-        <div class="study-guide-controls taro-card">
+      <div class="study-guide-shell study-print-sheet">
+        <div class="study-guide-controls taro-card study-no-print">
           <div class="study-guide-row">
             ${onBack ? `<button type="button" class="taro-btn" data-back>Back</button>` : ""}
             <select class="taro-input study-select" data-unit-filter>
@@ -29409,6 +30131,7 @@ Please report this to https://github.com/markedjs/marked.`;
               <span>Include flashcard Q&amp;A recap</span>
             </label>
             <div class="study-btn-group">
+              <button type="button" class="taro-btn" data-print-guide>Print / PDF</button>
               <button type="button" class="taro-btn" data-copy-md>Copy Markdown</button>
               <button type="button" class="taro-btn taro-btn-primary" data-download-md>Download .md</button>
             </div>
@@ -29486,6 +30209,9 @@ Please report this to https://github.com/markedjs/marked.`;
         units: singleLessonObj ? void 0 : units,
         singleLesson: singleLessonObj && activeUnit ? { unit: activeUnit, lesson: singleLessonObj } : void 0,
         includeFlashcards: includeCards
+      });
+      container.querySelector("[data-print-guide]")?.addEventListener("click", () => {
+        window.print();
       });
       container.querySelector("[data-copy-md]")?.addEventListener("click", async () => {
         const res = await taro.ui.copyText(buildMd());
@@ -29669,18 +30395,55 @@ Please report this to https://github.com/markedjs/marked.`;
   }
 
   // plugins/study/src/editors.ts
+  function parseQuickCardsText(raw) {
+    const out = [];
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let sepIdx = trimmed.indexOf("	");
+      let sepLen = 1;
+      if (sepIdx === -1) {
+        sepIdx = trimmed.indexOf(" :: ");
+        sepLen = 4;
+      }
+      if (sepIdx === -1) {
+        sepIdx = trimmed.indexOf(",");
+        sepLen = 1;
+      }
+      if (sepIdx <= 0) continue;
+      const front = trimmed.slice(0, sepIdx).trim().replace(/^"(.*)"$/, "$1");
+      const back = trimmed.slice(sepIdx + sepLen).trim().replace(/^"(.*)"$/, "$1");
+      if (front && back) out.push({ front, back });
+    }
+    return out;
+  }
+  function formatByteSize(bytes) {
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${bytes} B`;
+  }
   function renderImportExportView(container, opts) {
     const { taro, mod, progressMap, canEdit, onSaveModule, onClose } = opts;
+    let tab = "json";
     let rawJson = "";
+    let loadedFileMeta = null;
     let importMode = "merge";
+    let importing = false;
+    let csvText = "";
+    let csvUnitId = mod.units[0]?.id || "__new__";
+    let csvUnitTitle = mod.units[0]?.title || "Unit 1";
+    let csvLessonTitle = "Quick Imported Cards";
+    let inputDebounce = null;
     const render3 = () => {
-      const validation = rawJson.trim() ? parseAndValidateStudyImport(rawJson, {
+      const validation = tab === "json" && rawJson.trim() ? parseAndValidateStudyImport(rawJson, {
         module: { slug: mod.slug, title: mod.title, code: mod.code, color: mod.color }
       }) : null;
+      const csvCards = tab === "csv" ? parseQuickCardsText(csvText) : [];
+      const isLargeLoadedFile = Boolean(loadedFileMeta && rawJson.length > 25e4);
       container.innerHTML = `
       <div class="study-editor-shell">
         <div class="study-editor-head">
-          <h2>Import &amp; Export JSON</h2>
+          <h2>Import &amp; Export</h2>
           <button type="button" class="taro-btn" data-close>Back</button>
         </div>
 
@@ -29696,42 +30459,76 @@ Please report this to https://github.com/markedjs/marked.`;
         </div>
 
         ${canEdit ? `<div class="taro-card study-editor-section">
-                <div class="study-section-label">Import JSON into this module</div>
-                <p class="taro-muted">Drop a <code>.json</code> file, pick one from your device, or paste JSON straight from ChatGPT, Claude, or Gemini. Markdown code fences and surrounding prose are stripped automatically.</p>
-                <div class="study-dropzone" data-json-dropzone>
-                  <span>Drop a <code>.study.json</code> file here, or</span>
-                  <label class="taro-btn study-file-label">
-                    <span>Choose .json file</span>
-                    <input type="file" accept=".json,application/json,text/plain" class="study-file-hidden" data-json-file />
-                  </label>
+                <div class="study-tabs" style="margin-bottom:10px">
+                  <button type="button" class="study-tab${tab === "json" ? " is-active" : ""}" data-io-tab="json">JSON Module Import</button>
+                  <button type="button" class="study-tab${tab === "csv" ? " is-active" : ""}" data-io-tab="csv">CSV / Tab Quick Cards</button>
                 </div>
-                <div class="study-btn-group" style="margin-bottom:10px">
-                  <button type="button" class="taro-btn" data-load-sample>Load sample module JSON</button>
-                  <select class="taro-input study-select" data-import-mode>
-                    <option value="merge" ${importMode === "merge" ? "selected" : ""}>Merge into module (keeps progress on matching slugs)</option>
-                    <option value="replace" ${importMode === "replace" ? "selected" : ""}>Replace all units &amp; lessons</option>
-                  </select>
-                </div>
-                <textarea class="taro-input study-json-area" rows="12" placeholder='Paste { "schema_version": 1, "module": { ... } } here...' data-json-input>${escapeHtml(rawJson)}</textarea>
 
-                ${validation ? validation.ok ? `<div class="study-valid-box">
-                          <strong>Valid JSON:</strong> ${escapeHtml(validation.stats.moduleTitle)} · ${validation.stats.units} unit(s), ${validation.stats.lessons} lesson(s), ${validation.stats.flashcards} flashcard(s), ${validation.stats.questions} question(s).
-                          ${validation.warnings.length > 0 ? `<ul class="study-warn-list">${validation.warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : ""}
-                        </div>` : `<div class="study-error-box">
-                          <strong>Fix these issues before importing:</strong>
-                          <ul>${validation.errors.slice(0, 8).map((er) => `<li>${escapeHtml(er)}</li>`).join("")}</ul>
-                        </div>` : ""}
+                ${tab === "json" ? `<p class="taro-muted">Drop any size <code>.json</code> file, pick one from your device, or paste JSON straight from ChatGPT, Claude, or Gemini. Markdown code fences and surrounding prose are stripped automatically.</p>
+                      <div class="study-dropzone" data-json-dropzone>
+                        <span>Drop a <code>.study.json</code> file here, or</span>
+                        <label class="taro-btn study-file-label">
+                          <span>Choose .json file</span>
+                          <input type="file" accept=".json,application/json,text/plain" class="study-file-hidden" data-json-file />
+                        </label>
+                      </div>
+                      <div class="study-btn-group" style="margin-bottom:10px">
+                        <button type="button" class="taro-btn" data-load-sample>Load sample module JSON</button>
+                        <select class="taro-input study-select" data-import-mode>
+                          <option value="merge" ${importMode === "merge" ? "selected" : ""}>Merge into module (keeps progress on matching slugs)</option>
+                          <option value="replace" ${importMode === "replace" ? "selected" : ""}>Replace all units &amp; lessons</option>
+                        </select>
+                      </div>
+                      ${isLargeLoadedFile && loadedFileMeta ? `<div class="study-valid-box" style="margin-bottom:10px">
+                              <strong>Loaded file:</strong> ${escapeHtml(loadedFileMeta.name)} (${formatByteSize(loadedFileMeta.bytes)}), ready to import without slowing down the text box.
+                            </div>` : `<textarea class="taro-input study-json-area" rows="12" placeholder='Paste { "schema_version": 1, "module": { ... } } here...' data-json-input>${escapeHtml(rawJson)}</textarea>`}
 
-                <div class="study-row-end" style="margin-top:12px">
-                  <button type="button" class="taro-btn" data-clear-json ${rawJson ? "" : "disabled"}>Clear</button>
-                  <button type="button" class="taro-btn taro-btn-primary" data-apply-import ${validation?.ok ? "" : "disabled"}>
-                    ${importMode === "replace" ? "Replace module contents" : "Merge into module"}
-                  </button>
-                </div>
+                      ${validation ? validation.ok ? `<div class="study-valid-box">
+                                <strong>Valid JSON:</strong> ${escapeHtml(validation.stats.moduleTitle)} · ${validation.stats.units} unit(s), ${validation.stats.lessons} lesson(s), ${validation.stats.flashcards} flashcard(s), ${validation.stats.questions} question(s).
+                                ${validation.warnings.length > 0 ? `<ul class="study-warn-list">${validation.warnings.slice(0, 8).map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : ""}
+                              </div>` : `<div class="study-error-box">
+                                <strong>Fix these issues before importing:</strong>
+                                <ul>${validation.errors.slice(0, 8).map((er) => `<li>${escapeHtml(er)}</li>`).join("")}</ul>
+                              </div>` : ""}
+
+                      <div class="study-row-end" style="margin-top:12px">
+                        <button type="button" class="taro-btn" data-clear-json ${rawJson ? "" : "disabled"}>Clear</button>
+                        <button type="button" class="taro-btn taro-btn-primary" data-apply-import ${validation?.ok && !importing ? "" : "disabled"}>
+                          ${importing ? "Importing..." : importMode === "replace" ? "Replace module contents" : "Merge into module"}
+                        </button>
+                      </div>` : `<p class="taro-muted">Paste one flashcard per line separated by a <strong>Tab</strong> (from Quizlet, Anki, or Excel), <code> :: </code>, or a <strong>Comma</strong>.</p>
+                      <div class="study-form-grid" style="margin-bottom:10px">
+                        <label class="study-field">
+                          <span>Target unit</span>
+                          <select class="taro-input study-select" data-csv-unit>
+                            ${mod.units.map((u) => `<option value="${escapeHtml(u.id)}" ${csvUnitId === u.id ? "selected" : ""}>${escapeHtml(u.title)}</option>`).join("")}
+                            <option value="__new__" ${csvUnitId === "__new__" ? "selected" : ""}>+ Create new unit...</option>
+                          </select>
+                        </label>
+                        ${csvUnitId === "__new__" ? `<label class="study-field">
+                                <span>New unit title</span>
+                                <input type="text" class="taro-input" value="${escapeHtml(csvUnitTitle)}" data-csv-unit-title />
+                              </label>` : ""}
+                        <label class="study-field">
+                          <span>Lesson title</span>
+                          <input type="text" class="taro-input" value="${escapeHtml(csvLessonTitle)}" data-csv-lesson-title />
+                        </label>
+                      </div>
+                      <textarea class="taro-input study-json-area" rows="10" placeholder="Term 1&#9;Definition 1&#10;Term 2&#9;Definition 2" data-csv-input>${escapeHtml(csvText)}</textarea>
+                      ${csvCards.length > 0 ? `<div class="study-valid-box" style="margin-top:10px"><strong>Ready:</strong> ${csvCards.length} flashcard${csvCards.length === 1 ? "" : "s"} detected.</div>` : ""}
+                      <div class="study-row-end" style="margin-top:12px">
+                        <button type="button" class="taro-btn taro-btn-primary" data-apply-csv ${csvCards.length > 0 ? "" : "disabled"}>Import ${csvCards.length} flashcard${csvCards.length === 1 ? "" : "s"}</button>
+                      </div>`}
               </div>` : `<div class="taro-card taro-muted">You have read-only access to this workspace, so importing is disabled.</div>`}
       </div>
     `;
       container.querySelector("[data-close]")?.addEventListener("click", onClose);
+      container.querySelectorAll("[data-io-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          tab = btn.dataset.ioTab === "csv" ? "csv" : "json";
+          render3();
+        });
+      });
       container.querySelector("[data-download-json]")?.addEventListener("click", async () => {
         const json2 = exportModuleToJson(mod);
         await downloadOrCopyFile(taro, `${slugify(mod.title, "study-module")}.study.json`, json2, "application/json;charset=utf-8");
@@ -29754,17 +30551,15 @@ Please report this to https://github.com/markedjs/marked.`;
       });
       container.querySelector("[data-load-sample]")?.addEventListener("click", () => {
         const sample = createSampleBundle();
+        loadedFileMeta = null;
         rawJson = JSON.stringify({ schema_version: 1, module: { ...sample.module, units: sample.units } }, null, 2);
         render3();
       });
       const loadJsonFile = async (file) => {
         if (!file) return;
-        if (file.size > 4 * 1024 * 1024) {
-          await taro.ui.toast("JSON file is larger than 4 MB", "error");
-          return;
-        }
         rawJson = await file.text();
-        await taro.ui.toast(`Loaded ${file.name}`, "info");
+        loadedFileMeta = { name: file.name, bytes: file.size };
+        await taro.ui.toast(`Loaded ${file.name} (${formatByteSize(file.size)})`, "info");
         render3();
       };
       container.querySelector("[data-json-file]")?.addEventListener("change", (e) => {
@@ -29791,27 +30586,115 @@ Please report this to https://github.com/markedjs/marked.`;
         render3();
       });
       container.querySelector("[data-json-input]")?.addEventListener("input", (e) => {
+        loadedFileMeta = null;
         rawJson = e.target.value;
-        render3();
-        const ta = container.querySelector("[data-json-input]");
-        if (ta) {
-          ta.focus();
-          ta.setSelectionRange(ta.value.length, ta.value.length);
-        }
+        if (inputDebounce !== null) window.clearTimeout(inputDebounce);
+        inputDebounce = window.setTimeout(() => {
+          inputDebounce = null;
+          render3();
+          const ta = container.querySelector("[data-json-input]");
+          if (ta) {
+            ta.focus();
+            ta.setSelectionRange(ta.value.length, ta.value.length);
+          }
+        }, 260);
       });
       container.querySelector("[data-clear-json]")?.addEventListener("click", () => {
         rawJson = "";
+        loadedFileMeta = null;
         render3();
       });
       container.querySelector("[data-apply-import]")?.addEventListener("click", async () => {
-        if (!validation?.ok || !validation.bundle) return;
+        if (!validation?.ok || !validation.bundle || importing) return;
         if (importMode === "replace" && mod.units.length > 0) {
           const ok = await taro.ui.confirm("Replace all existing units and lessons in this module?");
           if (!ok) return;
         }
-        const merged = mergeImportBundleIntoModule(mod, validation.bundle, importMode);
-        await onSaveModule(merged);
-        await taro.ui.toast(`Imported ${validation.stats.lessons} lesson(s)`, "success");
+        importing = true;
+        render3();
+        try {
+          const merged = mergeImportBundleIntoModule(mod, validation.bundle, importMode);
+          await onSaveModule(merged);
+          await taro.ui.toast(`Imported ${validation.stats.lessons} lesson(s)`, "success");
+          onClose();
+        } catch (err) {
+          importing = false;
+          const msg = err instanceof Error ? err.message : "Could not save imported module";
+          await taro.ui.toast(msg, "error");
+          render3();
+        }
+      });
+      container.querySelector("[data-csv-unit]")?.addEventListener("change", (e) => {
+        csvUnitId = e.target.value;
+        render3();
+      });
+      container.querySelector("[data-csv-unit-title]")?.addEventListener("input", (e) => {
+        csvUnitTitle = e.target.value;
+      });
+      container.querySelector("[data-csv-lesson-title]")?.addEventListener("input", (e) => {
+        csvLessonTitle = e.target.value;
+      });
+      container.querySelector("[data-csv-input]")?.addEventListener("input", (e) => {
+        csvText = e.target.value;
+        if (inputDebounce !== null) window.clearTimeout(inputDebounce);
+        inputDebounce = window.setTimeout(() => {
+          inputDebounce = null;
+          render3();
+          const ta = container.querySelector("[data-csv-input]");
+          if (ta) {
+            ta.focus();
+            ta.setSelectionRange(ta.value.length, ta.value.length);
+          }
+        }, 220);
+      });
+      container.querySelector("[data-apply-csv]")?.addEventListener("click", async () => {
+        const cards = parseQuickCardsText(csvText);
+        if (cards.length === 0) return;
+        const lessonId = makeId("les");
+        const lessonTitle = csvLessonTitle.trim() || "Quick Imported Cards";
+        const newLesson = {
+          id: lessonId,
+          unit_id: "",
+          slug: slugify(lessonTitle, "quick-cards"),
+          title: lessonTitle,
+          position: 0,
+          flashcards: cards.map((c2, i2) => ({
+            id: makeId("fc"),
+            lesson_id: lessonId,
+            slug: `card-${i2 + 1}`,
+            front: c2.front,
+            back: c2.back,
+            tags: [],
+            position: i2
+          })),
+          questions: []
+        };
+        let nextUnits;
+        if (csvUnitId === "__new__" || !mod.units.some((u) => u.id === csvUnitId)) {
+          const unitId = makeId("unit");
+          const uTitle = csvUnitTitle.trim() || `Unit ${mod.units.length + 1}`;
+          newLesson.unit_id = unitId;
+          nextUnits = [
+            ...mod.units,
+            {
+              id: unitId,
+              slug: slugify(uTitle, `unit-${mod.units.length + 1}`),
+              title: uTitle,
+              color: STUDY_COLOR_PALETTE[mod.units.length % STUDY_COLOR_PALETTE.length],
+              position: mod.units.length,
+              lessons: [newLesson]
+            }
+          ];
+        } else {
+          nextUnits = mod.units.map((u) => {
+            if (u.id !== csvUnitId) return u;
+            newLesson.unit_id = u.id;
+            newLesson.position = u.lessons.length;
+            return { ...u, lessons: [...u.lessons, newLesson] };
+          });
+        }
+        await onSaveModule({ ...mod, units: nextUnits });
+        await taro.ui.toast(`Imported ${cards.length} flashcard(s)`, "success");
         onClose();
       });
     };
@@ -30601,13 +31484,19 @@ Please report this to https://github.com/markedjs/marked.`;
   }
 
   // plugins/study/src/moduleView.ts
-  var TIER_LABEL = {
-    unstarted: "Unstarted",
-    bronze: "Bronze",
-    silver: "Silver",
-    gold: "Gold",
-    crowned: "Mastered"
-  };
+  var PATH_OFFSETS = [0, 46, 72, 46, 0, -46, -72, -46];
+  function getNodeOffsetPx(index) {
+    return PATH_OFFSETS[index % PATH_OFFSETS.length];
+  }
+  function tierIconSvg(tier) {
+    if (tier === "crowned") {
+      return `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 18h20l-2-11-5 5-3-7-3 7-5-5-2 11z"/></svg>`;
+    }
+    if (tier === "gold" || tier === "silver") {
+      return `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+    }
+    return `<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`;
+  }
   async function mountStudyModuleView(root, taro) {
     ensureTooltipListeners();
     const itemId = taro.context.itemId || "module";
@@ -30620,7 +31509,7 @@ Please report this to https://github.com/markedjs/marked.`;
     let launcherUnitIds = /* @__PURE__ */ new Set();
     let launcherTag = "";
     let launcherOrder = "smart";
-    let launcherLimit = 15;
+    let launcherLimit = 12;
     let mod = parseModuleFromDocData(itemId, null, itemTitle);
     let progressMap = {};
     let profile = defaultStudyProfile(dailyGoal);
@@ -30629,6 +31518,28 @@ Please report this to https://github.com/markedjs/marked.`;
     let activeTab = "path";
     let subView = { kind: "main" };
     let cleanupSubView = null;
+    let pathLayout = "path";
+    let activeLessonId = null;
+    let cheatSheetLessonId = null;
+    let directoryOpen = false;
+    let directoryFilter = "";
+    let collapsedUnits = /* @__PURE__ */ new Set();
+    try {
+      const savedLayout = localStorage.getItem("taro_study_path_layout");
+      if (savedLayout === "grid" || savedLayout === "path") pathLayout = savedLayout;
+      const rawCollapsed = localStorage.getItem(`taro_study_collapsed_${itemId}`);
+      if (rawCollapsed) {
+        const parsed = JSON.parse(rawCollapsed);
+        if (Array.isArray(parsed)) collapsedUnits = new Set(parsed.filter((x) => typeof x === "string"));
+      }
+    } catch {
+    }
+    const persistCollapsed = () => {
+      try {
+        localStorage.setItem(`taro_study_collapsed_${itemId}`, JSON.stringify([...collapsedUnits]));
+      } catch {
+      }
+    };
     const syncSettings = async () => {
       const cfg = await taro.config.getUser().catch(() => ({}));
       dailyGoal = Number(cfg.daily_xp_goal) || 50;
@@ -30674,6 +31585,20 @@ Please report this to https://github.com/markedjs/marked.`;
       subView = { kind: "main" };
       render3();
     };
+    const findNextSuggestedLesson = (currentLessonId) => {
+      const flat = [];
+      for (const u of mod.units) {
+        for (const l of u.lessons) flat.push({ unitId: u.id, lesson: l });
+      }
+      if (flat.length === 0) return null;
+      if (currentLessonId) {
+        const idx = flat.findIndex((x) => x.lesson.id === currentLessonId);
+        if (idx >= 0 && idx + 1 < flat.length) return flat[idx + 1];
+      }
+      const withDue = flat.find((x) => getLessonMastery(x.lesson, progressMap).dueItems > 0);
+      if (withDue) return withDue;
+      return flat.find((x) => getLessonMastery(x.lesson, progressMap).masteryPct < 90) || null;
+    };
     const renderEmbeddedCard = () => {
       const mastery = getModuleMastery(mod, progressMap);
       const totals = countModuleTotals(mod);
@@ -30713,7 +31638,7 @@ Please report this to https://github.com/markedjs/marked.`;
           <div class="study-stat-row">
             <div class="study-stat-box"><div class="study-stat-num">${profile.streak_count}d</div><div class="study-stat-label">Streak (best ${profile.longest_streak}d)</div></div>
             <div class="study-stat-box"><div class="study-stat-num">${profile.streak_freezes}</div><div class="study-stat-label">Streak freezes</div></div>
-            <div class="study-stat-box"><div class="study-stat-num">${level.title}</div><div class="study-stat-label">${profile.xp_total} total XP</div></div>
+            <div class="study-stat-box"><div class="study-stat-num">Lv.${level.level} · ${level.title}</div><div class="study-stat-label">${profile.xp_total} total XP</div></div>
             <div class="study-stat-box"><div class="study-stat-num">${totalDueAll}</div><div class="study-stat-label">Due across workspace</div></div>
           </div>
           <div class="study-goal-bar-wrap">
@@ -30729,6 +31654,20 @@ Please report this to https://github.com/markedjs/marked.`;
               </div>
             </div>
             <div class="study-progress-track"><div class="study-progress-fill" style="width:${goalPct}%"></div></div>
+          </div>
+          <div class="study-sound-bar">
+            <span class="taro-muted" style="font-size:12px;font-weight:600">Audio feedback</span>
+            <div class="study-sound-controls">
+              <select class="taro-input study-select study-limit-select" aria-label="Sound theme" data-sound-theme>
+                <option value="chime" ${soundEngine.theme === "chime" ? "selected" : ""}>Theme: Chime</option>
+                <option value="arcade" ${soundEngine.theme === "arcade" ? "selected" : ""}>Theme: Arcade</option>
+                <option value="bubble" ${soundEngine.theme === "bubble" ? "selected" : ""}>Theme: Bubble</option>
+              </select>
+              <label class="study-volume-wrap" title="Sound volume">
+                <span>Vol</span>
+                <input type="range" min="0" max="100" value="${Math.round(soundEngine.volume * 100)}" data-sound-volume />
+              </label>
+            </div>
           </div>
           ${totalDueAll > 0 ? `<div class="study-btn-group" style="margin-top:4px">
                   <button type="button" class="taro-btn taro-btn-primary" data-review-all-due-q>Review all due questions</button>
@@ -30801,17 +31740,28 @@ Please report this to https://github.com/markedjs/marked.`;
         await taro.ui.toast(`Daily goal set to ${nextGoal} XP`, "success");
         render3();
       });
+      mount.querySelector("[data-sound-theme]")?.addEventListener("change", (e) => {
+        const theme = e.target.value;
+        soundEngine.setTheme(theme);
+        soundEngine.playCorrect(2);
+      });
+      mount.querySelector("[data-sound-volume]")?.addEventListener("input", (e) => {
+        const pct = Number(e.target.value);
+        soundEngine.setVolume(pct / 100);
+      });
+      mount.querySelector("[data-sound-volume]")?.addEventListener("change", () => {
+        soundEngine.playSelect();
+      });
       mount.querySelector("[data-review-all-due-q]")?.addEventListener("click", async () => {
-        const pool = await loadWorkspaceDuePool(taro);
-        if (pool.dueQuestions.length === 0) {
+        const pool = await loadWorkspaceDuePool(taro, 25);
+        if (pool.questions.length === 0) {
           await taro.ui.toast("No due questions across workspace modules", "info");
           return;
         }
-        const queue = prioritizeItems(pool.dueQuestions, pool.progressByItemId, "smart").slice(0, 20);
         subView = {
           kind: "cross_quest",
-          title: "Workspace Due Review",
-          questions: queue,
+          title: `All Workspace Modules: Due Questions (${pool.questions.length})`,
+          questions: pool.questions,
           progressByItemId: pool.progressByItemId,
           moduleIdByItemId: pool.moduleIdByItemId,
           glossary: pool.glossary,
@@ -30820,16 +31770,15 @@ Please report this to https://github.com/markedjs/marked.`;
         render3();
       });
       mount.querySelector("[data-review-all-due-fc]")?.addEventListener("click", async () => {
-        const pool = await loadWorkspaceDuePool(taro);
-        if (pool.dueFlashcards.length === 0) {
+        const pool = await loadWorkspaceDuePool(taro, 25);
+        if (pool.flashcards.length === 0) {
           await taro.ui.toast("No due flashcards across workspace modules", "info");
           return;
         }
-        const queue = prioritizeItems(pool.dueFlashcards, pool.progressByItemId, "smart").slice(0, 25);
         subView = {
           kind: "cross_flashcards",
-          title: "Workspace Due Flashcards",
-          cards: queue,
+          title: `All Workspace Modules: Due Flashcards (${pool.flashcards.length})`,
+          cards: pool.flashcards,
           progressByItemId: pool.progressByItemId,
           moduleIdByItemId: pool.moduleIdByItemId,
           glossary: pool.glossary,
@@ -30841,27 +31790,66 @@ Please report this to https://github.com/markedjs/marked.`;
         btn.addEventListener("click", async () => {
           const qId = btn.dataset.claimQuest || "";
           const res = await claimQuestAndSave(taro, qId, dailyGoal);
-          if (res.claimed) {
-            profile = res.profile;
-            activityMap = res.activityMap;
-            soundEngine.playCorrect(4);
-            await taro.ui.toast(`Claimed +${res.rewardXp} XP`, "success");
-            render3();
+          profile = res.profile;
+          activityMap = res.activityMap;
+          if (res.rewardXp > 0) {
+            soundEngine.playTierUp();
+            await taro.ui.toast(`Claimed +${res.rewardXp} XP!`, "success");
           }
+          render3();
         });
       });
       mount.querySelector("[data-new-ws-mod]")?.addEventListener("click", async () => {
-        const created = await taro.workspace.createItem({ kind: STUDY_ITEM_KIND, title: "New Study Module" });
+        const created = await taro.workspace.createItem({
+          kind: STUDY_ITEM_KIND,
+          title: "New Study Module"
+        });
         await taro.ui.openItem(created.id);
       });
       mount.querySelectorAll("[data-open-ws-mod]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const id = btn.dataset.openWsMod;
-          if (id && id !== itemId) void taro.ui.openItem(id);
+          const target = btn.dataset.openWsMod;
+          if (target && target !== itemId) void taro.ui.openItem(target);
         });
       });
     };
-    const renderPathTab = (mount) => {
+    const renderLessonPathCardHtml = (unitId, unitColor, lesson, glossary) => {
+      const lStats = getLessonMastery(lesson, progressMap);
+      const playableQs = lesson.questions.length > 0 || lesson.flashcards.length >= 2;
+      const hasCheat = Boolean(lesson.summary_md?.trim());
+      const showCheat = cheatSheetLessonId === lesson.id;
+      return `
+      <div class="study-path-card animate-pop-in">
+        <div class="study-path-card-head">
+          <div class="study-path-card-titles">
+            <div class="study-path-card-badges">
+              <span class="study-tier-pill is-${lStats.tier}">${TIER_LABELS[lStats.tier]} · ${lStats.masteryPct}%</span>
+              ${lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-ready-badge">Ready to review</span>` : ""}
+            </div>
+            <h4 class="study-path-card-title">${escapeHtml(lesson.title)}</h4>
+            ${lesson.subtitle ? `<p class="study-path-card-sub taro-muted">${escapeHtml(lesson.subtitle)}</p>` : ""}
+          </div>
+          ${canEdit ? `<button type="button" class="study-icon-btn" data-les-edit="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}" title="Inspect or edit cards and questions">Edit</button>` : ""}
+        </div>
+        <div class="study-path-card-counts taro-muted">
+          <span>${lesson.questions.length} questions</span>
+          <span>·</span>
+          <span>${lesson.flashcards.length} flashcards</span>
+          ${(lesson.glossary?.length || 0) > 0 ? `<span>·</span><span>${lesson.glossary.length} terms</span>` : ""}
+        </div>
+        <div class="study-path-card-actions">
+          <button type="button" class="study-card-act-btn is-notes" data-les-guide="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}">Notes</button>
+          <button type="button" class="study-card-act-btn is-cards" data-les-cards="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}" ${lesson.flashcards.length === 0 ? "disabled" : ""}>Flashcards</button>
+          <button type="button" class="study-card-act-btn is-quiz" style="--unit-accent:${escapeHtml(unitColor)}" data-les-quest="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}" ${playableQs ? "" : "disabled"}>Quiz</button>
+        </div>
+        ${hasCheat ? `<button type="button" class="study-cheat-toggle" data-toggle-cheat="${escapeHtml(lesson.id)}">
+                ${showCheat ? "Hide cheat sheet preview ▲" : "Peek at cheat sheet ▼"}
+              </button>
+              ${showCheat ? `<div class="study-inline-cheat study-prose">${renderRichHtml(lesson.summary_md || "", { inline: false, glossary })}</div>` : ""}` : ""}
+      </div>
+    `;
+    };
+    const renderPathTab = (mount, glossary) => {
       const totals = countModuleTotals(mod);
       const validUnitIds = new Set(mod.units.map((u) => u.id));
       for (const id of Array.from(launcherUnitIds)) {
@@ -30907,6 +31895,7 @@ Please report this to https://github.com/markedjs/marked.`;
             id: makeId("unit"),
             slug: "unit-1",
             title: "Unit 1",
+            color: STUDY_COLOR_PALETTE[0],
             position: 0,
             lessons: [
               {
@@ -30926,103 +31915,211 @@ Please report this to https://github.com/markedjs/marked.`;
         });
         return;
       }
+      const allFolded = mod.units.length > 0 && mod.units.every((u) => collapsedUnits.has(u.id));
+      const dirFilterLower = directoryFilter.trim().toLowerCase();
+      const filteredDirUnits = mod.units.map((u) => {
+        const matchedLessons = u.lessons.filter(
+          (l) => !dirFilterLower || u.title.toLowerCase().includes(dirFilterLower) || l.title.toLowerCase().includes(dirFilterLower) || (l.subtitle || "").toLowerCase().includes(dirFilterLower)
+        );
+        return { unit: u, lessons: matchedLessons };
+      }).filter((x) => !dirFilterLower || x.lessons.length > 0 || x.unit.title.toLowerCase().includes(dirFilterLower));
       mount.innerHTML = `
       <div class="study-launcher taro-card">
-        <div class="study-launcher-head">
-          <div>
-            <strong>Practice Launcher</strong>
-            <span class="taro-muted"> · ${totals.units} units · ${totals.lessons} lessons · ${totals.flashcards} cards · ${totals.questions} questions</span>
+        <div class="study-launcher-top">
+          <div class="study-seg-group" role="group" aria-label="Practice order">
+            <button type="button" class="study-seg-btn${launcherOrder === "smart" ? " is-active" : ""}" data-launcher-order-btn="smart">Due &amp; weak</button>
+            <button type="button" class="study-seg-btn${launcherOrder === "random" ? " is-active" : ""}" data-launcher-order-btn="random">Random</button>
           </div>
-          <div class="study-launcher-filters">
-            <select class="taro-input study-select study-limit-select" aria-label="Question order" data-launcher-order>
-              <option value="smart" ${launcherOrder === "smart" ? "selected" : ""}>Smart order</option>
-              <option value="random" ${launcherOrder === "random" ? "selected" : ""}>Random order</option>
-            </select>
+          <div class="study-launcher-right-controls">
             ${availableTags.length > 0 ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by tag" data-launcher-tag>
                     <option value="">All tags</option>
                     ${availableTags.map((t) => `<option value="${escapeHtml(t)}" ${launcherTag === t ? "selected" : ""}>#${escapeHtml(t)}</option>`).join("")}
                   </select>` : ""}
-            <select class="taro-input study-select study-limit-select" aria-label="Session length" data-launcher-limit>
-              <option value="10" ${launcherLimit === 10 ? "selected" : ""}>10 items</option>
-              <option value="15" ${launcherLimit === 15 ? "selected" : ""}>15 items</option>
-              <option value="25" ${launcherLimit === 25 ? "selected" : ""}>25 items</option>
-              <option value="0" ${launcherLimit === 0 ? "selected" : ""}>All items</option>
-            </select>
+            <div class="study-length-pills" role="group" aria-label="Session length">
+              <span class="taro-muted" style="font-size:11px;font-weight:600">Length</span>
+              ${[8, 12, 20, 0].map(
+        (n) => `<button type="button" class="study-len-btn${launcherLimit === n ? " is-active" : ""}" data-launcher-len="${n}">${n === 0 ? "All" : n}</button>`
+      ).join("")}
+            </div>
           </div>
         </div>
         ${mod.units.length > 1 ? `<div class="study-launcher-units">
                 <button type="button" class="study-filter-pill${selectedUnitList.length === 0 ? " is-active" : ""}" data-unit-chip="all">All units</button>
-                ${mod.units.map(
-        (u) => `<button type="button" class="study-filter-pill${launcherUnitIds.has(u.id) ? " is-active" : ""}" data-unit-chip="${escapeHtml(u.id)}">${escapeHtml(u.title)}</button>`
-      ).join("")}
+                ${mod.units.map((u, uIdx) => {
+        const uColor = u.color || STUDY_COLOR_PALETTE[uIdx % STUDY_COLOR_PALETTE.length];
+        return `<button type="button" class="study-filter-pill${launcherUnitIds.has(u.id) ? " is-active" : ""}" data-unit-chip="${escapeHtml(u.id)}">
+                      <span class="study-color-dot" style="background:${escapeHtml(uColor)};width:7px;height:7px"></span>
+                      ${escapeHtml(u.title)}
+                    </button>`;
+      }).join("")}
               </div>` : ""}
         <div class="study-btn-group">
-          <button type="button" class="taro-btn taro-btn-primary" data-launch-quest="all" ${questions2.length === 0 ? "disabled" : ""}>Smart Quest (${questions2.length})</button>
-          <button type="button" class="taro-btn" data-launch-quest="due" ${dueQs.length === 0 ? "disabled" : ""}>Due Only (${dueQs.length})</button>
-          <button type="button" class="taro-btn" data-launch-quest="weak" ${weakQs.length === 0 ? "disabled" : ""}>Weak Spots (${weakQs.length})</button>
-          <button type="button" class="taro-btn" data-launch-quest="starred" ${starredQs.length === 0 ? "disabled" : ""}>Starred (${starredQs.length})</button>
-          <button type="button" class="taro-btn" data-launch-cards="all" ${flashcards.length === 0 ? "disabled" : ""}>Flashcards (${flashcards.length})</button>
-          <button type="button" class="taro-btn" data-launch-exam ${questions2.length === 0 ? "disabled" : ""}>Timed Mock Exam</button>
+          <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-quest="all" ${questions2.length === 0 ? "disabled" : ""}>Smart Quest (${questions2.length})</button>
+          <button type="button" class="taro-btn study-btn-pop" data-launch-cards="all" ${flashcards.length === 0 ? "disabled" : ""}>Flashcards (${flashcards.length})</button>
+          <button type="button" class="taro-btn study-btn-pop" data-launch-exam ${questions2.length === 0 ? "disabled" : ""}>Mock Exam</button>
+          ${dueQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="due">Due (${dueQs.length})</button>` : ""}
+          ${weakQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="weak">Weak Spots (${weakQs.length})</button>` : ""}
+          ${starredQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="starred">Starred (${starredQs.length})</button>` : ""}
+          ${weakQs.length > 0 ? `<button type="button" class="taro-btn" data-copy-weak-inline title="Copy an AI prompt targeting your weak areas">AI Weak-Spot Prompt</button>` : ""}
         </div>
       </div>
 
+      <!-- Lecture Directory & Quick-Jump Bar -->
+      <div class="study-dir-bar taro-card">
+        <div class="study-dir-top">
+          <div class="study-dir-left">
+            <button type="button" class="taro-btn${directoryOpen ? " taro-btn-primary" : ""}" data-toggle-dir>
+              Directory (${mod.units.length}/${totals.lessons})
+            </button>
+            <button type="button" class="taro-btn" data-open-cram>Find term...</button>
+          </div>
+          <div class="study-dir-right">
+            <div class="study-seg-group" role="group" aria-label="Layout mode">
+              <button type="button" class="study-seg-btn${pathLayout === "path" ? " is-active" : ""}" data-layout-mode="path">Path</button>
+              <button type="button" class="study-seg-btn${pathLayout === "grid" ? " is-active" : ""}" data-layout-mode="grid">Grid</button>
+            </div>
+            <button type="button" class="taro-btn" data-toggle-fold-all>${allFolded ? "Expand all" : "Fold all"}</button>
+          </div>
+        </div>
+        <div class="study-quickjump-pills">
+          ${mod.units.map((u, uIdx) => {
+        const uColor = u.color || STUDY_COLOR_PALETTE[uIdx % STUDY_COLOR_PALETTE.length];
+        const uStat = getUnitMastery(u, progressMap);
+        const folded = collapsedUnits.has(u.id);
+        const shortLabel = u.title.replace(/^Lecture\s+0?(\d+)\s*:\s*/i, "L$1: ");
+        return `<button type="button" class="study-jump-pill${folded ? " is-folded" : ""}" data-jump-unit="${escapeHtml(u.id)}" title="Jump to ${escapeHtml(u.title)}">
+                <span class="study-color-dot" style="background:${escapeHtml(uColor)};width:8px;height:8px"></span>
+                <span class="study-jump-pill-text">${escapeHtml(shortLabel)}</span>
+                ${uStat.masteryPct > 0 ? `<span class="study-jump-pct">${uStat.masteryPct}%</span>` : ""}
+              </button>`;
+      }).join("")}
+        </div>
+        ${directoryOpen ? `<div class="study-dir-drawer">
+                <input type="search" class="taro-input" placeholder="Filter units or lessons..." value="${escapeHtml(directoryFilter)}" data-dir-search />
+                <div class="study-dir-list">
+                  ${filteredDirUnits.length === 0 ? `<div class="taro-muted" style="font-size:12px">No matching lessons.</div>` : filteredDirUnits.map(({ unit: u, lessons }) => {
+        const uIdx = mod.units.findIndex((x) => x.id === u.id);
+        const uColor = u.color || STUDY_COLOR_PALETTE[Math.max(0, uIdx) % STUDY_COLOR_PALETTE.length];
+        return `<div class="study-dir-unit-group">
+                              <div class="study-dir-unit-head">
+                                <span class="study-color-dot" style="background:${escapeHtml(uColor)};width:8px;height:8px"></span>
+                                <strong>${escapeHtml(u.title)}</strong>
+                              </div>
+                              <div class="study-dir-lesson-chips">
+                                ${lessons.map((l) => {
+          const ls = getLessonMastery(l, progressMap);
+          return `<button type="button" class="study-dir-lesson-btn" data-jump-lesson="${escapeHtml(u.id)}|${escapeHtml(l.id)}">
+                                      ${escapeHtml(l.title)}${ls.masteryPct > 0 ? ` (${ls.masteryPct}%)` : ""}
+                                    </button>`;
+        }).join("")}
+                              </div>
+                            </div>`;
+      }).join("")}
+                </div>
+              </div>` : ""}
+      </div>
+
+      <!-- Units & Winding Lesson Path (or Grid) -->
       <div class="study-units-list">
-        ${mod.units.map((unit) => {
+        ${mod.units.map((unit, uIdx) => {
         const uStats = getUnitMastery(unit, progressMap);
-        const uColor = unit.color || mod.color;
-        return `<section class="study-unit-block taro-card">
-              <div class="study-unit-head">
-                <div class="study-unit-title-wrap">
-                  <span class="study-color-dot" style="background:${escapeHtml(uColor)}"></span>
-                  <div>
-                    <h3 class="study-unit-title">${escapeHtml(unit.title)}</h3>
-                    ${unit.description ? `<div class="taro-muted">${escapeHtml(unit.description)}</div>` : ""}
+        const uColor = unit.color || STUDY_COLOR_PALETTE[uIdx % STUDY_COLOR_PALETTE.length];
+        const isFolded = collapsedUnits.has(unit.id);
+        return `<section class="study-unit-section" id="study-unit-${escapeHtml(unit.id)}">
+              <div class="study-color-banner" style="background-color:${escapeHtml(uColor)}">
+                <div class="study-banner-left">
+                  <button type="button" class="study-banner-fold-btn" data-fold-unit="${escapeHtml(unit.id)}" title="${isFolded ? "Expand unit" : "Collapse unit"}">
+                    ${isFolded ? "▸" : "▾"}
+                  </button>
+                  <div class="study-banner-titles">
+                    <div class="study-banner-kicker">UNIT ${uIdx + 1} · ${unit.lessons.length} ${unit.lessons.length === 1 ? "LESSON" : "LESSONS"} · ${uStats.masteryPct}% MASTERED</div>
+                    <h3 class="study-banner-title">${escapeHtml(unit.title)}</h3>
+                    ${unit.description ? `<p class="study-banner-desc">${escapeHtml(unit.description)}</p>` : ""}
                   </div>
                 </div>
-                <div class="study-unit-actions">
-                  <span class="study-badge">${uStats.masteryPct}% · ${uStats.dueItems} due</span>
-                  <button type="button" class="taro-btn" data-unit-quest="${escapeHtml(unit.id)}">Practice unit</button>
-                  ${canEdit ? `<button type="button" class="taro-btn" data-add-lesson="${escapeHtml(unit.id)}">+ Lesson</button>` : ""}
+                <div class="study-banner-actions">
+                  <button type="button" class="study-banner-btn" data-unit-guide="${escapeHtml(unit.id)}" ${unit.lessons.length === 0 ? "disabled" : ""}>Notes</button>
+                  <button type="button" class="study-banner-btn" data-unit-quest="${escapeHtml(unit.id)}" ${uStats.totalItems === 0 ? "disabled" : ""}>Practice</button>
+                  ${canEdit ? `<button type="button" class="study-banner-btn" data-add-lesson="${escapeHtml(unit.id)}">+ Lesson</button>` : ""}
                 </div>
               </div>
-              <div class="study-lessons-grid">
-                ${unit.lessons.length === 0 ? `<div class="taro-muted">No lessons in this unit yet.</div>` : unit.lessons.map((lesson) => {
+
+              ${isFolded ? "" : unit.lessons.length === 0 ? `<div class="taro-card taro-muted" style="text-align:center;padding:20px">No lessons in this unit yet.</div>` : pathLayout === "path" ? `<div class="study-winding-path">
+                          ${unit.lessons.map((lesson, lIdx) => {
+          const lStats = getLessonMastery(lesson, progressMap);
+          const isOpen = activeLessonId === lesson.id;
+          const ringColor = TIER_RING_COLORS[lStats.tier];
+          const circ = 2 * Math.PI * 36;
+          const dashOffset = circ * (1 - lStats.masteryPct / 100);
+          const offsetPx = getNodeOffsetPx(lIdx);
+          const started = lStats.tier !== "unstarted";
+          return `<div class="study-path-step" id="study-lesson-${escapeHtml(lesson.id)}">
+                                <div class="study-node-wrap" style="--node-offset:${offsetPx}px">
+                                  <button type="button" class="study-node-btn${isOpen ? " is-open" : ""}" data-select-node="${escapeHtml(lesson.id)}">
+                                    <span class="study-node-ring-box">
+                                      <svg class="study-node-svg" viewBox="0 0 84 84">
+                                        <circle cx="42" cy="42" r="36" fill="none" stroke="var(--taro-border)" stroke-width="5.5" opacity="0.55" />
+                                        <circle cx="42" cy="42" r="36" fill="none" stroke="${ringColor}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}" />
+                                      </svg>
+                                      <span class="study-node-core${started ? " is-started" : ""}" style="${started ? `background:${escapeHtml(uColor)};color:#fff` : ""}">
+                                        ${tierIconSvg(lStats.tier)}
+                                      </span>
+                                      ${lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-node-due-dot" title="${lStats.dueItems} due"></span>` : ""}
+                                    </span>
+                                    <span class="study-node-label">${escapeHtml(lesson.title)}</span>
+                                    <span class="study-node-sub">
+                                      <span class="study-tier-mini is-${lStats.tier}">${TIER_LABELS[lStats.tier]}</span>
+                                      ${lStats.masteryPct > 0 ? `<span>${lStats.masteryPct}%</span>` : ""}
+                                    </span>
+                                  </button>
+                                </div>
+                                ${isOpen ? renderLessonPathCardHtml(unit.id, uColor, lesson, glossary) : ""}
+                              </div>`;
+        }).join("")}
+                        </div>` : `<div class="study-lessons-grid">
+                          ${unit.lessons.map((lesson) => {
           const lStats = getLessonMastery(lesson, progressMap);
           const playableQs = lesson.questions.length > 0 || lesson.flashcards.length >= 2;
-          return `<div class="study-lesson-card">
-                            <div class="study-lesson-top">
-                              <div>
-                                <div class="study-lesson-title">${escapeHtml(lesson.title)}</div>
-                                ${lesson.subtitle ? `<div class="study-lesson-sub taro-muted">${escapeHtml(lesson.subtitle)}</div>` : ""}
-                              </div>
-                              <span class="study-tier-pill is-${lStats.tier}">${TIER_LABEL[lStats.tier]} · ${lStats.masteryPct}%</span>
-                            </div>
-                            <div class="study-progress-track"><div class="study-progress-fill" style="width:${lStats.masteryPct}%;background:${escapeHtml(uColor)}"></div></div>
-                            <div class="study-lesson-meta taro-muted">
-                              <span>${lesson.flashcards.length} cards · ${lesson.questions.length} Qs · ${lStats.dueItems} due</span>
-                            </div>
-                            <div class="study-lesson-actions">
-                              <button type="button" class="taro-btn taro-btn-primary" data-les-quest="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" ${playableQs ? "" : "disabled"}>Quest</button>
-                              <button type="button" class="taro-btn" data-les-cards="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" ${lesson.flashcards.length === 0 ? "disabled" : ""}>Cards</button>
-                              <button type="button" class="taro-btn" data-les-guide="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}">Notes</button>
-                              ${canEdit ? `<button type="button" class="taro-btn" data-les-edit="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}">Edit</button>` : ""}
-                            </div>
-                          </div>`;
+          return `<div class="study-lesson-card" id="study-lesson-${escapeHtml(lesson.id)}">
+                                <div class="study-lesson-top">
+                                  <div>
+                                    <div class="study-lesson-title">${escapeHtml(lesson.title)}</div>
+                                    ${lesson.subtitle ? `<div class="study-lesson-sub taro-muted">${escapeHtml(lesson.subtitle)}</div>` : ""}
+                                  </div>
+                                  <span class="study-tier-pill is-${lStats.tier}">${TIER_LABELS[lStats.tier]} · ${lStats.masteryPct}%</span>
+                                </div>
+                                <div class="study-progress-track"><div class="study-progress-fill" style="width:${lStats.masteryPct}%;background:${escapeHtml(uColor)}"></div></div>
+                                <div class="study-lesson-meta taro-muted">
+                                  <span>${lesson.flashcards.length} cards · ${lesson.questions.length} Qs · ${lStats.dueItems} due</span>
+                                </div>
+                                <div class="study-lesson-actions">
+                                  <button type="button" class="taro-btn taro-btn-primary" data-les-quest="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" ${playableQs ? "" : "disabled"}>Quest</button>
+                                  <button type="button" class="taro-btn" data-les-cards="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" ${lesson.flashcards.length === 0 ? "disabled" : ""}>Cards</button>
+                                  <button type="button" class="taro-btn" data-les-guide="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}">Notes</button>
+                                  ${canEdit ? `<button type="button" class="taro-btn" data-les-edit="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}">Edit</button>` : ""}
+                                </div>
+                              </div>`;
         }).join("")}
-              </div>
+                        </div>`}
             </section>`;
       }).join("")}
       </div>
     `;
-      mount.querySelector("[data-launcher-order]")?.addEventListener("change", (e) => {
-        launcherOrder = e.target.value === "random" ? "random" : "smart";
+      mount.querySelectorAll("[data-launcher-order-btn]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          launcherOrder = btn.dataset.launcherOrderBtn === "random" ? "random" : "smart";
+          render3();
+        });
       });
       mount.querySelector("[data-launcher-tag]")?.addEventListener("change", (e) => {
         launcherTag = e.target.value;
         render3();
       });
-      mount.querySelector("[data-launcher-limit]")?.addEventListener("change", (e) => {
-        launcherLimit = Number(e.target.value) || 0;
+      mount.querySelectorAll("[data-launcher-len]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          launcherLimit = Number(btn.dataset.launcherLen) || 0;
+          render3();
+        });
       });
       mount.querySelectorAll("[data-unit-chip]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -31034,6 +32131,98 @@ Please report this to https://github.com/markedjs/marked.`;
           } else {
             launcherUnitIds.add(val);
           }
+          render3();
+        });
+      });
+      mount.querySelector("[data-copy-weak-inline]")?.addEventListener("click", async () => {
+        const { prompt, count } = buildWeakAreasPrompt(mod, progressMap);
+        const res = await taro.ui.copyText(prompt);
+        await taro.ui.toast(
+          res.ok ? `Copied Weak Areas Prompt (${count} item${count === 1 ? "" : "s"})` : "Could not copy prompt",
+          res.ok ? "success" : "error"
+        );
+      });
+      mount.querySelector("[data-toggle-dir]")?.addEventListener("click", () => {
+        directoryOpen = !directoryOpen;
+        render3();
+      });
+      mount.querySelector("[data-open-cram]")?.addEventListener("click", () => {
+        activeTab = "cram";
+        render3();
+      });
+      mount.querySelectorAll("[data-layout-mode]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          pathLayout = btn.dataset.layoutMode === "grid" ? "grid" : "path";
+          try {
+            localStorage.setItem("taro_study_path_layout", pathLayout);
+          } catch {
+          }
+          render3();
+        });
+      });
+      mount.querySelector("[data-toggle-fold-all]")?.addEventListener("click", () => {
+        if (allFolded) collapsedUnits.clear();
+        else collapsedUnits = new Set(mod.units.map((u) => u.id));
+        persistCollapsed();
+        render3();
+      });
+      mount.querySelector("[data-dir-search]")?.addEventListener("input", (e) => {
+        directoryFilter = e.target.value;
+        render3();
+        const inp = mount.querySelector("[data-dir-search]");
+        if (inp) {
+          inp.focus();
+          inp.setSelectionRange(inp.value.length, inp.value.length);
+        }
+      });
+      mount.querySelectorAll("[data-jump-unit]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const uId = btn.dataset.jumpUnit || "";
+          if (collapsedUnits.has(uId)) {
+            collapsedUnits.delete(uId);
+            persistCollapsed();
+            render3();
+          }
+          window.setTimeout(() => {
+            document.getElementById(`study-unit-${uId}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }, 40);
+        });
+      });
+      mount.querySelectorAll("[data-jump-lesson]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [uId, lId] = (btn.dataset.jumpLesson || "").split("|");
+          collapsedUnits.delete(uId);
+          persistCollapsed();
+          activeLessonId = lId;
+          directoryOpen = false;
+          render3();
+          window.setTimeout(() => {
+            document.getElementById(`study-lesson-${lId}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+          }, 50);
+        });
+      });
+      mount.querySelectorAll("[data-fold-unit]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const uId = btn.dataset.foldUnit || "";
+          if (collapsedUnits.has(uId)) collapsedUnits.delete(uId);
+          else collapsedUnits.add(uId);
+          persistCollapsed();
+          render3();
+        });
+      });
+      mount.querySelectorAll("[data-select-node]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const lId = btn.dataset.selectNode || "";
+          soundEngine.playSelect();
+          activeLessonId = activeLessonId === lId ? null : lId;
+          if (activeLessonId !== cheatSheetLessonId) cheatSheetLessonId = null;
+          render3();
+        });
+      });
+      mount.querySelectorAll("[data-toggle-cheat]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const lId = btn.dataset.toggleCheat || "";
+          cheatSheetLessonId = cheatSheetLessonId === lId ? null : lId;
           render3();
         });
       });
@@ -31083,11 +32272,18 @@ Please report this to https://github.com/markedjs/marked.`;
         };
         render3();
       });
+      mount.querySelectorAll("[data-unit-guide]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const uId = btn.dataset.unitGuide || "";
+          subView = { kind: "lesson_guide", unitId: uId };
+          render3();
+        });
+      });
       mount.querySelectorAll("[data-unit-quest]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const u = mod.units.find((x) => x.id === btn.dataset.unitQuest);
           if (!u) return;
-          subView = { kind: "quest", title: u.title, unitId: u.id, filter: "all" };
+          subView = { kind: "quest", title: u.title, unitId: u.id, filter: "all", limit: 12 };
           render3();
         });
       });
@@ -31209,30 +32405,47 @@ Please report this to https://github.com/markedjs/marked.`;
         return;
       }
       if (subView.kind === "quest") {
+        const sv = subView;
         const { questions: questions2 } = collectModuleItems(mod, {
-          unitId: subView.unitId,
-          unitIds: subView.unitIds,
-          lessonId: subView.lessonId,
-          tag: subView.tag,
+          unitId: sv.unitId,
+          unitIds: sv.unitIds,
+          lessonId: sv.lessonId,
+          tag: sv.tag,
           synthesizeIfEmpty: true
         });
         let pool = questions2;
-        if (subView.filter === "due") pool = pool.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
-        else if (subView.filter === "weak") pool = pool.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
-        else if (subView.filter === "starred") pool = pool.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
-        const ordered = prioritizeItems(pool, progressMap, subView.order || "smart");
-        const queue = subView.limit === 0 ? ordered : ordered.slice(0, subView.limit ?? 15);
+        if (sv.filter === "due") pool = pool.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
+        else if (sv.filter === "weak") pool = pool.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
+        else if (sv.filter === "starred") pool = pool.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
+        const ordered = prioritizeItems(pool, progressMap, sv.order || "smart");
+        const queue = sv.limit === 0 ? ordered : ordered.slice(0, sv.limit ?? 15);
         if (queue.length === 0) {
           void taro.ui.toast("No matching questions for this session", "info");
           closeSubView();
           return;
         }
+        const nextLesson = findNextSuggestedLesson(sv.lessonId);
         cleanupSubView = renderQuestSession(root, {
-          title: subView.title,
+          title: sv.title,
           questions: queue,
           progressMap,
           glossary,
           lessonNotesById: collectLessonNotesMap(mod),
+          mod,
+          profileBefore: { ...profile },
+          nextLessonHint: nextLesson ? {
+            label: `Next: ${nextLesson.lesson.title}`,
+            onLaunch: () => {
+              subView = {
+                kind: "quest",
+                title: nextLesson.lesson.title,
+                unitId: nextLesson.unitId,
+                lessonId: nextLesson.lesson.id,
+                filter: "all"
+              };
+              render3();
+            }
+          } : void 0,
           callbacks: {
             onRecordReview: recordReview,
             onUpdateItemMeta: updateItemMeta,
@@ -31249,6 +32462,7 @@ Please report this to https://github.com/markedjs/marked.`;
           progressMap: sv.progressByItemId,
           glossary: sv.glossary,
           lessonNotesById: sv.lessonNotesById,
+          profileBefore: { ...profile },
           callbacks: {
             onRecordReview: async (opts) => {
               const res = await persistCrossModuleReviewBatch(taro, {
@@ -31284,6 +32498,7 @@ Please report this to https://github.com/markedjs/marked.`;
           progressMap: sv.progressByItemId,
           glossary: sv.glossary,
           lessonNotesById: sv.lessonNotesById,
+          profileBefore: { ...profile },
           callbacks: {
             onRecordReview: async (opts) => {
               const res = await persistCrossModuleReviewBatch(taro, {
@@ -31312,28 +32527,45 @@ Please report this to https://github.com/markedjs/marked.`;
         return;
       }
       if (subView.kind === "flashcards") {
+        const sv = subView;
         const { flashcards } = collectModuleItems(mod, {
-          unitId: subView.unitId,
-          unitIds: subView.unitIds,
-          lessonId: subView.lessonId,
-          tag: subView.tag
+          unitId: sv.unitId,
+          unitIds: sv.unitIds,
+          lessonId: sv.lessonId,
+          tag: sv.tag
         });
         let pool = flashcards;
-        if (subView.filter === "due") pool = pool.filter((c2) => isItemDue(progressMap[c2.id]));
-        else if (subView.filter === "starred") pool = pool.filter((c2) => Boolean(progressMap[c2.id]?.bookmarked));
-        const ordered = prioritizeItems(pool, progressMap, subView.order || "smart");
-        const queue = subView.limit === 0 ? ordered : ordered.slice(0, subView.limit ?? 25);
+        if (sv.filter === "due") pool = pool.filter((c2) => isItemDue(progressMap[c2.id]));
+        else if (sv.filter === "starred") pool = pool.filter((c2) => Boolean(progressMap[c2.id]?.bookmarked));
+        const ordered = prioritizeItems(pool, progressMap, sv.order || "smart");
+        const queue = sv.limit === 0 ? ordered : ordered.slice(0, sv.limit ?? 25);
         if (queue.length === 0) {
           void taro.ui.toast("No matching flashcards for this deck", "info");
           closeSubView();
           return;
         }
+        const nextLesson = findNextSuggestedLesson(sv.lessonId);
         cleanupSubView = renderFlashcardSession(root, {
-          title: subView.title,
+          title: sv.title,
           cards: queue,
           progressMap,
           glossary,
           lessonNotesById: collectLessonNotesMap(mod),
+          mod,
+          profileBefore: { ...profile },
+          nextLessonHint: nextLesson && nextLesson.lesson.flashcards.length > 0 ? {
+            label: `Next: ${nextLesson.lesson.title}`,
+            onLaunch: () => {
+              subView = {
+                kind: "flashcards",
+                title: nextLesson.lesson.title,
+                unitId: nextLesson.unitId,
+                lessonId: nextLesson.lesson.id,
+                filter: "all"
+              };
+              render3();
+            }
+          } : void 0,
           callbacks: {
             onRecordReview: recordReview,
             onUpdateItemMeta: updateItemMeta,
@@ -31391,7 +32623,7 @@ Please report this to https://github.com/markedjs/marked.`;
             </div>
             <div class="study-btn-group">
               <button type="button" class="taro-btn" data-toggle-sound title="Toggle study sound effects">
-                ${soundOn ? "Sound: On" : "Sound: Off"}
+                ${soundOn ? `Sound: ${soundEngine.theme[0].toUpperCase()}${soundEngine.theme.slice(1)}` : "Sound: Off"}
               </button>
               <button type="button" class="taro-btn" data-open-io>Import / Export</button>
               ${canEdit ? `<button type="button" class="taro-btn" data-open-settings>Settings</button>` : ""}
@@ -31399,7 +32631,7 @@ Please report this to https://github.com/markedjs/marked.`;
           </div>
         </header>
 
-        <nav class="study-tabs" role="tablist">
+        <nav class="study-tabs study-no-print" role="tablist">
           <button type="button" class="study-tab${activeTab === "path" ? " is-active" : ""}" data-tab="path">Path</button>
           <button type="button" class="study-tab${activeTab === "guide" ? " is-active" : ""}" data-tab="guide">Study Guide</button>
           <button type="button" class="study-tab${activeTab === "cram" ? " is-active" : ""}" data-tab="cram">Cram &amp; Search</button>
@@ -31436,7 +32668,7 @@ Please report this to https://github.com/markedjs/marked.`;
       });
       const mount = root.querySelector("[data-main-mount]");
       if (activeTab === "path") {
-        renderPathTab(mount);
+        renderPathTab(mount, glossary);
       } else if (activeTab === "guide") {
         renderStudyGuideView(mount, { taro, mod, glossary });
       } else if (activeTab === "cram") {

@@ -5,12 +5,13 @@ import type {
   MasteryTier,
   StudyDailyActivity,
   StudyGlossaryTerm,
+  StudyLesson,
   StudyModule,
   StudyProfile,
   StudyProgress,
   WorkspaceStudyModuleSummary,
 } from './types';
-import { createSampleBundle } from './importer';
+import { createSampleBundle, STUDY_COLOR_PALETTE } from './importer';
 import {
   buildHeatmapDays,
   DAILY_QUESTS,
@@ -18,9 +19,11 @@ import {
   getTodayActivity,
   isQuestRequirementMet,
 } from './profile';
-import { ensureTooltipListeners, escapeHtml } from './rich';
-import { soundEngine } from './sound';
+import { ensureTooltipListeners, escapeHtml, renderRichHtml } from './rich';
+import { soundEngine, type SoundTheme } from './sound';
+import { TIER_LABELS, TIER_RING_COLORS } from './juice';
 import {
+  buildWeakAreasPrompt,
   collectLessonNotesMap,
   collectModuleGlossary,
   collectModuleItems,
@@ -60,15 +63,9 @@ import {
 import { renderCramView, renderStudyGuideView } from './guideAndCram';
 import { renderImportExportView, renderLessonEditorView, renderModuleSettingsView } from './editors';
 
-const TIER_LABEL: Record<MasteryTier, string> = {
-  unstarted: 'Unstarted',
-  bronze: 'Bronze',
-  silver: 'Silver',
-  gold: 'Gold',
-  crowned: 'Mastered',
-};
-
 type ActiveTab = 'path' | 'guide' | 'cram' | 'overview';
+type PathLayoutMode = 'path' | 'grid';
+
 type SubView =
   | { kind: 'main' }
   | { kind: 'import_export' }
@@ -115,7 +112,23 @@ type SubView =
       lessonNotesById: Record<string, LessonNotesEntry>;
     }
   | { kind: 'mock_exam'; title: string; unitId?: string; unitIds?: string[]; tag?: string }
-  | { kind: 'lesson_guide'; unitId: string; lessonId: string };
+  | { kind: 'lesson_guide'; unitId: string; lessonId?: string };
+
+const PATH_OFFSETS = [0, 46, 72, 46, 0, -46, -72, -46];
+
+function getNodeOffsetPx(index: number): number {
+  return PATH_OFFSETS[index % PATH_OFFSETS.length];
+}
+
+function tierIconSvg(tier: MasteryTier): string {
+  if (tier === 'crowned') {
+    return `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 18h20l-2-11-5 5-3-7-3 7-5-5-2 11z"/></svg>`;
+  }
+  if (tier === 'gold' || tier === 'silver') {
+    return `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+  }
+  return `<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`;
+}
 
 export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSdk): Promise<void> {
   ensureTooltipListeners();
@@ -130,7 +143,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   let launcherUnitIds = new Set<string>();
   let launcherTag = '';
   let launcherOrder: 'smart' | 'random' = 'smart';
-  let launcherLimit = 15;
+  let launcherLimit = 12;
   let mod: StudyModule = parseModuleFromDocData(itemId, null, itemTitle);
   let progressMap: Record<string, StudyProgress> = {};
   let profile: StudyProfile = defaultStudyProfile(dailyGoal);
@@ -139,6 +152,30 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   let activeTab: ActiveTab = 'path';
   let subView: SubView = { kind: 'main' };
   let cleanupSubView: (() => void) | null = null;
+
+  // Path UX state (1-1 parity with built-in ModulePathView)
+  let pathLayout: PathLayoutMode = 'path';
+  let activeLessonId: string | null = null;
+  let cheatSheetLessonId: string | null = null;
+  let directoryOpen = false;
+  let directoryFilter = '';
+  let collapsedUnits = new Set<string>();
+
+  try {
+    const savedLayout = localStorage.getItem('taro_study_path_layout');
+    if (savedLayout === 'grid' || savedLayout === 'path') pathLayout = savedLayout;
+    const rawCollapsed = localStorage.getItem(`taro_study_collapsed_${itemId}`);
+    if (rawCollapsed) {
+      const parsed = JSON.parse(rawCollapsed);
+      if (Array.isArray(parsed)) collapsedUnits = new Set(parsed.filter((x) => typeof x === 'string'));
+    }
+  } catch {}
+
+  const persistCollapsed = () => {
+    try {
+      localStorage.setItem(`taro_study_collapsed_${itemId}`, JSON.stringify([...collapsedUnits]));
+    } catch {}
+  };
 
   const syncSettings = async () => {
     const cfg = await taro.config.getUser().catch(() => ({}));
@@ -202,6 +239,22 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     render();
   };
 
+  const findNextSuggestedLesson = (currentLessonId?: string): { unitId: string; lesson: StudyLesson } | null => {
+    const flat: Array<{ unitId: string; lesson: StudyLesson }> = [];
+    for (const u of mod.units) {
+      for (const l of u.lessons) flat.push({ unitId: u.id, lesson: l });
+    }
+    if (flat.length === 0) return null;
+    if (currentLessonId) {
+      const idx = flat.findIndex((x) => x.lesson.id === currentLessonId);
+      if (idx >= 0 && idx + 1 < flat.length) return flat[idx + 1];
+    }
+    // Otherwise pick first lesson with due items or lowest mastery
+    const withDue = flat.find((x) => getLessonMastery(x.lesson, progressMap).dueItems > 0);
+    if (withDue) return withDue;
+    return flat.find((x) => getLessonMastery(x.lesson, progressMap).masteryPct < 90) || null;
+  };
+
   const renderEmbeddedCard = () => {
     const mastery = getModuleMastery(mod, progressMap);
     const totals = countModuleTotals(mod);
@@ -243,7 +296,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           <div class="study-stat-row">
             <div class="study-stat-box"><div class="study-stat-num">${profile.streak_count}d</div><div class="study-stat-label">Streak (best ${profile.longest_streak}d)</div></div>
             <div class="study-stat-box"><div class="study-stat-num">${profile.streak_freezes}</div><div class="study-stat-label">Streak freezes</div></div>
-            <div class="study-stat-box"><div class="study-stat-num">${level.title}</div><div class="study-stat-label">${profile.xp_total} total XP</div></div>
+            <div class="study-stat-box"><div class="study-stat-num">Lv.${level.level} · ${level.title}</div><div class="study-stat-label">${profile.xp_total} total XP</div></div>
             <div class="study-stat-box"><div class="study-stat-num">${totalDueAll}</div><div class="study-stat-label">Due across workspace</div></div>
           </div>
           <div class="study-goal-bar-wrap">
@@ -262,6 +315,20 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
               </div>
             </div>
             <div class="study-progress-track"><div class="study-progress-fill" style="width:${goalPct}%"></div></div>
+          </div>
+          <div class="study-sound-bar">
+            <span class="taro-muted" style="font-size:12px;font-weight:600">Audio feedback</span>
+            <div class="study-sound-controls">
+              <select class="taro-input study-select study-limit-select" aria-label="Sound theme" data-sound-theme>
+                <option value="chime" ${soundEngine.theme === 'chime' ? 'selected' : ''}>Theme: Chime</option>
+                <option value="arcade" ${soundEngine.theme === 'arcade' ? 'selected' : ''}>Theme: Arcade</option>
+                <option value="bubble" ${soundEngine.theme === 'bubble' ? 'selected' : ''}>Theme: Bubble</option>
+              </select>
+              <label class="study-volume-wrap" title="Sound volume">
+                <span>Vol</span>
+                <input type="range" min="0" max="100" value="${Math.round(soundEngine.volume * 100)}" data-sound-volume />
+              </label>
+            </div>
           </div>
           ${
             totalDueAll > 0
@@ -350,17 +417,30 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       render();
     });
 
+    mount.querySelector<HTMLSelectElement>('[data-sound-theme]')?.addEventListener('change', (e) => {
+      const theme = (e.target as HTMLSelectElement).value as SoundTheme;
+      soundEngine.setTheme(theme);
+      soundEngine.playCorrect(2);
+    });
+
+    mount.querySelector<HTMLInputElement>('[data-sound-volume]')?.addEventListener('input', (e) => {
+      const pct = Number((e.target as HTMLInputElement).value);
+      soundEngine.setVolume(pct / 100);
+    });
+    mount.querySelector<HTMLInputElement>('[data-sound-volume]')?.addEventListener('change', () => {
+      soundEngine.playSelect();
+    });
+
     mount.querySelector('[data-review-all-due-q]')?.addEventListener('click', async () => {
-      const pool = await loadWorkspaceDuePool(taro);
-      if (pool.dueQuestions.length === 0) {
+      const pool = await loadWorkspaceDuePool(taro, 25);
+      if (pool.questions.length === 0) {
         await taro.ui.toast('No due questions across workspace modules', 'info');
         return;
       }
-      const queue = prioritizeItems(pool.dueQuestions, pool.progressByItemId, 'smart').slice(0, 20);
       subView = {
         kind: 'cross_quest',
-        title: 'Workspace Due Review',
-        questions: queue,
+        title: `All Workspace Modules: Due Questions (${pool.questions.length})`,
+        questions: pool.questions,
         progressByItemId: pool.progressByItemId,
         moduleIdByItemId: pool.moduleIdByItemId,
         glossary: pool.glossary,
@@ -370,16 +450,15 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     });
 
     mount.querySelector('[data-review-all-due-fc]')?.addEventListener('click', async () => {
-      const pool = await loadWorkspaceDuePool(taro);
-      if (pool.dueFlashcards.length === 0) {
+      const pool = await loadWorkspaceDuePool(taro, 25);
+      if (pool.flashcards.length === 0) {
         await taro.ui.toast('No due flashcards across workspace modules', 'info');
         return;
       }
-      const queue = prioritizeItems(pool.dueFlashcards, pool.progressByItemId, 'smart').slice(0, 25);
       subView = {
         kind: 'cross_flashcards',
-        title: 'Workspace Due Flashcards',
-        cards: queue,
+        title: `All Workspace Modules: Due Flashcards (${pool.flashcards.length})`,
+        cards: pool.flashcards,
         progressByItemId: pool.progressByItemId,
         moduleIdByItemId: pool.moduleIdByItemId,
         glossary: pool.glossary,
@@ -392,31 +471,89 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       btn.addEventListener('click', async () => {
         const qId = btn.dataset.claimQuest || '';
         const res = await claimQuestAndSave(taro, qId, dailyGoal);
-        if (res.claimed) {
-          profile = res.profile;
-          activityMap = res.activityMap;
-          soundEngine.playCorrect(4);
-          await taro.ui.toast(`Claimed +${res.rewardXp} XP`, 'success');
-          render();
+        profile = res.profile;
+        activityMap = res.activityMap;
+        if (res.rewardXp > 0) {
+          soundEngine.playTierUp();
+          await taro.ui.toast(`Claimed +${res.rewardXp} XP!`, 'success');
         }
+        render();
       });
     });
 
     mount.querySelector('[data-new-ws-mod]')?.addEventListener('click', async () => {
-      const created = await taro.workspace.createItem({ kind: STUDY_ITEM_KIND, title: 'New Study Module' });
+      const created = await taro.workspace.createItem({
+        kind: STUDY_ITEM_KIND,
+        title: 'New Study Module',
+      });
       await taro.ui.openItem(created.id);
     });
+
     mount.querySelectorAll<HTMLButtonElement>('[data-open-ws-mod]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const id = btn.dataset.openWsMod;
-        if (id && id !== itemId) void taro.ui.openItem(id);
+        const target = btn.dataset.openWsMod;
+        if (target && target !== itemId) void taro.ui.openItem(target);
       });
     });
   };
 
-  const renderPathTab = (mount: HTMLElement) => {
+  const renderLessonPathCardHtml = (
+    unitId: string,
+    unitColor: string,
+    lesson: StudyLesson,
+    glossary: StudyGlossaryTerm[]
+  ): string => {
+    const lStats = getLessonMastery(lesson, progressMap);
+    const playableQs = lesson.questions.length > 0 || lesson.flashcards.length >= 2;
+    const hasCheat = Boolean(lesson.summary_md?.trim());
+    const showCheat = cheatSheetLessonId === lesson.id;
+
+    return `
+      <div class="study-path-card animate-pop-in">
+        <div class="study-path-card-head">
+          <div class="study-path-card-titles">
+            <div class="study-path-card-badges">
+              <span class="study-tier-pill is-${lStats.tier}">${TIER_LABELS[lStats.tier]} · ${lStats.masteryPct}%</span>
+              ${lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-ready-badge">Ready to review</span>` : ''}
+            </div>
+            <h4 class="study-path-card-title">${escapeHtml(lesson.title)}</h4>
+            ${lesson.subtitle ? `<p class="study-path-card-sub taro-muted">${escapeHtml(lesson.subtitle)}</p>` : ''}
+          </div>
+          ${
+            canEdit
+              ? `<button type="button" class="study-icon-btn" data-les-edit="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}" title="Inspect or edit cards and questions">Edit</button>`
+              : ''
+          }
+        </div>
+        <div class="study-path-card-counts taro-muted">
+          <span>${lesson.questions.length} questions</span>
+          <span>·</span>
+          <span>${lesson.flashcards.length} flashcards</span>
+          ${(lesson.glossary?.length || 0) > 0 ? `<span>·</span><span>${lesson.glossary!.length} terms</span>` : ''}
+        </div>
+        <div class="study-path-card-actions">
+          <button type="button" class="study-card-act-btn is-notes" data-les-guide="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}">Notes</button>
+          <button type="button" class="study-card-act-btn is-cards" data-les-cards="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}" ${lesson.flashcards.length === 0 ? 'disabled' : ''}>Flashcards</button>
+          <button type="button" class="study-card-act-btn is-quiz" style="--unit-accent:${escapeHtml(unitColor)}" data-les-quest="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}" ${playableQs ? '' : 'disabled'}>Quiz</button>
+        </div>
+        ${
+          hasCheat
+            ? `<button type="button" class="study-cheat-toggle" data-toggle-cheat="${escapeHtml(lesson.id)}">
+                ${showCheat ? 'Hide cheat sheet preview ▲' : 'Peek at cheat sheet ▼'}
+              </button>
+              ${
+                showCheat
+                  ? `<div class="study-inline-cheat study-prose">${renderRichHtml(lesson.summary_md || '', { inline: false, glossary })}</div>`
+                  : ''
+              }`
+            : ''
+        }
+      </div>
+    `;
+  };
+
+  const renderPathTab = (mount: HTMLElement, glossary: StudyGlossaryTerm[]) => {
     const totals = countModuleTotals(mod);
-    // Drop any selected unit IDs that no longer exist
     const validUnitIds = new Set(mod.units.map((u) => u.id));
     for (const id of Array.from(launcherUnitIds)) {
       if (!validUnitIds.has(id)) launcherUnitIds.delete(id);
@@ -462,6 +599,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           id: makeId('unit'),
           slug: 'unit-1',
           title: 'Unit 1',
+          color: STUDY_COLOR_PALETTE[0],
           position: 0,
           lessons: [
             {
@@ -482,18 +620,29 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       return;
     }
 
+    const allFolded = mod.units.length > 0 && mod.units.every((u) => collapsedUnits.has(u.id));
+    const dirFilterLower = directoryFilter.trim().toLowerCase();
+    const filteredDirUnits = mod.units
+      .map((u) => {
+        const matchedLessons = u.lessons.filter(
+          (l) =>
+            !dirFilterLower ||
+            u.title.toLowerCase().includes(dirFilterLower) ||
+            l.title.toLowerCase().includes(dirFilterLower) ||
+            (l.subtitle || '').toLowerCase().includes(dirFilterLower)
+        );
+        return { unit: u, lessons: matchedLessons };
+      })
+      .filter((x) => !dirFilterLower || x.lessons.length > 0 || x.unit.title.toLowerCase().includes(dirFilterLower));
+
     mount.innerHTML = `
       <div class="study-launcher taro-card">
-        <div class="study-launcher-head">
-          <div>
-            <strong>Practice Launcher</strong>
-            <span class="taro-muted"> · ${totals.units} units · ${totals.lessons} lessons · ${totals.flashcards} cards · ${totals.questions} questions</span>
+        <div class="study-launcher-top">
+          <div class="study-seg-group" role="group" aria-label="Practice order">
+            <button type="button" class="study-seg-btn${launcherOrder === 'smart' ? ' is-active' : ''}" data-launcher-order-btn="smart">Due &amp; weak</button>
+            <button type="button" class="study-seg-btn${launcherOrder === 'random' ? ' is-active' : ''}" data-launcher-order-btn="random">Random</button>
           </div>
-          <div class="study-launcher-filters">
-            <select class="taro-input study-select study-limit-select" aria-label="Question order" data-launcher-order>
-              <option value="smart" ${launcherOrder === 'smart' ? 'selected' : ''}>Smart order</option>
-              <option value="random" ${launcherOrder === 'random' ? 'selected' : ''}>Random order</option>
-            </select>
+          <div class="study-launcher-right-controls">
             ${
               availableTags.length > 0
                 ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by tag" data-launcher-tag>
@@ -504,12 +653,15 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
                   </select>`
                 : ''
             }
-            <select class="taro-input study-select study-limit-select" aria-label="Session length" data-launcher-limit>
-              <option value="10" ${launcherLimit === 10 ? 'selected' : ''}>10 items</option>
-              <option value="15" ${launcherLimit === 15 ? 'selected' : ''}>15 items</option>
-              <option value="25" ${launcherLimit === 25 ? 'selected' : ''}>25 items</option>
-              <option value="0" ${launcherLimit === 0 ? 'selected' : ''}>All items</option>
-            </select>
+            <div class="study-length-pills" role="group" aria-label="Session length">
+              <span class="taro-muted" style="font-size:11px;font-weight:600">Length</span>
+              ${[8, 12, 20, 0]
+                .map(
+                  (n) =>
+                    `<button type="button" class="study-len-btn${launcherLimit === n ? ' is-active' : ''}" data-launcher-len="${n}">${n === 0 ? 'All' : n}</button>`
+                )
+                .join('')}
+            </div>
           </div>
         </div>
         ${
@@ -517,90 +669,215 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
             ? `<div class="study-launcher-units">
                 <button type="button" class="study-filter-pill${selectedUnitList.length === 0 ? ' is-active' : ''}" data-unit-chip="all">All units</button>
                 ${mod.units
-                  .map(
-                    (u) =>
-                      `<button type="button" class="study-filter-pill${launcherUnitIds.has(u.id) ? ' is-active' : ''}" data-unit-chip="${escapeHtml(u.id)}">${escapeHtml(u.title)}</button>`
-                  )
+                  .map((u, uIdx) => {
+                    const uColor = u.color || STUDY_COLOR_PALETTE[uIdx % STUDY_COLOR_PALETTE.length];
+                    return `<button type="button" class="study-filter-pill${launcherUnitIds.has(u.id) ? ' is-active' : ''}" data-unit-chip="${escapeHtml(u.id)}">
+                      <span class="study-color-dot" style="background:${escapeHtml(uColor)};width:7px;height:7px"></span>
+                      ${escapeHtml(u.title)}
+                    </button>`;
+                  })
                   .join('')}
               </div>`
             : ''
         }
         <div class="study-btn-group">
-          <button type="button" class="taro-btn taro-btn-primary" data-launch-quest="all" ${questions.length === 0 ? 'disabled' : ''}>Smart Quest (${questions.length})</button>
-          <button type="button" class="taro-btn" data-launch-quest="due" ${dueQs.length === 0 ? 'disabled' : ''}>Due Only (${dueQs.length})</button>
-          <button type="button" class="taro-btn" data-launch-quest="weak" ${weakQs.length === 0 ? 'disabled' : ''}>Weak Spots (${weakQs.length})</button>
-          <button type="button" class="taro-btn" data-launch-quest="starred" ${starredQs.length === 0 ? 'disabled' : ''}>Starred (${starredQs.length})</button>
-          <button type="button" class="taro-btn" data-launch-cards="all" ${flashcards.length === 0 ? 'disabled' : ''}>Flashcards (${flashcards.length})</button>
-          <button type="button" class="taro-btn" data-launch-exam ${questions.length === 0 ? 'disabled' : ''}>Timed Mock Exam</button>
+          <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-quest="all" ${questions.length === 0 ? 'disabled' : ''}>Smart Quest (${questions.length})</button>
+          <button type="button" class="taro-btn study-btn-pop" data-launch-cards="all" ${flashcards.length === 0 ? 'disabled' : ''}>Flashcards (${flashcards.length})</button>
+          <button type="button" class="taro-btn study-btn-pop" data-launch-exam ${questions.length === 0 ? 'disabled' : ''}>Mock Exam</button>
+          ${dueQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="due">Due (${dueQs.length})</button>` : ''}
+          ${weakQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="weak">Weak Spots (${weakQs.length})</button>` : ''}
+          ${starredQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="starred">Starred (${starredQs.length})</button>` : ''}
+          ${weakQs.length > 0 ? `<button type="button" class="taro-btn" data-copy-weak-inline title="Copy an AI prompt targeting your weak areas">AI Weak-Spot Prompt</button>` : ''}
         </div>
       </div>
 
+      <!-- Lecture Directory & Quick-Jump Bar -->
+      <div class="study-dir-bar taro-card">
+        <div class="study-dir-top">
+          <div class="study-dir-left">
+            <button type="button" class="taro-btn${directoryOpen ? ' taro-btn-primary' : ''}" data-toggle-dir>
+              Directory (${mod.units.length}/${totals.lessons})
+            </button>
+            <button type="button" class="taro-btn" data-open-cram>Find term...</button>
+          </div>
+          <div class="study-dir-right">
+            <div class="study-seg-group" role="group" aria-label="Layout mode">
+              <button type="button" class="study-seg-btn${pathLayout === 'path' ? ' is-active' : ''}" data-layout-mode="path">Path</button>
+              <button type="button" class="study-seg-btn${pathLayout === 'grid' ? ' is-active' : ''}" data-layout-mode="grid">Grid</button>
+            </div>
+            <button type="button" class="taro-btn" data-toggle-fold-all>${allFolded ? 'Expand all' : 'Fold all'}</button>
+          </div>
+        </div>
+        <div class="study-quickjump-pills">
+          ${mod.units
+            .map((u, uIdx) => {
+              const uColor = u.color || STUDY_COLOR_PALETTE[uIdx % STUDY_COLOR_PALETTE.length];
+              const uStat = getUnitMastery(u, progressMap);
+              const folded = collapsedUnits.has(u.id);
+              const shortLabel = u.title.replace(/^Lecture\s+0?(\d+)\s*:\s*/i, 'L$1: ');
+              return `<button type="button" class="study-jump-pill${folded ? ' is-folded' : ''}" data-jump-unit="${escapeHtml(u.id)}" title="Jump to ${escapeHtml(u.title)}">
+                <span class="study-color-dot" style="background:${escapeHtml(uColor)};width:8px;height:8px"></span>
+                <span class="study-jump-pill-text">${escapeHtml(shortLabel)}</span>
+                ${uStat.masteryPct > 0 ? `<span class="study-jump-pct">${uStat.masteryPct}%</span>` : ''}
+              </button>`;
+            })
+            .join('')}
+        </div>
+        ${
+          directoryOpen
+            ? `<div class="study-dir-drawer">
+                <input type="search" class="taro-input" placeholder="Filter units or lessons..." value="${escapeHtml(directoryFilter)}" data-dir-search />
+                <div class="study-dir-list">
+                  ${
+                    filteredDirUnits.length === 0
+                      ? `<div class="taro-muted" style="font-size:12px">No matching lessons.</div>`
+                      : filteredDirUnits
+                          .map(({ unit: u, lessons }) => {
+                            const uIdx = mod.units.findIndex((x) => x.id === u.id);
+                            const uColor = u.color || STUDY_COLOR_PALETTE[Math.max(0, uIdx) % STUDY_COLOR_PALETTE.length];
+                            return `<div class="study-dir-unit-group">
+                              <div class="study-dir-unit-head">
+                                <span class="study-color-dot" style="background:${escapeHtml(uColor)};width:8px;height:8px"></span>
+                                <strong>${escapeHtml(u.title)}</strong>
+                              </div>
+                              <div class="study-dir-lesson-chips">
+                                ${lessons
+                                  .map((l) => {
+                                    const ls = getLessonMastery(l, progressMap);
+                                    return `<button type="button" class="study-dir-lesson-btn" data-jump-lesson="${escapeHtml(u.id)}|${escapeHtml(l.id)}">
+                                      ${escapeHtml(l.title)}${ls.masteryPct > 0 ? ` (${ls.masteryPct}%)` : ''}
+                                    </button>`;
+                                  })
+                                  .join('')}
+                              </div>
+                            </div>`;
+                          })
+                          .join('')
+                  }
+                </div>
+              </div>`
+            : ''
+        }
+      </div>
+
+      <!-- Units & Winding Lesson Path (or Grid) -->
       <div class="study-units-list">
         ${mod.units
-          .map((unit) => {
+          .map((unit, uIdx) => {
             const uStats = getUnitMastery(unit, progressMap);
-            const uColor = unit.color || mod.color;
-            return `<section class="study-unit-block taro-card">
-              <div class="study-unit-head">
-                <div class="study-unit-title-wrap">
-                  <span class="study-color-dot" style="background:${escapeHtml(uColor)}"></span>
-                  <div>
-                    <h3 class="study-unit-title">${escapeHtml(unit.title)}</h3>
-                    ${unit.description ? `<div class="taro-muted">${escapeHtml(unit.description)}</div>` : ''}
+            const uColor = unit.color || STUDY_COLOR_PALETTE[uIdx % STUDY_COLOR_PALETTE.length];
+            const isFolded = collapsedUnits.has(unit.id);
+
+            return `<section class="study-unit-section" id="study-unit-${escapeHtml(unit.id)}">
+              <div class="study-color-banner" style="background-color:${escapeHtml(uColor)}">
+                <div class="study-banner-left">
+                  <button type="button" class="study-banner-fold-btn" data-fold-unit="${escapeHtml(unit.id)}" title="${isFolded ? 'Expand unit' : 'Collapse unit'}">
+                    ${isFolded ? '▸' : '▾'}
+                  </button>
+                  <div class="study-banner-titles">
+                    <div class="study-banner-kicker">UNIT ${uIdx + 1} · ${unit.lessons.length} ${unit.lessons.length === 1 ? 'LESSON' : 'LESSONS'} · ${uStats.masteryPct}% MASTERED</div>
+                    <h3 class="study-banner-title">${escapeHtml(unit.title)}</h3>
+                    ${unit.description ? `<p class="study-banner-desc">${escapeHtml(unit.description)}</p>` : ''}
                   </div>
                 </div>
-                <div class="study-unit-actions">
-                  <span class="study-badge">${uStats.masteryPct}% · ${uStats.dueItems} due</span>
-                  <button type="button" class="taro-btn" data-unit-quest="${escapeHtml(unit.id)}">Practice unit</button>
-                  ${canEdit ? `<button type="button" class="taro-btn" data-add-lesson="${escapeHtml(unit.id)}">+ Lesson</button>` : ''}
+                <div class="study-banner-actions">
+                  <button type="button" class="study-banner-btn" data-unit-guide="${escapeHtml(unit.id)}" ${unit.lessons.length === 0 ? 'disabled' : ''}>Notes</button>
+                  <button type="button" class="study-banner-btn" data-unit-quest="${escapeHtml(unit.id)}" ${uStats.totalItems === 0 ? 'disabled' : ''}>Practice</button>
+                  ${canEdit ? `<button type="button" class="study-banner-btn" data-add-lesson="${escapeHtml(unit.id)}">+ Lesson</button>` : ''}
                 </div>
               </div>
-              <div class="study-lessons-grid">
-                ${
-                  unit.lessons.length === 0
-                    ? `<div class="taro-muted">No lessons in this unit yet.</div>`
-                    : unit.lessons
-                        .map((lesson) => {
-                          const lStats = getLessonMastery(lesson, progressMap);
-                          const playableQs = lesson.questions.length > 0 || lesson.flashcards.length >= 2;
-                          return `<div class="study-lesson-card">
-                            <div class="study-lesson-top">
-                              <div>
-                                <div class="study-lesson-title">${escapeHtml(lesson.title)}</div>
-                                ${lesson.subtitle ? `<div class="study-lesson-sub taro-muted">${escapeHtml(lesson.subtitle)}</div>` : ''}
-                              </div>
-                              <span class="study-tier-pill is-${lStats.tier}">${TIER_LABEL[lStats.tier]} · ${lStats.masteryPct}%</span>
-                            </div>
-                            <div class="study-progress-track"><div class="study-progress-fill" style="width:${lStats.masteryPct}%;background:${escapeHtml(uColor)}"></div></div>
-                            <div class="study-lesson-meta taro-muted">
-                              <span>${lesson.flashcards.length} cards · ${lesson.questions.length} Qs · ${lStats.dueItems} due</span>
-                            </div>
-                            <div class="study-lesson-actions">
-                              <button type="button" class="taro-btn taro-btn-primary" data-les-quest="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" ${playableQs ? '' : 'disabled'}>Quest</button>
-                              <button type="button" class="taro-btn" data-les-cards="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" ${lesson.flashcards.length === 0 ? 'disabled' : ''}>Cards</button>
-                              <button type="button" class="taro-btn" data-les-guide="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}">Notes</button>
-                              ${canEdit ? `<button type="button" class="taro-btn" data-les-edit="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}">Edit</button>` : ''}
-                            </div>
-                          </div>`;
-                        })
-                        .join('')
-                }
-              </div>
+
+              ${
+                isFolded
+                  ? ''
+                  : unit.lessons.length === 0
+                    ? `<div class="taro-card taro-muted" style="text-align:center;padding:20px">No lessons in this unit yet.</div>`
+                    : pathLayout === 'path'
+                      ? `<div class="study-winding-path">
+                          ${unit.lessons
+                            .map((lesson, lIdx) => {
+                              const lStats = getLessonMastery(lesson, progressMap);
+                              const isOpen = activeLessonId === lesson.id;
+                              const ringColor = TIER_RING_COLORS[lStats.tier];
+                              const circ = 2 * Math.PI * 36;
+                              const dashOffset = circ * (1 - lStats.masteryPct / 100);
+                              const offsetPx = getNodeOffsetPx(lIdx);
+                              const started = lStats.tier !== 'unstarted';
+                              return `<div class="study-path-step" id="study-lesson-${escapeHtml(lesson.id)}">
+                                <div class="study-node-wrap" style="--node-offset:${offsetPx}px">
+                                  <button type="button" class="study-node-btn${isOpen ? ' is-open' : ''}" data-select-node="${escapeHtml(lesson.id)}">
+                                    <span class="study-node-ring-box">
+                                      <svg class="study-node-svg" viewBox="0 0 84 84">
+                                        <circle cx="42" cy="42" r="36" fill="none" stroke="var(--taro-border)" stroke-width="5.5" opacity="0.55" />
+                                        <circle cx="42" cy="42" r="36" fill="none" stroke="${ringColor}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}" />
+                                      </svg>
+                                      <span class="study-node-core${started ? ' is-started' : ''}" style="${started ? `background:${escapeHtml(uColor)};color:#fff` : ''}">
+                                        ${tierIconSvg(lStats.tier)}
+                                      </span>
+                                      ${lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-node-due-dot" title="${lStats.dueItems} due"></span>` : ''}
+                                    </span>
+                                    <span class="study-node-label">${escapeHtml(lesson.title)}</span>
+                                    <span class="study-node-sub">
+                                      <span class="study-tier-mini is-${lStats.tier}">${TIER_LABELS[lStats.tier]}</span>
+                                      ${lStats.masteryPct > 0 ? `<span>${lStats.masteryPct}%</span>` : ''}
+                                    </span>
+                                  </button>
+                                </div>
+                                ${isOpen ? renderLessonPathCardHtml(unit.id, uColor, lesson, glossary) : ''}
+                              </div>`;
+                            })
+                            .join('')}
+                        </div>`
+                      : `<div class="study-lessons-grid">
+                          ${unit.lessons
+                            .map((lesson) => {
+                              const lStats = getLessonMastery(lesson, progressMap);
+                              const playableQs = lesson.questions.length > 0 || lesson.flashcards.length >= 2;
+                              return `<div class="study-lesson-card" id="study-lesson-${escapeHtml(lesson.id)}">
+                                <div class="study-lesson-top">
+                                  <div>
+                                    <div class="study-lesson-title">${escapeHtml(lesson.title)}</div>
+                                    ${lesson.subtitle ? `<div class="study-lesson-sub taro-muted">${escapeHtml(lesson.subtitle)}</div>` : ''}
+                                  </div>
+                                  <span class="study-tier-pill is-${lStats.tier}">${TIER_LABELS[lStats.tier]} · ${lStats.masteryPct}%</span>
+                                </div>
+                                <div class="study-progress-track"><div class="study-progress-fill" style="width:${lStats.masteryPct}%;background:${escapeHtml(uColor)}"></div></div>
+                                <div class="study-lesson-meta taro-muted">
+                                  <span>${lesson.flashcards.length} cards · ${lesson.questions.length} Qs · ${lStats.dueItems} due</span>
+                                </div>
+                                <div class="study-lesson-actions">
+                                  <button type="button" class="taro-btn taro-btn-primary" data-les-quest="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" ${playableQs ? '' : 'disabled'}>Quest</button>
+                                  <button type="button" class="taro-btn" data-les-cards="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" ${lesson.flashcards.length === 0 ? 'disabled' : ''}>Cards</button>
+                                  <button type="button" class="taro-btn" data-les-guide="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}">Notes</button>
+                                  ${canEdit ? `<button type="button" class="taro-btn" data-les-edit="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}">Edit</button>` : ''}
+                                </div>
+                              </div>`;
+                            })
+                            .join('')}
+                        </div>`
+              }
             </section>`;
           })
           .join('')}
       </div>
     `;
 
-    mount.querySelector<HTMLSelectElement>('[data-launcher-order]')?.addEventListener('change', (e) => {
-      launcherOrder = (e.target as HTMLSelectElement).value === 'random' ? 'random' : 'smart';
+    // Launcher controls
+    mount.querySelectorAll<HTMLButtonElement>('[data-launcher-order-btn]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        launcherOrder = btn.dataset.launcherOrderBtn === 'random' ? 'random' : 'smart';
+        render();
+      });
     });
     mount.querySelector<HTMLSelectElement>('[data-launcher-tag]')?.addEventListener('change', (e) => {
       launcherTag = (e.target as HTMLSelectElement).value;
       render();
     });
-    mount.querySelector<HTMLSelectElement>('[data-launcher-limit]')?.addEventListener('change', (e) => {
-      launcherLimit = Number((e.target as HTMLSelectElement).value) || 0;
+    mount.querySelectorAll<HTMLButtonElement>('[data-launcher-len]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        launcherLimit = Number(btn.dataset.launcherLen) || 0;
+        render();
+      });
     });
     mount.querySelectorAll<HTMLButtonElement>('[data-unit-chip]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -612,6 +889,99 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         } else {
           launcherUnitIds.add(val);
         }
+        render();
+      });
+    });
+    mount.querySelector('[data-copy-weak-inline]')?.addEventListener('click', async () => {
+      const { prompt, count } = buildWeakAreasPrompt(mod, progressMap);
+      const res = await taro.ui.copyText(prompt);
+      await taro.ui.toast(
+        res.ok ? `Copied Weak Areas Prompt (${count} item${count === 1 ? '' : 's'})` : 'Could not copy prompt',
+        res.ok ? 'success' : 'error'
+      );
+    });
+
+    // Directory & layout controls
+    mount.querySelector('[data-toggle-dir]')?.addEventListener('click', () => {
+      directoryOpen = !directoryOpen;
+      render();
+    });
+    mount.querySelector('[data-open-cram]')?.addEventListener('click', () => {
+      activeTab = 'cram';
+      render();
+    });
+    mount.querySelectorAll<HTMLButtonElement>('[data-layout-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        pathLayout = btn.dataset.layoutMode === 'grid' ? 'grid' : 'path';
+        try {
+          localStorage.setItem('taro_study_path_layout', pathLayout);
+        } catch {}
+        render();
+      });
+    });
+    mount.querySelector('[data-toggle-fold-all]')?.addEventListener('click', () => {
+      if (allFolded) collapsedUnits.clear();
+      else collapsedUnits = new Set(mod.units.map((u) => u.id));
+      persistCollapsed();
+      render();
+    });
+    mount.querySelector<HTMLInputElement>('[data-dir-search]')?.addEventListener('input', (e) => {
+      directoryFilter = (e.target as HTMLInputElement).value;
+      render();
+      const inp = mount.querySelector<HTMLInputElement>('[data-dir-search]');
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+    });
+    mount.querySelectorAll<HTMLButtonElement>('[data-jump-unit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const uId = btn.dataset.jumpUnit || '';
+        if (collapsedUnits.has(uId)) {
+          collapsedUnits.delete(uId);
+          persistCollapsed();
+          render();
+        }
+        window.setTimeout(() => {
+          document.getElementById(`study-unit-${uId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 40);
+      });
+    });
+    mount.querySelectorAll<HTMLButtonElement>('[data-jump-lesson]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [uId, lId] = (btn.dataset.jumpLesson || '').split('|');
+        collapsedUnits.delete(uId);
+        persistCollapsed();
+        activeLessonId = lId;
+        directoryOpen = false;
+        render();
+        window.setTimeout(() => {
+          document.getElementById(`study-lesson-${lId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 50);
+      });
+    });
+    mount.querySelectorAll<HTMLButtonElement>('[data-fold-unit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const uId = btn.dataset.foldUnit || '';
+        if (collapsedUnits.has(uId)) collapsedUnits.delete(uId);
+        else collapsedUnits.add(uId);
+        persistCollapsed();
+        render();
+      });
+    });
+    mount.querySelectorAll<HTMLButtonElement>('[data-select-node]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const lId = btn.dataset.selectNode || '';
+        soundEngine.playSelect();
+        activeLessonId = activeLessonId === lId ? null : lId;
+        if (activeLessonId !== cheatSheetLessonId) cheatSheetLessonId = null;
+        render();
+      });
+    });
+    mount.querySelectorAll<HTMLButtonElement>('[data-toggle-cheat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const lId = btn.dataset.toggleCheat || '';
+        cheatSheetLessonId = cheatSheetLessonId === lId ? null : lId;
         render();
       });
     });
@@ -663,11 +1033,18 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       };
       render();
     });
+    mount.querySelectorAll<HTMLButtonElement>('[data-unit-guide]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const uId = btn.dataset.unitGuide || '';
+        subView = { kind: 'lesson_guide', unitId: uId };
+        render();
+      });
+    });
     mount.querySelectorAll<HTMLButtonElement>('[data-unit-quest]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const u = mod.units.find((x) => x.id === btn.dataset.unitQuest);
         if (!u) return;
-        subView = { kind: 'quest', title: u.title, unitId: u.id, filter: 'all' };
+        subView = { kind: 'quest', title: u.title, unitId: u.id, filter: 'all', limit: 12 };
         render();
       });
     });
@@ -796,31 +1173,50 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       return;
     }
     if (subView.kind === 'quest') {
+      const sv = subView;
       const { questions } = collectModuleItems(mod, {
-        unitId: subView.unitId,
-        unitIds: subView.unitIds,
-        lessonId: subView.lessonId,
-        tag: subView.tag,
+        unitId: sv.unitId,
+        unitIds: sv.unitIds,
+        lessonId: sv.lessonId,
+        tag: sv.tag,
         synthesizeIfEmpty: true,
       });
       let pool = questions;
-      if (subView.filter === 'due') pool = pool.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
-      else if (subView.filter === 'weak') pool = pool.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
-      else if (subView.filter === 'starred') pool = pool.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
+      if (sv.filter === 'due') pool = pool.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
+      else if (sv.filter === 'weak') pool = pool.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
+      else if (sv.filter === 'starred') pool = pool.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
 
-      const ordered = prioritizeItems(pool, progressMap, subView.order || 'smart');
-      const queue = subView.limit === 0 ? ordered : ordered.slice(0, subView.limit ?? 15);
+      const ordered = prioritizeItems(pool, progressMap, sv.order || 'smart');
+      const queue = sv.limit === 0 ? ordered : ordered.slice(0, sv.limit ?? 15);
       if (queue.length === 0) {
         void taro.ui.toast('No matching questions for this session', 'info');
         closeSubView();
         return;
       }
+      const nextLesson = findNextSuggestedLesson(sv.lessonId);
       cleanupSubView = renderQuestSession(root, {
-        title: subView.title,
+        title: sv.title,
         questions: queue,
         progressMap,
         glossary,
         lessonNotesById: collectLessonNotesMap(mod),
+        mod,
+        profileBefore: { ...profile },
+        nextLessonHint: nextLesson
+          ? {
+              label: `Next: ${nextLesson.lesson.title}`,
+              onLaunch: () => {
+                subView = {
+                  kind: 'quest',
+                  title: nextLesson.lesson.title,
+                  unitId: nextLesson.unitId,
+                  lessonId: nextLesson.lesson.id,
+                  filter: 'all',
+                };
+                render();
+              },
+            }
+          : undefined,
         callbacks: {
           onRecordReview: recordReview,
           onUpdateItemMeta: updateItemMeta,
@@ -837,6 +1233,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         progressMap: sv.progressByItemId,
         glossary: sv.glossary,
         lessonNotesById: sv.lessonNotesById,
+        profileBefore: { ...profile },
         callbacks: {
           onRecordReview: async (opts) => {
             const res = await persistCrossModuleReviewBatch(taro, {
@@ -872,6 +1269,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         progressMap: sv.progressByItemId,
         glossary: sv.glossary,
         lessonNotesById: sv.lessonNotesById,
+        profileBefore: { ...profile },
         callbacks: {
           onRecordReview: async (opts) => {
             const res = await persistCrossModuleReviewBatch(taro, {
@@ -900,29 +1298,49 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       return;
     }
     if (subView.kind === 'flashcards') {
+      const sv = subView;
       const { flashcards } = collectModuleItems(mod, {
-        unitId: subView.unitId,
-        unitIds: subView.unitIds,
-        lessonId: subView.lessonId,
-        tag: subView.tag,
+        unitId: sv.unitId,
+        unitIds: sv.unitIds,
+        lessonId: sv.lessonId,
+        tag: sv.tag,
       });
       let pool = flashcards;
-      if (subView.filter === 'due') pool = pool.filter((c) => isItemDue(progressMap[c.id]));
-      else if (subView.filter === 'starred') pool = pool.filter((c) => Boolean(progressMap[c.id]?.bookmarked));
+      if (sv.filter === 'due') pool = pool.filter((c) => isItemDue(progressMap[c.id]));
+      else if (sv.filter === 'starred') pool = pool.filter((c) => Boolean(progressMap[c.id]?.bookmarked));
 
-      const ordered = prioritizeItems(pool, progressMap, subView.order || 'smart');
-      const queue = subView.limit === 0 ? ordered : ordered.slice(0, subView.limit ?? 25);
+      const ordered = prioritizeItems(pool, progressMap, sv.order || 'smart');
+      const queue = sv.limit === 0 ? ordered : ordered.slice(0, sv.limit ?? 25);
       if (queue.length === 0) {
         void taro.ui.toast('No matching flashcards for this deck', 'info');
         closeSubView();
         return;
       }
+      const nextLesson = findNextSuggestedLesson(sv.lessonId);
       cleanupSubView = renderFlashcardSession(root, {
-        title: subView.title,
+        title: sv.title,
         cards: queue,
         progressMap,
         glossary,
         lessonNotesById: collectLessonNotesMap(mod),
+        mod,
+        profileBefore: { ...profile },
+        nextLessonHint:
+          nextLesson && nextLesson.lesson.flashcards.length > 0
+            ? {
+                label: `Next: ${nextLesson.lesson.title}`,
+                onLaunch: () => {
+                  subView = {
+                    kind: 'flashcards',
+                    title: nextLesson.lesson.title,
+                    unitId: nextLesson.unitId,
+                    lessonId: nextLesson.lesson.id,
+                    filter: 'all',
+                  };
+                  render();
+                },
+              }
+            : undefined,
         callbacks: {
           onRecordReview: recordReview,
           onUpdateItemMeta: updateItemMeta,
@@ -982,7 +1400,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
             </div>
             <div class="study-btn-group">
               <button type="button" class="taro-btn" data-toggle-sound title="Toggle study sound effects">
-                ${soundOn ? 'Sound: On' : 'Sound: Off'}
+                ${soundOn ? `Sound: ${soundEngine.theme[0].toUpperCase()}${soundEngine.theme.slice(1)}` : 'Sound: Off'}
               </button>
               <button type="button" class="taro-btn" data-open-io>Import / Export</button>
               ${canEdit ? `<button type="button" class="taro-btn" data-open-settings>Settings</button>` : ''}
@@ -990,7 +1408,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           </div>
         </header>
 
-        <nav class="study-tabs" role="tablist">
+        <nav class="study-tabs study-no-print" role="tablist">
           <button type="button" class="study-tab${activeTab === 'path' ? ' is-active' : ''}" data-tab="path">Path</button>
           <button type="button" class="study-tab${activeTab === 'guide' ? ' is-active' : ''}" data-tab="guide">Study Guide</button>
           <button type="button" class="study-tab${activeTab === 'cram' ? ' is-active' : ''}" data-tab="cram">Cram &amp; Search</button>
@@ -1028,7 +1446,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
 
     const mount = root.querySelector<HTMLElement>('[data-main-mount]')!;
     if (activeTab === 'path') {
-      renderPathTab(mount);
+      renderPathTab(mount, glossary);
     } else if (activeTab === 'guide') {
       renderStudyGuideView(mount, { taro, mod, glossary });
     } else if (activeTab === 'cram') {
