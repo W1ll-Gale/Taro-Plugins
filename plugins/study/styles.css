@@ -2911,3 +2911,79 @@
   height: 4px;
   margin-top: 3px;
 }
+
+
+/* Scrollbar-free Quick-Jump strip & compact Board Embed sizing */
+.study-tabs {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.study-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.study-quickjump-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.study-quickjump-pills {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding-bottom: 0;
+}
+.study-quickjump-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.study-scroll-nudge {
+  width: 24px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid var(--taro-border);
+  background: var(--taro-surface-2);
+  color: var(--taro-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.study-scroll-nudge:hover {
+  color: var(--taro-text);
+  border-color: var(--taro-accent);
+}
+
+.study-embed-card {
+  padding: 11px 12px;
+  gap: 8px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.study-embed-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+.study-embed-ring-wrap {
+  width: 44px;
+  height: 44px;
+}
+.study-embed-kpi {
+  padding: 6px 8px;
+}
+.study-embed-kpi-val {
+  font-size: 13.5px;
+}
+.study-embed-units {
+  padding: 7px 9px;
+  gap: 5px;
+}

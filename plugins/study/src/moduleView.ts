@@ -262,20 +262,20 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   const renderEmbeddedCard = () => {
     const mastery = getModuleMastery(mod, progressMap);
     const totals = countModuleTotals(mod);
-    const unseenCount = Math.max(0, mastery.totalItems - mastery.startedItems);
-    const circ = 2 * Math.PI * 22;
+    const circ = 2 * Math.PI * 20;
     const dashOffset = circ * (1 - mastery.masteryPct / 100);
     const ringColor = TIER_RING_COLORS[mastery.tier];
-    const previewUnits = mod.units.slice(0, 4);
+    const previewUnits = mod.units.slice(0, 3);
     const remainingUnits = Math.max(0, mod.units.length - previewUnits.length);
     const canQuiz = totals.questions > 0 || totals.flashcards >= 2;
+    const hasReviewReady = mastery.dueItems > 0 && mastery.startedItems > 0;
 
     root.innerHTML = `
       <div class="study-embed-card">
         <div class="study-embed-top">
           <div class="study-embed-id">
             <span class="study-embed-icon" style="background:${escapeHtml(mod.color)}22;color:${escapeHtml(mod.color)}">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
             </span>
             <div class="study-embed-titles">
               <div class="study-embed-title-row">
@@ -288,9 +288,9 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
             </div>
           </div>
           <div class="study-embed-ring-wrap" title="${TIER_LABELS[mastery.tier]} · ${mastery.masteryPct}% mastered">
-            <svg viewBox="0 0 54 54" width="50" height="50" class="study-embed-ring-svg">
-              <circle cx="27" cy="27" r="22" fill="none" stroke="var(--taro-border)" stroke-width="4.5" opacity="0.55" />
-              <circle cx="27" cy="27" r="22" fill="none" stroke="${ringColor}" stroke-width="5" stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}" />
+            <svg viewBox="0 0 48 48" width="44" height="44" class="study-embed-ring-svg">
+              <circle cx="24" cy="24" r="20" fill="none" stroke="var(--taro-border)" stroke-width="4" opacity="0.55" />
+              <circle cx="24" cy="24" r="20" fill="none" stroke="${ringColor}" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}" />
             </svg>
             <span class="study-embed-ring-pct">${mastery.masteryPct}%</span>
           </div>
@@ -298,12 +298,12 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
 
         <div class="study-embed-kpis">
           <div class="study-embed-kpi">
-            <div class="study-embed-kpi-val${mastery.dueItems > 0 ? ' is-warn' : ' is-good'}">${mastery.dueItems}</div>
-            <div class="study-embed-kpi-lbl">Due now</div>
+            <div class="study-embed-kpi-val${hasReviewReady ? ' is-warn' : ' is-good'}">${hasReviewReady ? 'Ready' : mastery.startedItems > 0 ? 'Caught up' : 'Fresh'}</div>
+            <div class="study-embed-kpi-lbl">Review status</div>
           </div>
           <div class="study-embed-kpi">
-            <div class="study-embed-kpi-val">${unseenCount}</div>
-            <div class="study-embed-kpi-lbl">Not started</div>
+            <div class="study-embed-kpi-val">${mastery.startedItems}/${mastery.totalItems}</div>
+            <div class="study-embed-kpi-lbl">Items started</div>
           </div>
           <div class="study-embed-kpi">
             <div class="study-embed-kpi-val">${TIER_LABELS[mastery.tier]}</div>
@@ -335,7 +335,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         <div class="study-embed-actions">
           ${
             canQuiz
-              ? `<button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-embed-quiz>${mastery.dueItems > 0 ? 'Quick Review' : 'Quick Quiz'}</button>`
+              ? `<button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-embed-quiz>${hasReviewReady ? 'Quick Review' : 'Quick Quiz'}</button>`
               : ''
           }
           ${
@@ -343,7 +343,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
               ? `<button type="button" class="taro-btn study-btn-pop" data-embed-cards>Flashcards</button>`
               : ''
           }
-          <button type="button" class="taro-btn${canQuiz ? '' : ' taro-btn-primary'}" data-open-full>Open Module</button>
+          <button type="button" class="taro-btn${canQuiz ? '' : ' taro-btn-primary'}" data-open-full>Open</button>
         </div>
       </div>
     `;
@@ -352,7 +352,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       subView = {
         kind: 'quest',
         title: `${mod.title}: Quick Review`,
-        filter: mastery.dueItems > 0 ? 'due' : 'all',
+        filter: hasReviewReady ? 'due' : 'all',
         order: 'smart',
         limit: 8,
       };
@@ -373,8 +373,9 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     });
 
     requestAnimationFrame(() => {
-      const h = Math.max(220, Math.min(520, root.scrollHeight + 12));
-      taro.ui.setHeight(h);
+      const card = root.querySelector<HTMLElement>('.study-embed-card');
+      const h = card ? Math.ceil(card.getBoundingClientRect().height) + 4 : root.scrollHeight;
+      taro.ui.setHeight(Math.max(200, h));
     });
   };
 
@@ -394,7 +395,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
             <div class="study-stat-box"><div class="study-stat-num">${profile.streak_count}d</div><div class="study-stat-label">Streak (best ${profile.longest_streak}d)</div></div>
             <div class="study-stat-box"><div class="study-stat-num">${profile.streak_freezes}</div><div class="study-stat-label">Streak freezes</div></div>
             <div class="study-stat-box"><div class="study-stat-num">Lv.${level.level} · ${level.title}</div><div class="study-stat-label">${profile.xp_total} total XP</div></div>
-            <div class="study-stat-box"><div class="study-stat-num">${totalDueAll}</div><div class="study-stat-label">Due across workspace</div></div>
+            <div class="study-stat-box"><div class="study-stat-num">${totalDueAll > 0 ? 'Ready' : 'Caught up'}</div><div class="study-stat-label">Workspace review</div></div>
           </div>
           <div class="study-goal-bar-wrap">
             <div class="study-goal-bar-head">
@@ -496,7 +497,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
                     <span class="study-widget-row-title">${m.code ? `<strong>${escapeHtml(m.code)}</strong> · ` : ''}${escapeHtml(m.title)}</span>
                     <span class="taro-muted">${m.masteryPct}% mastered · ${m.units} units · ${m.lessons} lessons</span>
                   </span>
-                  <span class="study-badge ${m.dueItems > 0 ? 'is-warn' : 'is-good'}">${m.dueItems > 0 ? `${m.dueItems} due` : 'Caught up'}</span>
+                  <span class="study-badge ${m.dueItems > 0 ? 'is-warn' : 'is-good'}">${m.dueItems > 0 ? 'Ready' : 'Caught up'}</span>
                 </button>`
               )
               .join('')}
@@ -786,12 +787,12 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
             : ''
         }
         <div class="study-btn-group">
-          <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-quest="all" ${questions.length === 0 ? 'disabled' : ''}>Smart Quest (${questions.length})</button>
-          <button type="button" class="taro-btn study-btn-pop" data-launch-cards="all" ${flashcards.length === 0 ? 'disabled' : ''}>Flashcards (${flashcards.length})</button>
+          <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-quest="all" ${questions.length === 0 ? 'disabled' : ''}>Smart Quest</button>
+          <button type="button" class="taro-btn study-btn-pop" data-launch-cards="all" ${flashcards.length === 0 ? 'disabled' : ''}>Flashcards</button>
           <button type="button" class="taro-btn study-btn-pop" data-launch-exam ${questions.length === 0 ? 'disabled' : ''}>Mock Exam</button>
-          ${dueQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="due">Due (${dueQs.length})</button>` : ''}
-          ${weakQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="weak">Weak Spots (${weakQs.length})</button>` : ''}
-          ${starredQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="starred">Starred (${starredQs.length})</button>` : ''}
+          ${dueQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="due">Review Due</button>` : ''}
+          ${weakQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="weak">Weak Spots</button>` : ''}
+          ${starredQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="starred">Starred</button>` : ''}
           ${weakQs.length > 0 ? `<button type="button" class="taro-btn" data-copy-weak-inline title="Copy an AI prompt targeting your weak areas">AI Weak-Spot Prompt</button>` : ''}
         </div>
       </div>
@@ -813,20 +814,24 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
             <button type="button" class="taro-btn" data-toggle-fold-all>${allFolded ? 'Expand all' : 'Fold all'}</button>
           </div>
         </div>
-        <div class="study-quickjump-pills">
-          ${mod.units
-            .map((u, uIdx) => {
-              const uColor = u.color || STUDY_COLOR_PALETTE[uIdx % STUDY_COLOR_PALETTE.length];
-              const uStat = getUnitMastery(u, progressMap);
-              const folded = collapsedUnits.has(u.id);
-              const shortLabel = u.title.replace(/^Lecture\s+0?(\d+)\s*:\s*/i, 'L$1: ');
-              return `<button type="button" class="study-jump-pill${folded ? ' is-folded' : ''}" data-jump-unit="${escapeHtml(u.id)}" title="Jump to ${escapeHtml(u.title)}">
-                <span class="study-color-dot" style="background:${escapeHtml(uColor)};width:8px;height:8px"></span>
-                <span class="study-jump-pill-text">${escapeHtml(shortLabel)}</span>
-                ${uStat.masteryPct > 0 ? `<span class="study-jump-pct">${uStat.masteryPct}%</span>` : ''}
-              </button>`;
-            })
-            .join('')}
+        <div class="study-quickjump-wrap">
+          <button type="button" class="study-scroll-nudge" data-jump-scroll="-220" aria-label="Scroll units left">‹</button>
+          <div class="study-quickjump-pills" data-jump-strip>
+            ${mod.units
+              .map((u, uIdx) => {
+                const uColor = u.color || STUDY_COLOR_PALETTE[uIdx % STUDY_COLOR_PALETTE.length];
+                const uStat = getUnitMastery(u, progressMap);
+                const folded = collapsedUnits.has(u.id);
+                const shortLabel = u.title.replace(/^Lecture\s+0?(\d+)\s*:\s*/i, 'L$1: ');
+                return `<button type="button" class="study-jump-pill${folded ? ' is-folded' : ''}" data-jump-unit="${escapeHtml(u.id)}" title="Jump to ${escapeHtml(u.title)}">
+                  <span class="study-color-dot" style="background:${escapeHtml(uColor)};width:8px;height:8px"></span>
+                  <span class="study-jump-pill-text">${escapeHtml(shortLabel)}</span>
+                  ${uStat.masteryPct > 0 ? `<span class="study-jump-pct">${uStat.masteryPct}%</span>` : ''}
+                </button>`;
+              })
+              .join('')}
+          </div>
+          <button type="button" class="study-scroll-nudge" data-jump-scroll="220" aria-label="Scroll units right">›</button>
         </div>
         ${
           directoryOpen
@@ -932,7 +937,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
                                       <span class="study-node-core${started ? ' is-started' : ''}" style="${started ? `background:${escapeHtml(uColor)};color:#fff` : ''}">
                                         ${tierIconSvg(lStats.tier)}
                                       </span>
-                                      ${lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-node-due-dot" title="${lStats.dueItems} due"></span>` : ''}
+                                      ${lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-node-due-dot" title="Ready to review"></span>` : ''}
                                     </span>
                                     <span class="study-node-label">${escapeHtml(lesson.title)}</span>
                                     <span class="study-node-sub">
@@ -961,7 +966,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
                                 </div>
                                 <div class="study-progress-track"><div class="study-progress-fill" style="width:${lStats.masteryPct}%;background:${escapeHtml(uColor)}"></div></div>
                                 <div class="study-lesson-meta taro-muted">
-                                  <span>${lesson.flashcards.length} cards · ${lesson.questions.length} Qs · ${lStats.dueItems} due</span>
+                                  <span>${lesson.flashcards.length} cards · ${lesson.questions.length} Qs${lStats.dueItems > 0 && lStats.startedItems > 0 ? ' · Ready to review' : ''}</span>
                                 </div>
                                 <div class="study-lesson-actions">
                                   <button type="button" class="taro-btn taro-btn-primary" data-les-quest="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" ${playableQs ? '' : 'disabled'}>Quest</button>
@@ -1064,6 +1069,20 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         inp.setSelectionRange(inp.value.length, inp.value.length);
       }
     });
+    const jumpStrip = mount.querySelector<HTMLElement>('[data-jump-strip]');
+    if (jumpStrip) {
+      jumpStrip.addEventListener('wheel', (e) => {
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          e.preventDefault();
+          jumpStrip.scrollLeft += e.deltaY;
+        }
+      }, { passive: false });
+      mount.querySelectorAll<HTMLButtonElement>('[data-jump-scroll]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          jumpStrip.scrollBy({ left: Number(btn.dataset.jumpScroll) || 0, behavior: 'smooth' });
+        });
+      });
+    }
     mount.querySelectorAll<HTMLButtonElement>('[data-jump-unit]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const uId = btn.dataset.jumpUnit || '';
@@ -1599,7 +1618,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
             ${mod.description ? `<p class="study-desc taro-muted">${escapeHtml(mod.description)}</p>` : ''}
             <div class="study-header-progress">
               <div class="study-progress-track"><div class="study-progress-fill" style="width:${mastery.masteryPct}%;background:${escapeHtml(mod.color)}"></div></div>
-              <span class="taro-muted">${mastery.masteryPct}% mastered · ${mastery.dueItems} due</span>
+              <span class="taro-muted">${mastery.masteryPct}% mastered${mastery.dueItems > 0 && mastery.startedItems > 0 ? ' · Ready to review' : ''}</span>
             </div>
           </div>
           <div class="study-header-right">
