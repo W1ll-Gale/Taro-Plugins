@@ -64,7 +64,8 @@ export async function mountStudyWidget(root: HTMLElement, taro: TaroPluginSdk): 
                       <span class="study-color-dot" style="background:${escapeHtml(m.color)}"></span>
                       <span class="study-widget-row-main">
                         <span class="study-widget-row-title">${m.code ? `<strong>${escapeHtml(m.code)}</strong> · ` : ''}${escapeHtml(m.title)}</span>
-                        <span class="taro-muted">${m.masteryPct}% mastered · ${m.lessons} lesson${m.lessons === 1 ? '' : 's'}</span>
+                        <span class="study-widget-row-meta taro-muted">${m.masteryPct}% mastered · ${m.lessons} lesson${m.lessons === 1 ? '' : 's'}</span>
+                        <span class="study-progress-track study-widget-row-bar"><span class="study-progress-fill" style="width:${m.masteryPct}%;background:${escapeHtml(m.color)}"></span></span>
                       </span>
                       <span class="study-badge ${m.dueItems > 0 ? 'is-warn' : 'is-good'}">
                         ${m.dueItems > 0 ? `${m.dueItems} due` : 'Done'}

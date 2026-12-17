@@ -161,6 +161,9 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   let directoryOpen = false;
   let directoryFilter = '';
   let collapsedUnits = new Set<string>();
+  let editingUnitId: string | null = null;
+  let editUnitTitle = '';
+  let editUnitDesc = '';
 
   try {
     const savedLayout = localStorage.getItem('taro_study_path_layout');
@@ -259,26 +262,119 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   const renderEmbeddedCard = () => {
     const mastery = getModuleMastery(mod, progressMap);
     const totals = countModuleTotals(mod);
+    const unseenCount = Math.max(0, mastery.totalItems - mastery.startedItems);
+    const circ = 2 * Math.PI * 22;
+    const dashOffset = circ * (1 - mastery.masteryPct / 100);
+    const ringColor = TIER_RING_COLORS[mastery.tier];
+    const previewUnits = mod.units.slice(0, 4);
+    const remainingUnits = Math.max(0, mod.units.length - previewUnits.length);
+    const canQuiz = totals.questions > 0 || totals.flashcards >= 2;
+
     root.innerHTML = `
       <div class="study-embed-card">
-        <div class="study-embed-head">
-          <span class="study-color-dot" style="background:${escapeHtml(mod.color)}"></span>
-          <div class="study-embed-titles">
-            ${mod.code ? `<span class="study-code-badge">${escapeHtml(mod.code)}</span>` : ''}
-            <strong>${escapeHtml(mod.title)}</strong>
+        <div class="study-embed-top">
+          <div class="study-embed-id">
+            <span class="study-embed-icon" style="background:${escapeHtml(mod.color)}22;color:${escapeHtml(mod.color)}">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
+            </span>
+            <div class="study-embed-titles">
+              <div class="study-embed-title-row">
+                ${mod.code ? `<span class="study-code-badge">${escapeHtml(mod.code)}</span>` : ''}
+                <strong class="study-embed-title">${escapeHtml(mod.title)}</strong>
+              </div>
+              <div class="study-embed-sub taro-muted">
+                ${totals.units} ${totals.units === 1 ? 'unit' : 'units'} · ${totals.lessons} ${totals.lessons === 1 ? 'lesson' : 'lessons'} · ${totals.flashcards} cards · ${totals.questions} Qs
+              </div>
+            </div>
           </div>
-          <button type="button" class="taro-btn" data-open-full>Open</button>
+          <div class="study-embed-ring-wrap" title="${TIER_LABELS[mastery.tier]} · ${mastery.masteryPct}% mastered">
+            <svg viewBox="0 0 54 54" width="50" height="50" class="study-embed-ring-svg">
+              <circle cx="27" cy="27" r="22" fill="none" stroke="var(--taro-border)" stroke-width="4.5" opacity="0.55" />
+              <circle cx="27" cy="27" r="22" fill="none" stroke="${ringColor}" stroke-width="5" stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}" />
+            </svg>
+            <span class="study-embed-ring-pct">${mastery.masteryPct}%</span>
+          </div>
         </div>
-        <div class="study-progress-track"><div class="study-progress-fill" style="width:${mastery.masteryPct}%;background:${escapeHtml(mod.color)}"></div></div>
-        <div class="study-embed-stats taro-muted">
-          <span>${mastery.masteryPct}% mastered</span>
-          <span>${mastery.dueItems} due</span>
-          <span>${totals.lessons} lessons · ${totals.flashcards} cards · ${totals.questions} Qs</span>
+
+        <div class="study-embed-kpis">
+          <div class="study-embed-kpi">
+            <div class="study-embed-kpi-val${mastery.dueItems > 0 ? ' is-warn' : ' is-good'}">${mastery.dueItems}</div>
+            <div class="study-embed-kpi-lbl">Due now</div>
+          </div>
+          <div class="study-embed-kpi">
+            <div class="study-embed-kpi-val">${unseenCount}</div>
+            <div class="study-embed-kpi-lbl">Not started</div>
+          </div>
+          <div class="study-embed-kpi">
+            <div class="study-embed-kpi-val">${TIER_LABELS[mastery.tier]}</div>
+            <div class="study-embed-kpi-lbl">${profile.streak_count}d streak</div>
+          </div>
+        </div>
+
+        ${
+          previewUnits.length > 0
+            ? `<div class="study-embed-units">
+                ${previewUnits
+                  .map((u, uIdx) => {
+                    const uColor = u.color || STUDY_COLOR_PALETTE[uIdx % STUDY_COLOR_PALETTE.length];
+                    const uStat = getUnitMastery(u, progressMap);
+                    const shortLabel = u.title.replace(/^Lecture\s+0?(\d+)\s*:\s*/i, 'L$1: ');
+                    return `<div class="study-embed-unit-row">
+                      <span class="study-color-dot" style="background:${escapeHtml(uColor)};width:7px;height:7px"></span>
+                      <span class="study-embed-unit-name" title="${escapeHtml(u.title)}">${escapeHtml(shortLabel)}</span>
+                      <div class="study-embed-unit-bar"><div class="study-progress-fill" style="width:${uStat.masteryPct}%;background:${escapeHtml(uColor)}"></div></div>
+                      <span class="study-embed-unit-pct taro-muted">${uStat.masteryPct}%</span>
+                    </div>`;
+                  })
+                  .join('')}
+                ${remainingUnits > 0 ? `<div class="study-embed-more taro-muted">+${remainingUnits} more ${remainingUnits === 1 ? 'unit' : 'units'}</div>` : ''}
+              </div>`
+            : `<div class="study-embed-empty taro-muted">Empty module: open to import JSON or add lessons.</div>`
+        }
+
+        <div class="study-embed-actions">
+          ${
+            canQuiz
+              ? `<button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-embed-quiz>${mastery.dueItems > 0 ? 'Quick Review' : 'Quick Quiz'}</button>`
+              : ''
+          }
+          ${
+            totals.flashcards > 0
+              ? `<button type="button" class="taro-btn study-btn-pop" data-embed-cards>Flashcards</button>`
+              : ''
+          }
+          <button type="button" class="taro-btn${canQuiz ? '' : ' taro-btn-primary'}" data-open-full>Open Module</button>
         </div>
       </div>
     `;
+
+    root.querySelector('[data-embed-quiz]')?.addEventListener('click', () => {
+      subView = {
+        kind: 'quest',
+        title: `${mod.title}: Quick Review`,
+        filter: mastery.dueItems > 0 ? 'due' : 'all',
+        order: 'smart',
+        limit: 8,
+      };
+      render();
+    });
+    root.querySelector('[data-embed-cards]')?.addEventListener('click', () => {
+      subView = {
+        kind: 'flashcards',
+        title: `${mod.title}: Flashcards`,
+        filter: 'all',
+        order: 'smart',
+        limit: 10,
+      };
+      render();
+    });
     root.querySelector('[data-open-full]')?.addEventListener('click', () => {
       void taro.ui.openItem(itemId);
+    });
+
+    requestAnimationFrame(() => {
+      const h = Math.max(220, Math.min(520, root.scrollHeight + 12));
+      taro.ui.setHeight(h);
     });
   };
 
@@ -779,21 +875,34 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
 
             return `<section class="study-unit-section" id="study-unit-${escapeHtml(unit.id)}">
               <div class="study-color-banner" style="background-color:${escapeHtml(uColor)}">
-                <div class="study-banner-left">
-                  <button type="button" class="study-banner-fold-btn" data-fold-unit="${escapeHtml(unit.id)}" title="${isFolded ? 'Expand unit' : 'Collapse unit'}">
-                    ${isFolded ? '▸' : '▾'}
-                  </button>
-                  <div class="study-banner-titles">
-                    <div class="study-banner-kicker">UNIT ${uIdx + 1} · ${unit.lessons.length} ${unit.lessons.length === 1 ? 'LESSON' : 'LESSONS'} · ${uStats.masteryPct}% MASTERED</div>
-                    <h3 class="study-banner-title">${escapeHtml(unit.title)}</h3>
-                    ${unit.description ? `<p class="study-banner-desc">${escapeHtml(unit.description)}</p>` : ''}
-                  </div>
-                </div>
-                <div class="study-banner-actions">
-                  <button type="button" class="study-banner-btn" data-unit-guide="${escapeHtml(unit.id)}" ${unit.lessons.length === 0 ? 'disabled' : ''}>Notes</button>
-                  <button type="button" class="study-banner-btn" data-unit-quest="${escapeHtml(unit.id)}" ${uStats.totalItems === 0 ? 'disabled' : ''}>Practice</button>
-                  ${canEdit ? `<button type="button" class="study-banner-btn" data-add-lesson="${escapeHtml(unit.id)}">+ Lesson</button>` : ''}
-                </div>
+                ${
+                  editingUnitId === unit.id
+                    ? `<div class="study-banner-edit-form">
+                        <input type="text" class="taro-input study-banner-input" value="${escapeHtml(editUnitTitle)}" placeholder="Unit title" data-edit-unit-title />
+                        <input type="text" class="taro-input study-banner-input" value="${escapeHtml(editUnitDesc)}" placeholder="Description (optional)" data-edit-unit-desc />
+                        <div class="study-banner-actions">
+                          <button type="button" class="study-banner-btn" data-save-unit-edit="${escapeHtml(unit.id)}">Save</button>
+                          <button type="button" class="study-banner-btn" data-cancel-unit-edit>Cancel</button>
+                        </div>
+                      </div>`
+                    : `<div class="study-banner-left">
+                        <button type="button" class="study-banner-fold-btn" data-fold-unit="${escapeHtml(unit.id)}" title="${isFolded ? 'Expand unit' : 'Collapse unit'}">
+                          ${isFolded ? '▸' : '▾'}
+                        </button>
+                        <div class="study-banner-titles">
+                          <div class="study-banner-kicker">UNIT ${uIdx + 1} · ${unit.lessons.length} ${unit.lessons.length === 1 ? 'LESSON' : 'LESSONS'} · ${uStats.masteryPct}% MASTERED</div>
+                          <h3 class="study-banner-title">${escapeHtml(unit.title)}</h3>
+                          ${unit.description ? `<p class="study-banner-desc">${escapeHtml(unit.description)}</p>` : ''}
+                        </div>
+                      </div>
+                      <div class="study-banner-actions">
+                        <button type="button" class="study-banner-btn" data-unit-guide="${escapeHtml(unit.id)}" ${unit.lessons.length === 0 ? 'disabled' : ''}>Notes</button>
+                        <button type="button" class="study-banner-btn" data-unit-quest="${escapeHtml(unit.id)}" ${uStats.totalItems === 0 ? 'disabled' : ''}>Practice</button>
+                        ${canEdit ? `<button type="button" class="study-banner-btn" data-add-lesson="${escapeHtml(unit.id)}">+ Lesson</button>` : ''}
+                        ${canEdit ? `<button type="button" class="study-banner-btn" data-start-unit-edit="${escapeHtml(unit.id)}" title="Rename unit">Edit</button>` : ''}
+                        ${canEdit ? `<button type="button" class="study-banner-btn is-danger" data-del-unit="${escapeHtml(unit.id)}" title="Delete unit">Delete</button>` : ''}
+                      </div>`
+                }
               </div>
 
               ${
@@ -868,6 +977,13 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
             </section>`;
           })
           .join('')}
+        ${
+          canEdit
+            ? `<div class="study-add-unit-footer">
+                <button type="button" class="taro-btn" data-path-add-unit>+ Add unit</button>
+              </div>`
+            : ''
+        }
       </div>
     `;
 
@@ -1096,6 +1212,79 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         render();
       });
     });
+    mount.querySelectorAll<HTMLButtonElement>('[data-start-unit-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const u = mod.units.find((x) => x.id === btn.dataset.startUnitEdit);
+        if (!u) return;
+        editingUnitId = u.id;
+        editUnitTitle = u.title;
+        editUnitDesc = u.description || '';
+        render();
+      });
+    });
+    mount.querySelector<HTMLInputElement>('[data-edit-unit-title]')?.addEventListener('input', (e) => {
+      editUnitTitle = (e.target as HTMLInputElement).value;
+    });
+    mount.querySelector<HTMLInputElement>('[data-edit-unit-desc]')?.addEventListener('input', (e) => {
+      editUnitDesc = (e.target as HTMLInputElement).value;
+    });
+    mount.querySelector('[data-cancel-unit-edit]')?.addEventListener('click', () => {
+      editingUnitId = null;
+      render();
+    });
+    mount.querySelector<HTMLButtonElement>('[data-save-unit-edit]')?.addEventListener('click', async (e) => {
+      const uId = (e.currentTarget as HTMLButtonElement).dataset.saveUnitEdit || '';
+      if (!editUnitTitle.trim()) return;
+      const nextMod: StudyModule = {
+        ...mod,
+        units: mod.units.map((u) =>
+          u.id === uId ? { ...u, title: editUnitTitle.trim(), description: editUnitDesc.trim() || undefined } : u
+        ),
+      };
+      editingUnitId = null;
+      await saveModule(nextMod);
+      await taro.ui.toast('Updated unit', 'success');
+      render();
+    });
+    mount.querySelectorAll<HTMLButtonElement>('[data-del-unit]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const u = mod.units.find((x) => x.id === btn.dataset.delUnit);
+        if (!u) return;
+        const ok = await taro.ui.confirm(`Delete unit "${u.title}" and all ${u.lessons.length} of its lessons?`);
+        if (!ok) return;
+        const nextMod: StudyModule = {
+          ...mod,
+          units: mod.units.filter((x) => x.id !== u.id).map((x, idx) => ({ ...x, position: idx })),
+        };
+        await saveModule(nextMod);
+        await taro.ui.toast(`Deleted "${u.title}"`, 'success');
+        render();
+      });
+    });
+    mount.querySelector('[data-path-add-unit]')?.addEventListener('click', async () => {
+      const n = mod.units.length + 1;
+      const uId = makeId('unit');
+      const nextMod: StudyModule = {
+        ...mod,
+        units: [
+          ...mod.units,
+          {
+            id: uId,
+            slug: `unit-${n}`,
+            title: `Unit ${n}`,
+            color: STUDY_COLOR_PALETTE[(n - 1) % STUDY_COLOR_PALETTE.length],
+            position: mod.units.length,
+            lessons: [],
+          },
+        ],
+      };
+      await saveModule(nextMod);
+      editingUnitId = uId;
+      editUnitTitle = `Unit ${n}`;
+      editUnitDesc = '';
+      render();
+    });
+
     mount.querySelectorAll<HTMLButtonElement>('[data-les-quest]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const [uId, lId] = (btn.dataset.lesQuest || '').split('|');
@@ -1136,7 +1325,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       cleanupSubView = null;
     }
 
-    if (embedded) {
+    if (embedded && subView.kind === 'main') {
       renderEmbeddedCard();
       return;
     }
@@ -1160,6 +1349,12 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         taro,
         mod,
         onSaveModule: saveModule,
+        onResetProgress: async () => {
+          progressMap = {};
+          await saveModuleProgress(taro, itemId, {});
+          await taro.ui.toast('Reset your progress for this module', 'success');
+          closeSubView();
+        },
         onClose: closeSubView,
       });
       return;

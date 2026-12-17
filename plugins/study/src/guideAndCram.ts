@@ -63,6 +63,16 @@ export function renderStudyGuideView(
         ? activeUnit.lessons.find((l) => l.id === lessonFilter)
         : undefined;
 
+    const flatLessons: Array<{ unitId: string; lessonId: string; title: string }> = [];
+    for (const u of mod.units) {
+      for (const l of u.lessons) {
+        flatLessons.push({ unitId: u.id, lessonId: l.id, title: l.title });
+      }
+    }
+    const flatIdx = singleLessonObj ? flatLessons.findIndex((x) => x.lessonId === singleLessonObj.id) : -1;
+    const prevLesson = flatIdx > 0 ? flatLessons[flatIdx - 1] : null;
+    const nextLesson = flatIdx >= 0 && flatIdx + 1 < flatLessons.length ? flatLessons[flatIdx + 1] : null;
+
     container.innerHTML = `
       <div class="study-guide-shell study-print-sheet">
         <div class="study-guide-controls taro-card study-no-print">
@@ -170,10 +180,35 @@ export function renderStudyGuideView(
                 )
                 .join('')
         }
+        ${
+          singleLessonObj && (prevLesson || nextLesson)
+            ? `<div class="study-guide-nav study-no-print">
+                ${
+                  prevLesson
+                    ? `<button type="button" class="taro-btn" data-nav-lesson="${escapeHtml(prevLesson.unitId)}|${escapeHtml(prevLesson.lessonId)}">← ${escapeHtml(prevLesson.title)}</button>`
+                    : `<span></span>`
+                }
+                ${
+                  nextLesson
+                    ? `<button type="button" class="taro-btn taro-btn-primary" data-nav-lesson="${escapeHtml(nextLesson.unitId)}|${escapeHtml(nextLesson.lessonId)}">${escapeHtml(nextLesson.title)} →</button>`
+                    : `<span></span>`
+                }
+              </div>`
+            : ''
+        }
       </div>
     `;
 
     container.querySelector('[data-back]')?.addEventListener('click', () => onBack?.());
+    container.querySelectorAll<HTMLButtonElement>('[data-nav-lesson]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [uId, lId] = (btn.dataset.navLesson || '').split('|');
+        unitFilter = uId;
+        lessonFilter = lId;
+        render();
+        window.scrollTo?.({ top: 0, behavior: 'smooth' });
+      });
+    });
     container.querySelector<HTMLSelectElement>('[data-unit-filter]')?.addEventListener('change', (e) => {
       unitFilter = (e.target as HTMLSelectElement).value;
       lessonFilter = 'all';

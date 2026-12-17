@@ -30844,6 +30844,15 @@ Please report this to https://github.com/markedjs/marked.`;
       const units = getFilteredUnits();
       const activeUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
       const singleLessonObj = lessonFilter !== "all" && activeUnit ? activeUnit.lessons.find((l) => l.id === lessonFilter) : void 0;
+      const flatLessons = [];
+      for (const u of mod.units) {
+        for (const l of u.lessons) {
+          flatLessons.push({ unitId: u.id, lessonId: l.id, title: l.title });
+        }
+      }
+      const flatIdx = singleLessonObj ? flatLessons.findIndex((x) => x.lessonId === singleLessonObj.id) : -1;
+      const prevLesson = flatIdx > 0 ? flatLessons[flatIdx - 1] : null;
+      const nextLesson = flatIdx >= 0 && flatIdx + 1 < flatLessons.length ? flatLessons[flatIdx + 1] : null;
       container.innerHTML = `
       <div class="study-guide-shell study-print-sheet">
         <div class="study-guide-controls taro-card study-no-print">
@@ -30917,9 +30926,22 @@ Please report this to https://github.com/markedjs/marked.`;
         ).join("")}
                   </section>`
       ).join("")}
+        ${singleLessonObj && (prevLesson || nextLesson) ? `<div class="study-guide-nav study-no-print">
+                ${prevLesson ? `<button type="button" class="taro-btn" data-nav-lesson="${escapeHtml(prevLesson.unitId)}|${escapeHtml(prevLesson.lessonId)}">← ${escapeHtml(prevLesson.title)}</button>` : `<span></span>`}
+                ${nextLesson ? `<button type="button" class="taro-btn taro-btn-primary" data-nav-lesson="${escapeHtml(nextLesson.unitId)}|${escapeHtml(nextLesson.lessonId)}">${escapeHtml(nextLesson.title)} →</button>` : `<span></span>`}
+              </div>` : ""}
       </div>
     `;
       container.querySelector("[data-back]")?.addEventListener("click", () => onBack?.());
+      container.querySelectorAll("[data-nav-lesson]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [uId, lId] = (btn.dataset.navLesson || "").split("|");
+          unitFilter = uId;
+          lessonFilter = lId;
+          render3();
+          window.scrollTo?.({ top: 0, behavior: "smooth" });
+        });
+      });
       container.querySelector("[data-unit-filter]")?.addEventListener("change", (e) => {
         unitFilter = e.target.value;
         lessonFilter = "all";
@@ -31439,7 +31461,7 @@ Please report this to https://github.com/markedjs/marked.`;
     render3();
   }
   function renderModuleSettingsView(container, opts) {
-    const { taro, mod, onSaveModule, onClose } = opts;
+    const { taro, mod, onSaveModule, onResetProgress, onClose } = opts;
     let title = mod.title;
     let code = mod.code || "";
     let description = mod.description || "";
@@ -31515,6 +31537,14 @@ Please report this to https://github.com/markedjs/marked.`;
                 </div>`}
         </div>
 
+        ${onResetProgress ? `<div class="taro-card study-editor-section">
+                <div class="study-section-label">Personal SRS Progress</div>
+                <p class="taro-muted">Clear your personal mastery, due dates, stars, and notes for this module (other workspace members are unaffected).</p>
+                <div>
+                  <button type="button" class="taro-btn study-danger-btn" data-reset-progress>Reset my progress for this module</button>
+                </div>
+              </div>` : ""}
+
         <div class="study-row-end">
           <button type="button" class="taro-btn" data-close-2>Cancel</button>
           <button type="button" class="taro-btn taro-btn-primary" data-save-all>Save changes</button>
@@ -31523,6 +31553,12 @@ Please report this to https://github.com/markedjs/marked.`;
     `;
       container.querySelector("[data-close]")?.addEventListener("click", onClose);
       container.querySelector("[data-close-2]")?.addEventListener("click", onClose);
+      container.querySelector("[data-reset-progress]")?.addEventListener("click", async () => {
+        if (!onResetProgress) return;
+        const ok = await taro.ui.confirm(`Reset all of your personal SRS progress for "${mod.title}"?`);
+        if (!ok) return;
+        await onResetProgress();
+      });
       container.querySelector("[data-mod-title]")?.addEventListener("input", (e) => {
         title = e.target.value;
       });
@@ -32263,6 +32299,9 @@ Please report this to https://github.com/markedjs/marked.`;
     let directoryOpen = false;
     let directoryFilter = "";
     let collapsedUnits = /* @__PURE__ */ new Set();
+    let editingUnitId = null;
+    let editUnitTitle = "";
+    let editUnitDesc = "";
     try {
       const savedLayout = localStorage.getItem("taro_study_path_layout");
       if (savedLayout === "grid" || savedLayout === "path") pathLayout = savedLayout;
@@ -32341,26 +32380,102 @@ Please report this to https://github.com/markedjs/marked.`;
     const renderEmbeddedCard = () => {
       const mastery = getModuleMastery(mod, progressMap);
       const totals = countModuleTotals(mod);
+      const unseenCount = Math.max(0, mastery.totalItems - mastery.startedItems);
+      const circ = 2 * Math.PI * 22;
+      const dashOffset = circ * (1 - mastery.masteryPct / 100);
+      const ringColor = TIER_RING_COLORS[mastery.tier];
+      const previewUnits = mod.units.slice(0, 4);
+      const remainingUnits = Math.max(0, mod.units.length - previewUnits.length);
+      const canQuiz = totals.questions > 0 || totals.flashcards >= 2;
       root.innerHTML = `
       <div class="study-embed-card">
-        <div class="study-embed-head">
-          <span class="study-color-dot" style="background:${escapeHtml(mod.color)}"></span>
-          <div class="study-embed-titles">
-            ${mod.code ? `<span class="study-code-badge">${escapeHtml(mod.code)}</span>` : ""}
-            <strong>${escapeHtml(mod.title)}</strong>
+        <div class="study-embed-top">
+          <div class="study-embed-id">
+            <span class="study-embed-icon" style="background:${escapeHtml(mod.color)}22;color:${escapeHtml(mod.color)}">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
+            </span>
+            <div class="study-embed-titles">
+              <div class="study-embed-title-row">
+                ${mod.code ? `<span class="study-code-badge">${escapeHtml(mod.code)}</span>` : ""}
+                <strong class="study-embed-title">${escapeHtml(mod.title)}</strong>
+              </div>
+              <div class="study-embed-sub taro-muted">
+                ${totals.units} ${totals.units === 1 ? "unit" : "units"} · ${totals.lessons} ${totals.lessons === 1 ? "lesson" : "lessons"} · ${totals.flashcards} cards · ${totals.questions} Qs
+              </div>
+            </div>
           </div>
-          <button type="button" class="taro-btn" data-open-full>Open</button>
+          <div class="study-embed-ring-wrap" title="${TIER_LABELS[mastery.tier]} · ${mastery.masteryPct}% mastered">
+            <svg viewBox="0 0 54 54" width="50" height="50" class="study-embed-ring-svg">
+              <circle cx="27" cy="27" r="22" fill="none" stroke="var(--taro-border)" stroke-width="4.5" opacity="0.55" />
+              <circle cx="27" cy="27" r="22" fill="none" stroke="${ringColor}" stroke-width="5" stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}" />
+            </svg>
+            <span class="study-embed-ring-pct">${mastery.masteryPct}%</span>
+          </div>
         </div>
-        <div class="study-progress-track"><div class="study-progress-fill" style="width:${mastery.masteryPct}%;background:${escapeHtml(mod.color)}"></div></div>
-        <div class="study-embed-stats taro-muted">
-          <span>${mastery.masteryPct}% mastered</span>
-          <span>${mastery.dueItems} due</span>
-          <span>${totals.lessons} lessons · ${totals.flashcards} cards · ${totals.questions} Qs</span>
+
+        <div class="study-embed-kpis">
+          <div class="study-embed-kpi">
+            <div class="study-embed-kpi-val${mastery.dueItems > 0 ? " is-warn" : " is-good"}">${mastery.dueItems}</div>
+            <div class="study-embed-kpi-lbl">Due now</div>
+          </div>
+          <div class="study-embed-kpi">
+            <div class="study-embed-kpi-val">${unseenCount}</div>
+            <div class="study-embed-kpi-lbl">Not started</div>
+          </div>
+          <div class="study-embed-kpi">
+            <div class="study-embed-kpi-val">${TIER_LABELS[mastery.tier]}</div>
+            <div class="study-embed-kpi-lbl">${profile.streak_count}d streak</div>
+          </div>
+        </div>
+
+        ${previewUnits.length > 0 ? `<div class="study-embed-units">
+                ${previewUnits.map((u, uIdx) => {
+        const uColor = u.color || STUDY_COLOR_PALETTE[uIdx % STUDY_COLOR_PALETTE.length];
+        const uStat = getUnitMastery(u, progressMap);
+        const shortLabel = u.title.replace(/^Lecture\s+0?(\d+)\s*:\s*/i, "L$1: ");
+        return `<div class="study-embed-unit-row">
+                      <span class="study-color-dot" style="background:${escapeHtml(uColor)};width:7px;height:7px"></span>
+                      <span class="study-embed-unit-name" title="${escapeHtml(u.title)}">${escapeHtml(shortLabel)}</span>
+                      <div class="study-embed-unit-bar"><div class="study-progress-fill" style="width:${uStat.masteryPct}%;background:${escapeHtml(uColor)}"></div></div>
+                      <span class="study-embed-unit-pct taro-muted">${uStat.masteryPct}%</span>
+                    </div>`;
+      }).join("")}
+                ${remainingUnits > 0 ? `<div class="study-embed-more taro-muted">+${remainingUnits} more ${remainingUnits === 1 ? "unit" : "units"}</div>` : ""}
+              </div>` : `<div class="study-embed-empty taro-muted">Empty module: open to import JSON or add lessons.</div>`}
+
+        <div class="study-embed-actions">
+          ${canQuiz ? `<button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-embed-quiz>${mastery.dueItems > 0 ? "Quick Review" : "Quick Quiz"}</button>` : ""}
+          ${totals.flashcards > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-embed-cards>Flashcards</button>` : ""}
+          <button type="button" class="taro-btn${canQuiz ? "" : " taro-btn-primary"}" data-open-full>Open Module</button>
         </div>
       </div>
     `;
+      root.querySelector("[data-embed-quiz]")?.addEventListener("click", () => {
+        subView = {
+          kind: "quest",
+          title: `${mod.title}: Quick Review`,
+          filter: mastery.dueItems > 0 ? "due" : "all",
+          order: "smart",
+          limit: 8
+        };
+        render3();
+      });
+      root.querySelector("[data-embed-cards]")?.addEventListener("click", () => {
+        subView = {
+          kind: "flashcards",
+          title: `${mod.title}: Flashcards`,
+          filter: "all",
+          order: "smart",
+          limit: 10
+        };
+        render3();
+      });
       root.querySelector("[data-open-full]")?.addEventListener("click", () => {
         void taro.ui.openItem(itemId);
+      });
+      requestAnimationFrame(() => {
+        const h = Math.max(220, Math.min(520, root.scrollHeight + 12));
+        taro.ui.setHeight(h);
       });
     };
     const renderOverviewTab = (mount) => {
@@ -32770,21 +32885,30 @@ Please report this to https://github.com/markedjs/marked.`;
         const isFolded = collapsedUnits.has(unit.id);
         return `<section class="study-unit-section" id="study-unit-${escapeHtml(unit.id)}">
               <div class="study-color-banner" style="background-color:${escapeHtml(uColor)}">
-                <div class="study-banner-left">
-                  <button type="button" class="study-banner-fold-btn" data-fold-unit="${escapeHtml(unit.id)}" title="${isFolded ? "Expand unit" : "Collapse unit"}">
-                    ${isFolded ? "▸" : "▾"}
-                  </button>
-                  <div class="study-banner-titles">
-                    <div class="study-banner-kicker">UNIT ${uIdx + 1} · ${unit.lessons.length} ${unit.lessons.length === 1 ? "LESSON" : "LESSONS"} · ${uStats.masteryPct}% MASTERED</div>
-                    <h3 class="study-banner-title">${escapeHtml(unit.title)}</h3>
-                    ${unit.description ? `<p class="study-banner-desc">${escapeHtml(unit.description)}</p>` : ""}
-                  </div>
-                </div>
-                <div class="study-banner-actions">
-                  <button type="button" class="study-banner-btn" data-unit-guide="${escapeHtml(unit.id)}" ${unit.lessons.length === 0 ? "disabled" : ""}>Notes</button>
-                  <button type="button" class="study-banner-btn" data-unit-quest="${escapeHtml(unit.id)}" ${uStats.totalItems === 0 ? "disabled" : ""}>Practice</button>
-                  ${canEdit ? `<button type="button" class="study-banner-btn" data-add-lesson="${escapeHtml(unit.id)}">+ Lesson</button>` : ""}
-                </div>
+                ${editingUnitId === unit.id ? `<div class="study-banner-edit-form">
+                        <input type="text" class="taro-input study-banner-input" value="${escapeHtml(editUnitTitle)}" placeholder="Unit title" data-edit-unit-title />
+                        <input type="text" class="taro-input study-banner-input" value="${escapeHtml(editUnitDesc)}" placeholder="Description (optional)" data-edit-unit-desc />
+                        <div class="study-banner-actions">
+                          <button type="button" class="study-banner-btn" data-save-unit-edit="${escapeHtml(unit.id)}">Save</button>
+                          <button type="button" class="study-banner-btn" data-cancel-unit-edit>Cancel</button>
+                        </div>
+                      </div>` : `<div class="study-banner-left">
+                        <button type="button" class="study-banner-fold-btn" data-fold-unit="${escapeHtml(unit.id)}" title="${isFolded ? "Expand unit" : "Collapse unit"}">
+                          ${isFolded ? "▸" : "▾"}
+                        </button>
+                        <div class="study-banner-titles">
+                          <div class="study-banner-kicker">UNIT ${uIdx + 1} · ${unit.lessons.length} ${unit.lessons.length === 1 ? "LESSON" : "LESSONS"} · ${uStats.masteryPct}% MASTERED</div>
+                          <h3 class="study-banner-title">${escapeHtml(unit.title)}</h3>
+                          ${unit.description ? `<p class="study-banner-desc">${escapeHtml(unit.description)}</p>` : ""}
+                        </div>
+                      </div>
+                      <div class="study-banner-actions">
+                        <button type="button" class="study-banner-btn" data-unit-guide="${escapeHtml(unit.id)}" ${unit.lessons.length === 0 ? "disabled" : ""}>Notes</button>
+                        <button type="button" class="study-banner-btn" data-unit-quest="${escapeHtml(unit.id)}" ${uStats.totalItems === 0 ? "disabled" : ""}>Practice</button>
+                        ${canEdit ? `<button type="button" class="study-banner-btn" data-add-lesson="${escapeHtml(unit.id)}">+ Lesson</button>` : ""}
+                        ${canEdit ? `<button type="button" class="study-banner-btn" data-start-unit-edit="${escapeHtml(unit.id)}" title="Rename unit">Edit</button>` : ""}
+                        ${canEdit ? `<button type="button" class="study-banner-btn is-danger" data-del-unit="${escapeHtml(unit.id)}" title="Delete unit">Delete</button>` : ""}
+                      </div>`}
               </div>
 
               ${isFolded ? "" : unit.lessons.length === 0 ? `<div class="taro-card taro-muted" style="text-align:center;padding:20px">No lessons in this unit yet.</div>` : pathLayout === "path" ? `<div class="study-winding-path">
@@ -32846,6 +32970,9 @@ Please report this to https://github.com/markedjs/marked.`;
                         </div>`}
             </section>`;
       }).join("")}
+        ${canEdit ? `<div class="study-add-unit-footer">
+                <button type="button" class="taro-btn" data-path-add-unit>+ Add unit</button>
+              </div>` : ""}
       </div>
     `;
       mount.querySelectorAll("[data-launcher-order-btn]").forEach((btn) => {
@@ -33067,6 +33194,78 @@ Please report this to https://github.com/markedjs/marked.`;
           render3();
         });
       });
+      mount.querySelectorAll("[data-start-unit-edit]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const u = mod.units.find((x) => x.id === btn.dataset.startUnitEdit);
+          if (!u) return;
+          editingUnitId = u.id;
+          editUnitTitle = u.title;
+          editUnitDesc = u.description || "";
+          render3();
+        });
+      });
+      mount.querySelector("[data-edit-unit-title]")?.addEventListener("input", (e) => {
+        editUnitTitle = e.target.value;
+      });
+      mount.querySelector("[data-edit-unit-desc]")?.addEventListener("input", (e) => {
+        editUnitDesc = e.target.value;
+      });
+      mount.querySelector("[data-cancel-unit-edit]")?.addEventListener("click", () => {
+        editingUnitId = null;
+        render3();
+      });
+      mount.querySelector("[data-save-unit-edit]")?.addEventListener("click", async (e) => {
+        const uId = e.currentTarget.dataset.saveUnitEdit || "";
+        if (!editUnitTitle.trim()) return;
+        const nextMod = {
+          ...mod,
+          units: mod.units.map(
+            (u) => u.id === uId ? { ...u, title: editUnitTitle.trim(), description: editUnitDesc.trim() || void 0 } : u
+          )
+        };
+        editingUnitId = null;
+        await saveModule(nextMod);
+        await taro.ui.toast("Updated unit", "success");
+        render3();
+      });
+      mount.querySelectorAll("[data-del-unit]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const u = mod.units.find((x) => x.id === btn.dataset.delUnit);
+          if (!u) return;
+          const ok = await taro.ui.confirm(`Delete unit "${u.title}" and all ${u.lessons.length} of its lessons?`);
+          if (!ok) return;
+          const nextMod = {
+            ...mod,
+            units: mod.units.filter((x) => x.id !== u.id).map((x, idx) => ({ ...x, position: idx }))
+          };
+          await saveModule(nextMod);
+          await taro.ui.toast(`Deleted "${u.title}"`, "success");
+          render3();
+        });
+      });
+      mount.querySelector("[data-path-add-unit]")?.addEventListener("click", async () => {
+        const n = mod.units.length + 1;
+        const uId = makeId("unit");
+        const nextMod = {
+          ...mod,
+          units: [
+            ...mod.units,
+            {
+              id: uId,
+              slug: `unit-${n}`,
+              title: `Unit ${n}`,
+              color: STUDY_COLOR_PALETTE[(n - 1) % STUDY_COLOR_PALETTE.length],
+              position: mod.units.length,
+              lessons: []
+            }
+          ]
+        };
+        await saveModule(nextMod);
+        editingUnitId = uId;
+        editUnitTitle = `Unit ${n}`;
+        editUnitDesc = "";
+        render3();
+      });
       mount.querySelectorAll("[data-les-quest]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const [uId, lId] = (btn.dataset.lesQuest || "").split("|");
@@ -33105,7 +33304,7 @@ Please report this to https://github.com/markedjs/marked.`;
         cleanupSubView();
         cleanupSubView = null;
       }
-      if (embedded) {
+      if (embedded && subView.kind === "main") {
         renderEmbeddedCard();
         return;
       }
@@ -33126,6 +33325,12 @@ Please report this to https://github.com/markedjs/marked.`;
           taro,
           mod,
           onSaveModule: saveModule,
+          onResetProgress: async () => {
+            progressMap = {};
+            await saveModuleProgress(taro, itemId, {});
+            await taro.ui.toast("Reset your progress for this module", "success");
+            closeSubView();
+          },
           onClose: closeSubView
         });
         return;
@@ -33500,7 +33705,8 @@ Please report this to https://github.com/markedjs/marked.`;
                       <span class="study-color-dot" style="background:${escapeHtml(m.color)}"></span>
                       <span class="study-widget-row-main">
                         <span class="study-widget-row-title">${m.code ? `<strong>${escapeHtml(m.code)}</strong> · ` : ""}${escapeHtml(m.title)}</span>
-                        <span class="taro-muted">${m.masteryPct}% mastered · ${m.lessons} lesson${m.lessons === 1 ? "" : "s"}</span>
+                        <span class="study-widget-row-meta taro-muted">${m.masteryPct}% mastered · ${m.lessons} lesson${m.lessons === 1 ? "" : "s"}</span>
+                        <span class="study-progress-track study-widget-row-bar"><span class="study-progress-fill" style="width:${m.masteryPct}%;background:${escapeHtml(m.color)}"></span></span>
                       </span>
                       <span class="study-badge ${m.dueItems > 0 ? "is-warn" : "is-good"}">
                         ${m.dueItems > 0 ? `${m.dueItems} due` : "Done"}

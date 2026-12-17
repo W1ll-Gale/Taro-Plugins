@@ -397,10 +397,11 @@ export function renderModuleSettingsView(
     taro: TaroPluginSdk;
     mod: StudyModule;
     onSaveModule: (next: StudyModule) => Promise<void>;
+    onResetProgress?: () => Promise<void>;
     onClose: () => void;
   }
 ) {
-  const { taro, mod, onSaveModule, onClose } = opts;
+  const { taro, mod, onSaveModule, onResetProgress, onClose } = opts;
   let title = mod.title;
   let code = mod.code || '';
   let description = mod.description || '';
@@ -497,6 +498,18 @@ export function renderModuleSettingsView(
           }
         </div>
 
+        ${
+          onResetProgress
+            ? `<div class="taro-card study-editor-section">
+                <div class="study-section-label">Personal SRS Progress</div>
+                <p class="taro-muted">Clear your personal mastery, due dates, stars, and notes for this module (other workspace members are unaffected).</p>
+                <div>
+                  <button type="button" class="taro-btn study-danger-btn" data-reset-progress>Reset my progress for this module</button>
+                </div>
+              </div>`
+            : ''
+        }
+
         <div class="study-row-end">
           <button type="button" class="taro-btn" data-close-2>Cancel</button>
           <button type="button" class="taro-btn taro-btn-primary" data-save-all>Save changes</button>
@@ -506,6 +519,12 @@ export function renderModuleSettingsView(
 
     container.querySelector('[data-close]')?.addEventListener('click', onClose);
     container.querySelector('[data-close-2]')?.addEventListener('click', onClose);
+    container.querySelector('[data-reset-progress]')?.addEventListener('click', async () => {
+      if (!onResetProgress) return;
+      const ok = await taro.ui.confirm(`Reset all of your personal SRS progress for "${mod.title}"?`);
+      if (!ok) return;
+      await onResetProgress();
+    });
     container.querySelector<HTMLInputElement>('[data-mod-title]')?.addEventListener('input', (e) => {
       title = (e.target as HTMLInputElement).value;
     });

@@ -2671,3 +2671,243 @@
   transform-origin: center center;
   transition: transform 140ms ease;
 }
+
+
+/* ===================================================
+   Upgraded Board Embed, Inline Unit Edit & Guide Nav
+   =================================================== */
+
+.study-embed-card {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.study-embed-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.study-embed-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.study-embed-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.study-embed-titles {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.study-embed-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.study-embed-title {
+  font-size: 15px;
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.study-embed-sub {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.study-embed-ring-wrap {
+  position: relative;
+  width: 50px;
+  height: 50px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.study-embed-ring-svg {
+  position: absolute;
+  inset: 0;
+  transform: rotate(-90deg);
+}
+
+.study-embed-ring-pct {
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.study-embed-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.study-embed-kpi {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--taro-surface-2);
+  border: 1px solid var(--taro-border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.study-embed-kpi-val {
+  font-size: 15px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.study-embed-kpi-val.is-warn {
+  color: #d97706;
+}
+
+.study-embed-kpi-val.is-good {
+  color: #10b981;
+}
+
+.study-embed-kpi-lbl {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--taro-muted);
+}
+
+.study-embed-units {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--taro-surface-2);
+  border: 1px solid var(--taro-border);
+}
+
+.study-embed-unit-row {
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr) 64px 30px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.study-embed-unit-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.study-embed-unit-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--taro-border);
+  overflow: hidden;
+}
+
+.study-embed-unit-pct {
+  text-align: right;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.study-embed-more {
+  font-size: 11px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.study-embed-empty {
+  font-size: 12px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--taro-surface-2);
+  border: 1px dashed var(--taro-border);
+  text-align: center;
+}
+
+.study-embed-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.study-embed-actions .taro-btn {
+  flex: 1 1 auto;
+  text-align: center;
+  justify-content: center;
+}
+
+/* Inline unit banner edit & add unit footer */
+.study-banner-edit-form {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.study-banner-input {
+  background: rgba(15, 23, 42, 0.45) !important;
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  color: #ffffff !important;
+}
+
+.study-banner-input::placeholder {
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.study-banner-btn.is-danger:hover:not(:disabled) {
+  background: rgba(225, 29, 72, 0.78);
+  border-color: rgba(253, 164, 175, 0.5);
+}
+
+.study-add-unit-footer {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 12px;
+}
+
+/* Study guide prev/next lesson navigation */
+.study-guide-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+}
+
+/* Home widget mini progress bar */
+.study-widget-row-meta {
+  font-size: 11px;
+}
+
+.study-widget-row-bar {
+  height: 4px;
+  margin-top: 3px;
+}
