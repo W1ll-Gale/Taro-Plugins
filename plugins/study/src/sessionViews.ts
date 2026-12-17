@@ -201,33 +201,42 @@ function renderQuestionInteractive(
       matchedRights.set(rOrig, Number(lStr));
     }
 
+    const pairColors = ['#8A52F7', '#2E97F5', '#1FBB74', '#FF4785', '#FFB700', '#FA5130', '#5765F5'];
     html += `<div class="study-match-hint taro-muted">Select an item on the left, then its match on the right. Tap a paired item to clear it.</div>`;
     html += `<div class="study-match-grid">`;
     html += `<div class="study-match-col">`;
     p.pairs.forEach((pair, lIdx) => {
       const pairedRightOrig = state.mapping[lIdx];
+      const isPaired = pairedRightOrig !== undefined;
+      const pColor = pairColors[lIdx % pairColors.length];
       let cls = 'study-match-btn';
       if (activeLeft === lIdx) cls += ' is-selected';
-      if (pairedRightOrig !== undefined) cls += ' is-paired';
-      if (opts.showTruth && pairedRightOrig !== undefined) {
+      if (isPaired) cls += ' is-paired';
+      if (opts.showTruth && isPaired) {
         cls += p.pairs[pairedRightOrig]?.right === pair.right ? ' is-correct' : ' is-wrong';
       }
-      const badge = pairedRightOrig !== undefined ? `<span class="study-match-badge">${lIdx + 1}</span>` : '';
+      const badge = isPaired
+        ? `<span class="study-match-badge is-filled" style="background:${pColor};border-color:${pColor};color:#fff">${lIdx + 1}</span>`
+        : `<span class="study-match-badge is-empty">${lIdx + 1}</span>`;
       html += `<button type="button" class="${cls}" data-match-left="${lIdx}" ${opts.locked ? 'disabled' : ''}>
-        ${badge}<span>${rich(pair.left, true)}</span>
+        ${badge}<span class="study-match-text">${rich(pair.left, true)}</span>
       </button>`;
     });
     html += `</div><div class="study-match-col">`;
     state.rightOrder.forEach((rItem) => {
       const ownerLeft = matchedRights.get(rItem.origIdx);
+      const isPaired = ownerLeft !== undefined;
+      const pColor = isPaired ? pairColors[ownerLeft % pairColors.length] : '';
       let cls = 'study-match-btn';
-      if (ownerLeft !== undefined) cls += ' is-paired';
-      if (opts.showTruth && ownerLeft !== undefined) {
+      if (isPaired) cls += ' is-paired';
+      if (opts.showTruth && isPaired) {
         cls += p.pairs[ownerLeft]?.right === rItem.text ? ' is-correct' : ' is-wrong';
       }
-      const badge = ownerLeft !== undefined ? `<span class="study-match-badge">${ownerLeft + 1}</span>` : '';
+      const badge = isPaired
+        ? `<span class="study-match-badge is-filled" style="background:${pColor};border-color:${pColor};color:#fff">${ownerLeft + 1}</span>`
+        : `<span class="study-match-badge is-empty">·</span>`;
       html += `<button type="button" class="${cls}" data-match-right="${rItem.origIdx}" ${opts.locked ? 'disabled' : ''}>
-        ${badge}<span>${rich(rItem.text, true)}</span>
+        ${badge}<span class="study-match-text">${rich(rItem.text, true)}</span>
       </button>`;
     });
     html += `</div></div>`;

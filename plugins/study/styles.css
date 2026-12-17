@@ -2987,3 +2987,24 @@
   padding: 7px 9px;
   gap: 5px;
 }
+
+
+/* Zero layout shift on Match Pairs selection/pairing */
+.study-match-btn {
+  align-items: center;
+  min-height: 44px;
+}
+
+.study-match-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.study-match-badge.is-empty {
+  opacity: 0.45;
+  color: var(--taro-muted);
+}
+
+.study-match-badge.is-filled {
+  opacity: 1;
+}
