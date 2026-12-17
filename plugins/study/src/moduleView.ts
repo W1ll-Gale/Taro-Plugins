@@ -141,6 +141,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   let dailyGoal = 50;
   let soundOn = true;
   let launcherUnitIds = new Set<string>();
+  let pickUnitsOpen = false;
   let launcherTag = '';
   let launcherOrder: 'smart' | 'random' = 'smart';
   let launcherLimit = 12;
@@ -178,7 +179,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   };
 
   const syncSettings = async () => {
-    const cfg = await taro.config.getUser().catch(() => ({}));
+    const cfg = await taro.config.getUser().catch((): Record<string, unknown> => ({}));
     dailyGoal = Number(cfg.daily_xp_goal) || 50;
     soundOn = cfg.sound_enabled !== false;
     soundEngine.enabled = soundOn;
@@ -432,15 +433,16 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     });
 
     mount.querySelector('[data-review-all-due-q]')?.addEventListener('click', async () => {
-      const pool = await loadWorkspaceDuePool(taro, 25);
-      if (pool.questions.length === 0) {
+      const pool = await loadWorkspaceDuePool(taro);
+      const dueQuestions = pool.dueQuestions.slice(0, 25);
+      if (dueQuestions.length === 0) {
         await taro.ui.toast('No due questions across workspace modules', 'info');
         return;
       }
       subView = {
         kind: 'cross_quest',
-        title: `All Workspace Modules: Due Questions (${pool.questions.length})`,
-        questions: pool.questions,
+        title: `All Workspace Modules: Due Questions (${dueQuestions.length})`,
+        questions: dueQuestions,
         progressByItemId: pool.progressByItemId,
         moduleIdByItemId: pool.moduleIdByItemId,
         glossary: pool.glossary,
@@ -450,15 +452,16 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     });
 
     mount.querySelector('[data-review-all-due-fc]')?.addEventListener('click', async () => {
-      const pool = await loadWorkspaceDuePool(taro, 25);
-      if (pool.flashcards.length === 0) {
+      const pool = await loadWorkspaceDuePool(taro);
+      const dueFlashcards = pool.dueFlashcards.slice(0, 25);
+      if (dueFlashcards.length === 0) {
         await taro.ui.toast('No due flashcards across workspace modules', 'info');
         return;
       }
       subView = {
         kind: 'cross_flashcards',
-        title: `All Workspace Modules: Due Flashcards (${pool.flashcards.length})`,
-        cards: pool.flashcards,
+        title: `All Workspace Modules: Due Flashcards (${dueFlashcards.length})`,
+        cards: dueFlashcards,
         progressByItemId: pool.progressByItemId,
         moduleIdByItemId: pool.moduleIdByItemId,
         glossary: pool.glossary,
@@ -638,9 +641,14 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     mount.innerHTML = `
       <div class="study-launcher taro-card">
         <div class="study-launcher-top">
-          <div class="study-seg-group" role="group" aria-label="Practice order">
-            <button type="button" class="study-seg-btn${launcherOrder === 'smart' ? ' is-active' : ''}" data-launcher-order-btn="smart">Due &amp; weak</button>
-            <button type="button" class="study-seg-btn${launcherOrder === 'random' ? ' is-active' : ''}" data-launcher-order-btn="random">Random</button>
+          <div class="study-seg-group" role="group" aria-label="Practice mode">
+            <button type="button" class="study-seg-btn${launcherOrder === 'smart' && !pickUnitsOpen ? ' is-active' : ''}" data-launcher-order-btn="smart">Due &amp; weak</button>
+            <button type="button" class="study-seg-btn${launcherOrder === 'random' && !pickUnitsOpen ? ' is-active' : ''}" data-launcher-order-btn="random">Random</button>
+            ${
+              mod.units.length > 1
+                ? `<button type="button" class="study-seg-btn${pickUnitsOpen || selectedUnitList.length > 0 ? ' is-active' : ''}" data-toggle-pick-units>Pick units${selectedUnitList.length > 0 ? ` (${selectedUnitList.length})` : ''}</button>`
+                : ''
+            }
           </div>
           <div class="study-launcher-right-controls">
             ${
@@ -665,15 +673,16 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           </div>
         </div>
         ${
-          mod.units.length > 1
+          mod.units.length > 1 && pickUnitsOpen
             ? `<div class="study-launcher-units">
                 <button type="button" class="study-filter-pill${selectedUnitList.length === 0 ? ' is-active' : ''}" data-unit-chip="all">All units</button>
                 ${mod.units
                   .map((u, uIdx) => {
                     const uColor = u.color || STUDY_COLOR_PALETTE[uIdx % STUDY_COLOR_PALETTE.length];
-                    return `<button type="button" class="study-filter-pill${launcherUnitIds.has(u.id) ? ' is-active' : ''}" data-unit-chip="${escapeHtml(u.id)}">
+                    const shortLabel = u.title.replace(/^Lecture\s+0?(\d+)\s*:\s*/i, 'L$1: ');
+                    return `<button type="button" class="study-filter-pill${launcherUnitIds.has(u.id) ? ' is-active' : ''}" data-unit-chip="${escapeHtml(u.id)}" title="${escapeHtml(u.title)}">
                       <span class="study-color-dot" style="background:${escapeHtml(uColor)};width:7px;height:7px"></span>
-                      ${escapeHtml(u.title)}
+                      ${escapeHtml(shortLabel)}
                     </button>`;
                   })
                   .join('')}
@@ -866,8 +875,13 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     mount.querySelectorAll<HTMLButtonElement>('[data-launcher-order-btn]').forEach((btn) => {
       btn.addEventListener('click', () => {
         launcherOrder = btn.dataset.launcherOrderBtn === 'random' ? 'random' : 'smart';
+        pickUnitsOpen = false;
         render();
       });
+    });
+    mount.querySelector('[data-toggle-pick-units]')?.addEventListener('click', () => {
+      pickUnitsOpen = !pickUnitsOpen;
+      render();
     });
     mount.querySelector<HTMLSelectElement>('[data-launcher-tag]')?.addEventListener('change', (e) => {
       launcherTag = (e.target as HTMLSelectElement).value;

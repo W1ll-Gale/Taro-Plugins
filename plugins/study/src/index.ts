@@ -14,7 +14,7 @@ function initStudyPlugin(taro: TaroPluginSdk) {
   });
 
   taro.register.onCommand('open_study_module', async () => {
-    const wsCfg = await taro.config.getWorkspace().catch(() => ({}));
+    const wsCfg = await taro.config.getWorkspace().catch((): Record<string, unknown> => ({}));
     const configured = typeof wsCfg.default_module === 'string' ? wsCfg.default_module : '';
     const items = await taro.workspace.listItems({ kind: STUDY_ITEM_KIND });
     const target = items.find((i) => i.id === configured) || items[0];

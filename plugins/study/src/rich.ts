@@ -17,6 +17,7 @@ import langCss from 'highlight.js/lib/languages/css';
 import langMarkdown from 'highlight.js/lib/languages/markdown';
 import langPlaintext from 'highlight.js/lib/languages/plaintext';
 import type { StudyGlossaryTerm } from './types';
+import { renderMermaidSvg } from './mermaid';
 
 hljs.registerLanguage('c', langC);
 hljs.registerLanguage('cpp', langCpp);
@@ -203,6 +204,12 @@ function preprocessContent(raw: string): { text: string; tokens: Map<string, str
     const lang = (langRaw || '').trim().toLowerCase();
     const trimmedBody = body.replace(/\n$/, '');
     if (lang === 'mermaid') {
+      const svg = renderMermaidSvg(trimmedBody);
+      if (svg) {
+        return hold(
+          `<div class="study-mermaid" role="button" tabindex="0" title="Click to zoom diagram">${svg}</div>`
+        );
+      }
       return hold(
         `<div class="study-code-block"><div class="study-code-lang">mermaid</div><pre><code>${escapeHtml(trimmedBody)}</code></pre></div>`
       );
@@ -291,7 +298,7 @@ function annotateGlossaryTerms(sanitizedHtml: string, glossary: StudyGlossaryTer
   while ((cur = walker.nextNode())) {
     const parent = cur.parentElement;
     if (!parent) continue;
-    if (parent.closest('.study-tip-term, math, .study-math-inline, .study-math-block, a, pre, script, style')) {
+    if (parent.closest('.study-tip-term, .study-mermaid, svg, math, .study-math-inline, .study-math-block, a, pre, script, style')) {
       continue;
     }
     if (!cur.nodeValue || !cur.nodeValue.trim()) continue;
@@ -348,8 +355,8 @@ function annotateGlossaryTerms(sanitizedHtml: string, glossary: StudyGlossaryTer
 }
 
 const PURIFY_CONFIG = {
-  USE_PROFILES: { html: true, mathMl: true },
-  ADD_ATTR: ['data-tip-term', 'data-tip-info', 'data-tip-syntax', 'tabindex', 'role'],
+  USE_PROFILES: { html: true, mathMl: true, svg: true },
+  ADD_ATTR: ['data-tip-term', 'data-tip-info', 'data-tip-syntax', 'tabindex', 'role', 'marker-end', 'marker-start'],
   FORBID_TAGS: ['style', 'script', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'select'],
   FORBID_ATTR: ['style', 'onerror', 'onload', 'onclick'],
 };
@@ -388,7 +395,69 @@ export function renderRichHtml(
 }
 
 let activePopover: HTMLDivElement | null = null;
+let activeZoomModal: HTMLDivElement | null = null;
 let popoverBound = false;
+
+function hideZoomModal() {
+  if (activeZoomModal) {
+    activeZoomModal.remove();
+    activeZoomModal = null;
+  }
+}
+
+function showMermaidZoom(mermaidEl: HTMLElement) {
+  const svg = mermaidEl.querySelector('svg');
+  if (!svg) return;
+  hideTooltipPopover();
+  hideZoomModal();
+
+  let zoom = 1;
+  const overlay = document.createElement('div');
+  overlay.className = 'study-zoom-overlay';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.innerHTML = `
+    <div class="study-zoom-bar">
+      <button type="button" class="taro-btn" data-zoom-out>−</button>
+      <span class="study-pill" data-zoom-pct>100%</span>
+      <button type="button" class="taro-btn" data-zoom-in>+</button>
+      <button type="button" class="taro-btn" data-zoom-reset>Reset</button>
+      <button type="button" class="taro-btn taro-btn-primary" data-zoom-close>Close</button>
+    </div>
+    <div class="study-zoom-canvas">
+      <div class="study-zoom-stage"></div>
+    </div>
+  `;
+  const stage = overlay.querySelector<HTMLElement>('.study-zoom-stage')!;
+  const clone = svg.cloneNode(true) as SVGSVGElement;
+  stage.appendChild(clone);
+  document.body.appendChild(overlay);
+  activeZoomModal = overlay;
+
+  const applyZoom = () => {
+    stage.style.transform = `scale(${zoom})`;
+    const lbl = overlay.querySelector('[data-zoom-pct]');
+    if (lbl) lbl.textContent = `${Math.round(zoom * 100)}%`;
+  };
+  overlay.querySelector('[data-zoom-out]')?.addEventListener('click', () => {
+    zoom = Math.max(0.5, Number((zoom - 0.2).toFixed(2)));
+    applyZoom();
+  });
+  overlay.querySelector('[data-zoom-in]')?.addEventListener('click', () => {
+    zoom = Math.min(3, Number((zoom + 0.25).toFixed(2)));
+    applyZoom();
+  });
+  overlay.querySelector('[data-zoom-reset]')?.addEventListener('click', () => {
+    zoom = 1;
+    applyZoom();
+  });
+  overlay.querySelector('[data-zoom-close]')?.addEventListener('click', hideZoomModal);
+  overlay.addEventListener('click', (ev) => {
+    if (ev.target === overlay || (ev.target as HTMLElement)?.classList?.contains('study-zoom-canvas')) {
+      hideZoomModal();
+    }
+  });
+}
 
 function hideTooltipPopover() {
   if (activePopover) {
@@ -433,6 +502,12 @@ export function ensureTooltipListeners() {
   popoverBound = true;
 
   document.addEventListener('click', (e) => {
+    const mermaidEl = (e.target as HTMLElement | null)?.closest?.('.study-mermaid') as HTMLElement | null;
+    if (mermaidEl && !mermaidEl.closest('.study-zoom-overlay')) {
+      e.stopPropagation();
+      showMermaidZoom(mermaidEl);
+      return;
+    }
     const target = (e.target as HTMLElement | null)?.closest?.('.study-tip-term') as HTMLElement | null;
     if (target) {
       e.stopPropagation();
@@ -446,10 +521,17 @@ export function ensureTooltipListeners() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      hideZoomModal();
       hideTooltipPopover();
       return;
     }
     if (e.key === 'Enter' || e.key === ' ') {
+      const mermaidEl = (e.target as HTMLElement | null)?.closest?.('.study-mermaid') as HTMLElement | null;
+      if (mermaidEl) {
+        e.preventDefault();
+        showMermaidZoom(mermaidEl);
+        return;
+      }
       const target = (e.target as HTMLElement | null)?.closest?.('.study-tip-term') as HTMLElement | null;
       if (target) {
         e.preventDefault();

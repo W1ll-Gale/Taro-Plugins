@@ -6,8 +6,8 @@ import { computeLevelFromXp } from './srs';
 export async function mountStudyWidget(root: HTMLElement, taro: TaroPluginSdk): Promise<void> {
   const render = async () => {
     const [userCfg, wsCfg] = await Promise.all([
-      taro.config.getUser().catch(() => ({})),
-      taro.config.getWorkspace().catch(() => ({})),
+      taro.config.getUser().catch((): Record<string, unknown> => ({})),
+      taro.config.getWorkspace().catch((): Record<string, unknown> => ({})),
     ]);
     const dailyGoal = Number(userCfg.daily_xp_goal) || 50;
     const defaultModuleId = typeof wsCfg.default_module === 'string' ? wsCfg.default_module : '';

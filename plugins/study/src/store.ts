@@ -98,7 +98,7 @@ export function parseModuleFromDocData(
     .map((u, uIdx) => {
       const lessonIds = Array.isArray(u.lessonIds) ? u.lessonIds.filter((x) => typeof x === 'string') : [];
       const lessons: StudyLesson[] = lessonIds
-        .map((lid, lIdx) => {
+        .map((lid, lIdx): StudyLesson | null => {
           const rawL = data[lessonDocKey(lid)] as Partial<StudyLesson> | undefined;
           if (!rawL || typeof rawL !== 'object') return null;
           return {
@@ -114,7 +114,7 @@ export function parseModuleFromDocData(
             questions: Array.isArray(rawL.questions) ? (rawL.questions as StudyQuestion[]) : [],
           };
         })
-        .filter((x): x is StudyLesson => Boolean(x))
+        .filter((x): x is StudyLesson => x !== null)
         .sort((a, b) => a.position - b.position);
 
       return {

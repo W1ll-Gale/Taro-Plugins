@@ -1843,8 +1843,8 @@
       };
     }).filter((c2) => Boolean(c2));
     const rawQuestions = Array.isArray(raw.questions) ? raw.questions : [];
-    const questions2 = rawQuestions.map((q, idx) => validateAndNormalizeQuestion(q, idx, slug, errors, warnings)).filter((q) => Boolean(q));
-    if (flashcards.length === 0 && questions2.length === 0) {
+    const questions = rawQuestions.map((q, idx) => validateAndNormalizeQuestion(q, idx, slug, errors, warnings)).filter((q) => Boolean(q));
+    if (flashcards.length === 0 && questions.length === 0) {
       warnings.push(`Lesson "${title}" has no flashcards or questions yet.`);
     }
     return {
@@ -1855,7 +1855,7 @@
       glossary: glossary.length > 0 ? glossary : void 0,
       position: typeof raw.position === "number" ? raw.position : index,
       flashcards,
-      questions: questions2
+      questions
     };
   }
   function parseAndValidateStudyImport(rawText, fallbackTarget) {
@@ -2695,15 +2695,15 @@
   function countModuleTotals(mod) {
     let lessons = 0;
     let flashcards = 0;
-    let questions2 = 0;
+    let questions = 0;
     for (const u of mod.units || []) {
       lessons += u.lessons.length;
       for (const l of u.lessons) {
         flashcards += l.flashcards.length;
-        questions2 += l.questions.length;
+        questions += l.questions.length;
       }
     }
-    return { units: mod.units.length, lessons, flashcards, questions: questions2 };
+    return { units: mod.units.length, lessons, flashcards, questions };
   }
   function collectModuleGlossary(mod) {
     const map = /* @__PURE__ */ new Map();
@@ -2748,7 +2748,7 @@
   }
   function collectModuleItems(mod, opts) {
     const flashcards = [];
-    const questions2 = [];
+    const questions = [];
     const unitSet = opts?.unitIds && opts.unitIds.length > 0 ? new Set(opts.unitIds) : null;
     const tagFilter = opts?.tag?.trim().toLowerCase() || "";
     for (const unit of mod.units || []) {
@@ -2763,16 +2763,16 @@
         const lessonQuestions = lesson.questions.length > 0 ? lesson.questions : opts?.synthesizeIfEmpty ? synthesizeQuestionsFromFlashcards(lesson) : [];
         for (const q of lessonQuestions) {
           if (tagFilter && !(q.tags || []).some((t) => t.trim().toLowerCase() === tagFilter)) continue;
-          questions2.push({ ...q, lessonTitle: lesson.title, unitTitle: unit.title, unitId: unit.id });
+          questions.push({ ...q, lessonTitle: lesson.title, unitTitle: unit.title, unitId: unit.id });
         }
       }
     }
-    return { flashcards, questions: questions2 };
+    return { flashcards, questions };
   }
   function buildWeakAreasPrompt(mod, progressMap) {
-    const { flashcards, questions: questions2 } = collectModuleItems(mod);
+    const { flashcards, questions } = collectModuleItems(mod);
     const entries2 = [];
-    for (const q of questions2) {
+    for (const q of questions) {
       const p = progressMap[q.id];
       if (!p || p.times_seen === 0) continue;
       if (p.lapses > 0 || p.mastery_score < 60) {
@@ -27244,6 +27244,667 @@ Please report this to https://github.com/markedjs/marked.`;
     };
   }
 
+  // plugins/study/src/mermaid.ts
+  function esc(s) {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function unquote(s) {
+    const t = s.trim();
+    if (t.startsWith('"') && t.endsWith('"') || t.startsWith("'") && t.endsWith("'")) {
+      return t.slice(1, -1).replace(/\\n/g, "\n").replace(/<br\s*\/?>/gi, "\n");
+    }
+    return t.replace(/\\n/g, "\n").replace(/<br\s*\/?>/gi, "\n");
+  }
+  function wrapLines(text3, maxChars = 24) {
+    const rawLines = text3.split("\n");
+    const out = [];
+    for (const raw of rawLines) {
+      const words = raw.trim().split(/\s+/).filter(Boolean);
+      if (words.length === 0) continue;
+      let cur = "";
+      for (const w of words) {
+        if (!cur) {
+          cur = w;
+        } else if (cur.length + 1 + w.length <= maxChars) {
+          cur += " " + w;
+        } else {
+          out.push(cur);
+          cur = w;
+        }
+      }
+      if (cur) out.push(cur);
+    }
+    return out.length > 0 ? out : [""];
+  }
+  var svgUid = 0;
+  function parseNodeToken(token) {
+    const t = token.trim();
+    if (!t) return null;
+    if (t === "[*]") return { id: "__star__", label: "", shape: "start" };
+    const m = t.match(/^([A-Za-z0-9_.:-]+)\s*(.*)$/);
+    if (!m) return null;
+    const id = m[1];
+    const rest = m[2].trim();
+    if (!rest) return { id };
+    if (rest.startsWith("([") && rest.endsWith("])")) {
+      return { id, label: unquote(rest.slice(2, -2)), shape: "stadium" };
+    }
+    if (rest.startsWith("((") && rest.endsWith("))")) {
+      return { id, label: unquote(rest.slice(2, -2)), shape: "circle" };
+    }
+    if (rest.startsWith("[[") && rest.endsWith("]]")) {
+      return { id, label: unquote(rest.slice(2, -2)), shape: "subroutine" };
+    }
+    if (rest.startsWith("[(") && rest.endsWith(")]")) {
+      return { id, label: unquote(rest.slice(2, -2)), shape: "cylinder" };
+    }
+    if (rest.startsWith("[") && rest.endsWith("]")) {
+      return { id, label: unquote(rest.slice(1, -1)), shape: "rect" };
+    }
+    if (rest.startsWith("(") && rest.endsWith(")")) {
+      return { id, label: unquote(rest.slice(1, -1)), shape: "round" };
+    }
+    if (rest.startsWith("{") && rest.endsWith("}")) {
+      return { id, label: unquote(rest.slice(1, -1)), shape: "diamond" };
+    }
+    return { id };
+  }
+  function tokenizeFlowStatement(line) {
+    const nodes = [];
+    const edges = [];
+    let i2 = 0;
+    let buf = "";
+    let quote = null;
+    let depth = 0;
+    const tryMatchEdgeAt = (pos) => {
+      const sub2 = line.slice(pos);
+      const inlinePatterns = [
+        { re: /^<--\s+([^->]+?)\s+-->/, style: "solid", arrowEnd: true, arrowStart: true },
+        { re: /^--\s+([^->]+?)\s+-->/, style: "solid", arrowEnd: true, arrowStart: false },
+        { re: /^--\s+([^->]+?)\s+---/, style: "solid", arrowEnd: false, arrowStart: false },
+        { re: /^-\.\s+([^->]+?)\s+\.->/, style: "dotted", arrowEnd: true, arrowStart: false },
+        { re: /^==\s+([^=>]+?)\s+==>/, style: "thick", arrowEnd: true, arrowStart: false }
+      ];
+      for (const p of inlinePatterns) {
+        const m2 = sub2.match(p.re);
+        if (m2) {
+          return {
+            len: m2[0].length,
+            edge: { style: p.style, arrowEnd: p.arrowEnd, arrowStart: p.arrowStart, label: unquote(m2[1]) }
+          };
+        }
+      }
+      const arrowRe = /^(<-->|<-\.->|<==>|-->|---|-\.->|-\.-|==>|===|->)(?:\s*\|([^|]*)\|)?/;
+      const m = sub2.match(arrowRe);
+      if (!m) return null;
+      const raw = m[1];
+      const label = m[2] !== void 0 ? unquote(m[2]) : void 0;
+      const style = raw.includes(".") ? "dotted" : raw.includes("=") ? "thick" : "solid";
+      const arrowEnd = raw.endsWith(">");
+      const arrowStart = raw.startsWith("<");
+      return { len: m[0].length, edge: { style, arrowEnd, arrowStart, label } };
+    };
+    while (i2 < line.length) {
+      const ch2 = line[i2];
+      if (quote) {
+        buf += ch2;
+        if (ch2 === quote && line[i2 - 1] !== "\\") quote = null;
+        i2 += 1;
+        continue;
+      }
+      if (ch2 === '"' || ch2 === "'") {
+        quote = ch2;
+        buf += ch2;
+        i2 += 1;
+        continue;
+      }
+      if (ch2 === "[" || ch2 === "(" || ch2 === "{") {
+        depth += 1;
+        buf += ch2;
+        i2 += 1;
+        continue;
+      }
+      if ((ch2 === "]" || ch2 === ")" || ch2 === "}") && depth > 0) {
+        depth -= 1;
+        buf += ch2;
+        i2 += 1;
+        continue;
+      }
+      if (depth === 0) {
+        const match = tryMatchEdgeAt(i2);
+        if (match) {
+          nodes.push(buf.trim());
+          edges.push(match.edge);
+          buf = "";
+          i2 += match.len;
+          continue;
+        }
+      }
+      buf += ch2;
+      i2 += 1;
+    }
+    if (buf.trim()) nodes.push(buf.trim());
+    return { nodes, edges };
+  }
+  function layoutAndRenderGraph(direction, nodesMap, edges, subgraphs) {
+    const nodes = Array.from(nodesMap.values());
+    if (nodes.length === 0) return "";
+    const horizontal = direction === "LR" || direction === "RL";
+    const reversed = direction === "RL" || direction === "BT";
+    const dims = /* @__PURE__ */ new Map();
+    for (const n of nodes) {
+      if (n.shape === "start" || n.shape === "end") {
+        dims.set(n.id, { w: 26, h: 26, lines: [] });
+        continue;
+      }
+      const lines = wrapLines(n.label, horizontal ? 22 : 28);
+      const maxLen = Math.max(...lines.map((l) => l.length), 3);
+      const charW = 7.4;
+      const lineH = 17;
+      let w = Math.max(84, Math.min(240, Math.round(maxLen * charW + 28)));
+      let h = Math.max(40, lines.length * lineH + 20);
+      if (n.shape === "diamond") {
+        w = Math.round(w * 1.25);
+        h = Math.round(h * 1.45);
+      } else if (n.shape === "circle") {
+        const d = Math.max(w, h, 56);
+        w = d;
+        h = d;
+      }
+      dims.set(n.id, { w, h, lines });
+    }
+    const rank = /* @__PURE__ */ new Map();
+    const inDeg = /* @__PURE__ */ new Map();
+    const adj = /* @__PURE__ */ new Map();
+    for (const n of nodes) {
+      rank.set(n.id, 0);
+      inDeg.set(n.id, 0);
+      adj.set(n.id, []);
+    }
+    for (const e of edges) {
+      if (e.from === e.to) continue;
+      adj.get(e.from)?.push(e.to);
+      inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
+    }
+    const queue = [];
+    for (const n of nodes) {
+      if ((inDeg.get(n.id) || 0) === 0) queue.push(n.id);
+    }
+    if (queue.length === 0 && nodes.length > 0) queue.push(nodes[0].id);
+    const visitedCount = /* @__PURE__ */ new Map();
+    const maxSteps = nodes.length * Math.max(2, edges.length + 1);
+    let steps = 0;
+    while (queue.length > 0 && steps < maxSteps) {
+      steps += 1;
+      const u = queue.shift();
+      const uRank = rank.get(u) || 0;
+      for (const v of adj.get(u) || []) {
+        const vc = (visitedCount.get(v) || 0) + 1;
+        if (vc > nodes.length) continue;
+        visitedCount.set(v, vc);
+        if (uRank + 1 > (rank.get(v) || 0)) {
+          rank.set(v, uRank + 1);
+          queue.push(v);
+        }
+      }
+    }
+    const maxRank = Math.max(...Array.from(rank.values()), 0);
+    const layers = Array.from({ length: maxRank + 1 }, () => []);
+    for (const n of nodes) {
+      const r = reversed ? maxRank - (rank.get(n.id) || 0) : rank.get(n.id) || 0;
+      layers[r].push(n);
+    }
+    const pad2 = 28;
+    const primaryGap = horizontal ? 56 : 48;
+    const secondaryGap = horizontal ? 24 : 28;
+    const pos = /* @__PURE__ */ new Map();
+    const layerPrimarySize = [];
+    const layerSecondaryTotal = [];
+    for (let r = 0; r < layers.length; r++) {
+      const layer = layers[r];
+      let maxPrim = 0;
+      let totalSec = 0;
+      layer.forEach((n, idx) => {
+        const d = dims.get(n.id);
+        maxPrim = Math.max(maxPrim, horizontal ? d.w : d.h);
+        totalSec += (horizontal ? d.h : d.w) + (idx > 0 ? secondaryGap : 0);
+      });
+      layerPrimarySize.push(maxPrim);
+      layerSecondaryTotal.push(totalSec);
+    }
+    const maxSecondary = Math.max(...layerSecondaryTotal, 80);
+    let cursorPrim = pad2;
+    for (let r = 0; r < layers.length; r++) {
+      const layer = layers[r];
+      const primSize = layerPrimarySize[r];
+      const secTotal = layerSecondaryTotal[r];
+      let cursorSec = pad2 + (maxSecondary - secTotal) / 2;
+      for (const n of layer) {
+        const d = dims.get(n.id);
+        if (horizontal) {
+          const x = cursorPrim + (primSize - d.w) / 2;
+          const y = cursorSec;
+          pos.set(n.id, { x, y, w: d.w, h: d.h });
+          cursorSec += d.h + secondaryGap;
+        } else {
+          const x = cursorSec;
+          const y = cursorPrim + (primSize - d.h) / 2;
+          pos.set(n.id, { x, y, w: d.w, h: d.h });
+          cursorSec += d.w + secondaryGap;
+        }
+      }
+      cursorPrim += primSize + primaryGap;
+    }
+    const totalW = Math.ceil(horizontal ? cursorPrim - primaryGap + pad2 : maxSecondary + pad2 * 2);
+    const totalH = Math.ceil(horizontal ? maxSecondary + pad2 * 2 : cursorPrim - primaryGap + pad2);
+    const uid = ++svgUid;
+    const parts = [];
+    parts.push(
+      `<svg class="study-mermaid-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalW} ${totalH}" width="${totalW}" height="${totalH}" role="img" aria-label="Mermaid diagram">`
+    );
+    parts.push(
+      `<defs><marker id="sm-arrow-${uid}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" class="sm-arrow-head" /></marker></defs>`
+    );
+    for (const sg of subgraphs) {
+      const boxes = sg.nodeIds.map((id) => pos.get(id)).filter((b) => Boolean(b));
+      if (boxes.length === 0) continue;
+      const minX = Math.min(...boxes.map((b) => b.x)) - 14;
+      const minY = Math.min(...boxes.map((b) => b.y)) - 26;
+      const maxX = Math.max(...boxes.map((b) => b.x + b.w)) + 14;
+      const maxY = Math.max(...boxes.map((b) => b.y + b.h)) + 14;
+      parts.push(
+        `<g class="sm-subgraph"><rect x="${minX}" y="${minY}" width="${maxX - minX}" height="${maxY - minY}" rx="10" class="sm-subgraph-box" /><text x="${minX + 10}" y="${minY + 16}" class="sm-subgraph-title">${esc(sg.title)}</text></g>`
+      );
+    }
+    for (const e of edges) {
+      const a2 = pos.get(e.from);
+      const b = pos.get(e.to);
+      if (!a2 || !b) continue;
+      let x1, y1, x2, y2, pathD, mx, my;
+      if (e.from === e.to) {
+        x1 = a2.x + a2.w;
+        y1 = a2.y + a2.h * 0.35;
+        x2 = a2.x + a2.w;
+        y2 = a2.y + a2.h * 0.7;
+        pathD = `M ${x1} ${y1} C ${x1 + 36} ${y1 - 18}, ${x2 + 36} ${y2 + 18}, ${x2} ${y2}`;
+        mx = x1 + 30;
+        my = (y1 + y2) / 2;
+      } else if (horizontal) {
+        const forward = b.x >= a2.x;
+        x1 = forward ? a2.x + a2.w : a2.x;
+        y1 = a2.y + a2.h / 2;
+        x2 = forward ? b.x : b.x + b.w;
+        y2 = b.y + b.h / 2;
+        const dx = Math.max(24, Math.abs(x2 - x1) * 0.45);
+        const cx1 = forward ? x1 + dx : x1 - dx;
+        const cx2 = forward ? x2 - dx : x2 + dx;
+        pathD = `M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`;
+        mx = (x1 + x2) / 2;
+        my = (y1 + y2) / 2;
+      } else {
+        const forward = b.y >= a2.y;
+        x1 = a2.x + a2.w / 2;
+        y1 = forward ? a2.y + a2.h : a2.y;
+        x2 = b.x + b.w / 2;
+        y2 = forward ? b.y : b.y + b.h;
+        const dy = Math.max(20, Math.abs(y2 - y1) * 0.45);
+        const cy1 = forward ? y1 + dy : y1 - dy;
+        const cy2 = forward ? y2 - dy : y2 + dy;
+        pathD = `M ${x1} ${y1} C ${x1} ${cy1}, ${x2} ${cy2}, ${x2} ${y2}`;
+        mx = (x1 + x2) / 2;
+        my = (y1 + y2) / 2;
+      }
+      const edgeCls = `sm-edge${e.style === "dotted" ? " is-dotted" : e.style === "thick" ? " is-thick" : ""}`;
+      const markerEnd = e.arrowEnd ? ` marker-end="url(#sm-arrow-${uid})"` : "";
+      const markerStart = e.arrowStart ? ` marker-start="url(#sm-arrow-${uid})"` : "";
+      parts.push(`<path d="${pathD}" class="${edgeCls}" fill="none"${markerStart}${markerEnd} />`);
+      if (e.label) {
+        const lw = Math.max(28, e.label.length * 6.8 + 12);
+        parts.push(
+          `<g class="sm-edge-label"><rect x="${(mx - lw / 2).toFixed(1)}" y="${(my - 10).toFixed(1)}" width="${lw.toFixed(1)}" height="20" rx="5" class="sm-edge-label-bg" /><text x="${mx.toFixed(1)}" y="${(my + 4).toFixed(1)}" text-anchor="middle" class="sm-edge-label-text">${esc(e.label)}</text></g>`
+        );
+      }
+    }
+    for (const n of nodes) {
+      const box = pos.get(n.id);
+      const d = dims.get(n.id);
+      const cx = box.x + box.w / 2;
+      const cy = box.y + box.h / 2;
+      if (n.shape === "start") {
+        parts.push(`<circle cx="${cx}" cy="${cy}" r="9" class="sm-state-dot" />`);
+        continue;
+      }
+      if (n.shape === "end") {
+        parts.push(
+          `<circle cx="${cx}" cy="${cy}" r="11" class="sm-node-box" /><circle cx="${cx}" cy="${cy}" r="6" class="sm-state-dot" />`
+        );
+        continue;
+      }
+      let shapeSvg = "";
+      if (n.shape === "diamond") {
+        const pts = `${cx},${box.y} ${box.x + box.w},${cy} ${cx},${box.y + box.h} ${box.x},${cy}`;
+        shapeSvg = `<polygon points="${pts}" class="sm-node-box is-diamond" />`;
+      } else if (n.shape === "circle") {
+        shapeSvg = `<circle cx="${cx}" cy="${cy}" r="${box.w / 2}" class="sm-node-box" />`;
+      } else if (n.shape === "stadium") {
+        shapeSvg = `<rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="${box.h / 2}" class="sm-node-box" />`;
+      } else if (n.shape === "subroutine") {
+        shapeSvg = `<rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="6" class="sm-node-box" /><line x1="${box.x + 8}" y1="${box.y}" x2="${box.x + 8}" y2="${box.y + box.h}" class="sm-node-inner-line" /><line x1="${box.x + box.w - 8}" y1="${box.y}" x2="${box.x + box.w - 8}" y2="${box.y + box.h}" class="sm-node-inner-line" />`;
+      } else if (n.shape === "cylinder") {
+        shapeSvg = `<rect x="${box.x}" y="${box.y + 5}" width="${box.w}" height="${box.h - 10}" rx="8" class="sm-node-box" /><ellipse cx="${cx}" cy="${box.y + 7}" rx="${box.w / 2}" ry="6" class="sm-node-box" />`;
+      } else {
+        const rx = n.shape === "round" ? 12 : 8;
+        shapeSvg = `<rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="${rx}" class="sm-node-box" />`;
+      }
+      const lineH = 17;
+      const startY = cy - (d.lines.length - 1) * lineH / 2 + 4.5;
+      const tspans = d.lines.map((ln2, idx) => `<tspan x="${cx.toFixed(1)}" y="${(startY + idx * lineH).toFixed(1)}">${esc(ln2)}</tspan>`).join("");
+      parts.push(`<g class="sm-node">${shapeSvg}<text text-anchor="middle" class="sm-node-text">${tspans}</text></g>`);
+    }
+    parts.push(`</svg>`);
+    return parts.join("");
+  }
+  function renderFlowchart(lines, headerDir) {
+    const dirUpper = headerDir.toUpperCase();
+    const direction = dirUpper === "LR" ? "LR" : dirUpper === "RL" ? "RL" : dirUpper === "BT" ? "BT" : "TD";
+    const nodesMap = /* @__PURE__ */ new Map();
+    const edges = [];
+    const subgraphs = [];
+    const sgStack = [];
+    const ensureNode = (raw) => {
+      const chunks = raw.split(/\s*&\s*/).map((s) => s.trim()).filter(Boolean);
+      const ids = [];
+      for (const chunk of chunks) {
+        const parsed = parseNodeToken(chunk);
+        if (!parsed) continue;
+        const existing = nodesMap.get(parsed.id);
+        if (!existing) {
+          nodesMap.set(parsed.id, {
+            id: parsed.id,
+            label: parsed.label ?? parsed.id,
+            shape: parsed.shape ?? "rect",
+            subgraph: sgStack[sgStack.length - 1]?.id
+          });
+        } else {
+          if (parsed.label !== void 0) existing.label = parsed.label;
+          if (parsed.shape !== void 0) existing.shape = parsed.shape;
+        }
+        const curSg = sgStack[sgStack.length - 1];
+        if (curSg && !curSg.nodeIds.includes(parsed.id)) {
+          curSg.nodeIds.push(parsed.id);
+        }
+        ids.push(parsed.id);
+      }
+      return ids;
+    };
+    for (const rawLine of lines) {
+      const line = rawLine.replace(/%%.*$/, "").trim().replace(/;$/, "").trim();
+      if (!line) continue;
+      if (/^(?:classDef|class|style|linkStyle|click|direction)\b/i.test(line)) continue;
+      const sgMatch = line.match(/^subgraph\s+(.+)$/i);
+      if (sgMatch) {
+        const rawTitle = sgMatch[1].trim();
+        const bracketTitle = rawTitle.match(/^([A-Za-z0-9_-]+)\s*\[(.+)\]$/);
+        const sg = {
+          id: bracketTitle ? bracketTitle[1] : `sg_${subgraphs.length}`,
+          title: unquote(bracketTitle ? bracketTitle[2] : rawTitle),
+          nodeIds: []
+        };
+        subgraphs.push(sg);
+        sgStack.push(sg);
+        continue;
+      }
+      if (/^end$/i.test(line)) {
+        sgStack.pop();
+        continue;
+      }
+      const { nodes: segs, edges: segEdges } = tokenizeFlowStatement(line);
+      if (segs.length === 0) continue;
+      if (segEdges.length === 0) {
+        ensureNode(segs[0]);
+        continue;
+      }
+      for (let i2 = 0; i2 < segEdges.length && i2 + 1 < segs.length; i2++) {
+        const leftIds = ensureNode(segs[i2]);
+        const rightIds = ensureNode(segs[i2 + 1]);
+        const e = segEdges[i2];
+        for (const f of leftIds) {
+          for (const t of rightIds) {
+            edges.push({
+              from: f,
+              to: t,
+              label: e.label,
+              style: e.style,
+              arrowEnd: e.arrowEnd,
+              arrowStart: e.arrowStart
+            });
+          }
+        }
+      }
+    }
+    return layoutAndRenderGraph(direction, nodesMap, edges, subgraphs);
+  }
+  function renderStateDiagram(lines) {
+    const nodesMap = /* @__PURE__ */ new Map();
+    const edges = [];
+    let starCount = 0;
+    const ensureState = (rawId, isEnd = false) => {
+      const id = rawId.trim();
+      if (id === "[*]") {
+        const uid = isEnd ? `__end_${++starCount}` : "__start";
+        if (!nodesMap.has(uid)) {
+          nodesMap.set(uid, { id: uid, label: "", shape: isEnd ? "end" : "start" });
+        }
+        return uid;
+      }
+      if (!nodesMap.has(id)) {
+        nodesMap.set(id, { id, label: id, shape: "round" });
+      }
+      return id;
+    };
+    for (const rawLine of lines) {
+      const line = rawLine.replace(/%%.*$/, "").trim();
+      if (!line || /^direction\b/i.test(line) || /^note\b/i.test(line)) continue;
+      const aliasMatch = line.match(/^state\s+"([^"]+)"\s+as\s+([A-Za-z0-9_-]+)/i);
+      if (aliasMatch) {
+        nodesMap.set(aliasMatch[2], { id: aliasMatch[2], label: aliasMatch[1], shape: "round" });
+        continue;
+      }
+      const transMatch = line.match(/^(\[\*\]|[A-Za-z0-9_-]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_-]+)(?:\s*:\s*(.+))?$/);
+      if (transMatch) {
+        const from = ensureState(transMatch[1], false);
+        const to = ensureState(transMatch[2], true);
+        edges.push({
+          from,
+          to,
+          label: transMatch[3]?.trim(),
+          style: "solid",
+          arrowEnd: true,
+          arrowStart: false
+        });
+      }
+    }
+    return layoutAndRenderGraph("TD", nodesMap, edges, []);
+  }
+  function renderSequenceDiagram(lines) {
+    const participants = [];
+    const pIndex = /* @__PURE__ */ new Map();
+    const ensureParticipant = (id, label) => {
+      const clean = id.trim();
+      const existing = pIndex.get(clean);
+      if (existing !== void 0) {
+        if (label) participants[existing].label = label;
+        return existing;
+      }
+      const idx = participants.length;
+      participants.push({ id: clean, label: label || clean });
+      pIndex.set(clean, idx);
+      return idx;
+    };
+    const steps = [];
+    for (const rawLine of lines) {
+      const line = rawLine.replace(/%%.*$/, "").trim();
+      if (!line || /^(?:autonumber|activate|deactivate|loop|alt|else|opt|end)\b/i.test(line)) continue;
+      const pMatch = line.match(/^(?:participant|actor)\s+([A-Za-z0-9_-]+)(?:\s+as\s+(.+))?$/i);
+      if (pMatch) {
+        ensureParticipant(pMatch[1], pMatch[2] ? unquote(pMatch[2]) : void 0);
+        continue;
+      }
+      const noteMatch = line.match(/^Note\s+(?:right of|left of|over)\s+([A-Za-z0-9_-]+)(?:,\s*([A-Za-z0-9_-]+))?\s*:\s*(.+)$/i);
+      if (noteMatch) {
+        const a2 = ensureParticipant(noteMatch[1]);
+        const b = noteMatch[2] ? ensureParticipant(noteMatch[2]) : a2;
+        steps.push({ kind: "note", from: a2, to: b, text: noteMatch[3].trim() });
+        continue;
+      }
+      const msgMatch = line.match(/^([A-Za-z0-9_-]+)\s*(-->>|->>|-->|->|--x|-x)\s*([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+      if (msgMatch) {
+        const from = ensureParticipant(msgMatch[1]);
+        const to = ensureParticipant(msgMatch[3]);
+        steps.push({
+          kind: "msg",
+          from,
+          to,
+          text: msgMatch[4].trim(),
+          dashed: msgMatch[2].startsWith("--")
+        });
+      }
+    }
+    if (participants.length === 0) return "";
+    const colW = 156;
+    const padX = 24;
+    const headerH = 38;
+    const stepH = 46;
+    const topY = 20;
+    const uid = ++svgUid;
+    const totalW = padX * 2 + participants.length * colW;
+    const totalH = topY + headerH + 24 + Math.max(1, steps.length) * stepH + 30;
+    const cxOf = (i2) => padX + i2 * colW + colW / 2;
+    const out = [];
+    out.push(
+      `<svg class="study-mermaid-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalW} ${totalH}" width="${totalW}" height="${totalH}" role="img" aria-label="Sequence diagram">`
+    );
+    out.push(
+      `<defs><marker id="sm-seq-${uid}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" class="sm-arrow-head" /></marker></defs>`
+    );
+    participants.forEach((p, idx) => {
+      const cx = cxOf(idx);
+      const boxW = Math.min(colW - 18, Math.max(82, p.label.length * 7.6 + 24));
+      out.push(`<line x1="${cx}" y1="${topY + headerH}" x2="${cx}" y2="${totalH - 18}" class="sm-lifeline" />`);
+      out.push(
+        `<rect x="${cx - boxW / 2}" y="${topY}" width="${boxW}" height="${headerH}" rx="8" class="sm-node-box" /><text x="${cx}" y="${topY + headerH / 2 + 4.5}" text-anchor="middle" class="sm-node-text">${esc(p.label)}</text>`
+      );
+    });
+    steps.forEach((s, idx) => {
+      const y = topY + headerH + 34 + idx * stepH;
+      const x1 = cxOf(s.from);
+      const x2 = cxOf(s.to);
+      if (s.kind === "note") {
+        const mx = (x1 + x2) / 2;
+        const nw = Math.max(96, s.text.length * 6.8 + 20);
+        out.push(
+          `<rect x="${mx - nw / 2}" y="${y - 14}" width="${nw}" height="28" rx="6" class="sm-edge-label-bg" /><text x="${mx}" y="${y + 4}" text-anchor="middle" class="sm-edge-label-text">${esc(s.text)}</text>`
+        );
+        return;
+      }
+      const cls = `sm-edge${s.dashed ? " is-dotted" : ""}`;
+      if (s.from === s.to) {
+        out.push(
+          `<path d="M ${x1} ${y - 6} H ${x1 + 42} V ${y + 12} H ${x1 + 2}" fill="none" class="${cls}" marker-end="url(#sm-seq-${uid})" /><text x="${x1 + 48}" y="${y + 5}" class="sm-edge-label-text">${esc(s.text)}</text>`
+        );
+      } else {
+        const mx = (x1 + x2) / 2;
+        out.push(
+          `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" class="${cls}" marker-end="url(#sm-seq-${uid})" /><text x="${mx}" y="${y - 7}" text-anchor="middle" class="sm-edge-label-text">${esc(s.text)}</text>`
+        );
+      }
+    });
+    out.push(`</svg>`);
+    return out.join("");
+  }
+  function renderClassDiagram(lines) {
+    const nodesMap = /* @__PURE__ */ new Map();
+    const members = /* @__PURE__ */ new Map();
+    const edges = [];
+    let activeClass = null;
+    const ensureClass = (name) => {
+      if (!nodesMap.has(name)) {
+        nodesMap.set(name, { id: name, label: name, shape: "rect" });
+        members.set(name, []);
+      }
+    };
+    for (const rawLine of lines) {
+      const line = rawLine.replace(/%%.*$/, "").trim();
+      if (!line) continue;
+      if (activeClass) {
+        if (line === "}") {
+          activeClass = null;
+          continue;
+        }
+        members.get(activeClass)?.push(line);
+        continue;
+      }
+      const classOpen = line.match(/^class\s+([A-Za-z0-9_]+)\s*\{$/);
+      if (classOpen) {
+        ensureClass(classOpen[1]);
+        activeClass = classOpen[1];
+        continue;
+      }
+      const classSingle = line.match(/^class\s+([A-Za-z0-9_]+)$/);
+      if (classSingle) {
+        ensureClass(classSingle[1]);
+        continue;
+      }
+      const relMatch = line.match(
+        /^([A-Za-z0-9_]+)\s*(<\|--|\*--|o--|-->|\.\.>|--\||--)\s*([A-Za-z0-9_]+)(?:\s*:\s*(.+))?$/
+      );
+      if (relMatch) {
+        ensureClass(relMatch[1]);
+        ensureClass(relMatch[3]);
+        const op2 = relMatch[2];
+        edges.push({
+          from: relMatch[1],
+          to: relMatch[3],
+          label: relMatch[4]?.trim(),
+          style: op2.includes("..") ? "dotted" : "solid",
+          arrowEnd: op2.endsWith(">"),
+          arrowStart: op2.startsWith("<")
+        });
+      }
+    }
+    for (const [name, list] of members.entries()) {
+      const node = nodesMap.get(name);
+      if (node && list.length > 0) {
+        node.label = [name, "---", ...list.slice(0, 6)].join("\n");
+      }
+    }
+    return layoutAndRenderGraph("TD", nodesMap, edges, []);
+  }
+  function renderMermaidSvg(source) {
+    const rawLines = String(source || "").replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("%%"));
+    if (rawLines.length === 0) return null;
+    const header = rawLines[0];
+    const body = rawLines.slice(1);
+    const flowMatch = header.match(/^(?:flowchart|graph)(?:\s+(LR|RL|TD|TB|BT))?\b/i);
+    if (flowMatch) {
+      const svg2 = renderFlowchart(body, flowMatch[1] || "TD");
+      return svg2 || null;
+    }
+    if (/^sequenceDiagram\b/i.test(header)) {
+      const svg2 = renderSequenceDiagram(body);
+      return svg2 || null;
+    }
+    if (/^stateDiagram(?:-v2)?\b/i.test(header)) {
+      const svg2 = renderStateDiagram(body);
+      return svg2 || null;
+    }
+    if (/^classDiagram\b/i.test(header)) {
+      const svg2 = renderClassDiagram(body);
+      return svg2 || null;
+    }
+    return null;
+  }
+
   // plugins/study/src/rich.ts
   core_default.registerLanguage("c", c);
   core_default.registerLanguage("cpp", cpp);
@@ -27403,6 +28064,12 @@ Please report this to https://github.com/markedjs/marked.`;
       const lang = (langRaw || "").trim().toLowerCase();
       const trimmedBody = body.replace(/\n$/, "");
       if (lang === "mermaid") {
+        const svg2 = renderMermaidSvg(trimmedBody);
+        if (svg2) {
+          return hold(
+            `<div class="study-mermaid" role="button" tabindex="0" title="Click to zoom diagram">${svg2}</div>`
+          );
+        }
         return hold(
           `<div class="study-code-block"><div class="study-code-lang">mermaid</div><pre><code>${escapeHtml(trimmedBody)}</code></pre></div>`
         );
@@ -27474,7 +28141,7 @@ Please report this to https://github.com/markedjs/marked.`;
     while (cur = walker.nextNode()) {
       const parent = cur.parentElement;
       if (!parent) continue;
-      if (parent.closest(".study-tip-term, math, .study-math-inline, .study-math-block, a, pre, script, style")) {
+      if (parent.closest(".study-tip-term, .study-mermaid, svg, math, .study-math-inline, .study-math-block, a, pre, script, style")) {
         continue;
       }
       if (!cur.nodeValue || !cur.nodeValue.trim()) continue;
@@ -27521,8 +28188,8 @@ Please report this to https://github.com/markedjs/marked.`;
     return container.innerHTML;
   }
   var PURIFY_CONFIG = {
-    USE_PROFILES: { html: true, mathMl: true },
-    ADD_ATTR: ["data-tip-term", "data-tip-info", "data-tip-syntax", "tabindex", "role"],
+    USE_PROFILES: { html: true, mathMl: true, svg: true },
+    ADD_ATTR: ["data-tip-term", "data-tip-info", "data-tip-syntax", "tabindex", "role", "marker-end", "marker-start"],
     FORBID_TAGS: ["style", "script", "iframe", "object", "embed", "form", "input", "textarea", "select"],
     FORBID_ATTR: ["style", "onerror", "onload", "onclick"]
   };
@@ -27547,7 +28214,65 @@ Please report this to https://github.com/markedjs/marked.`;
     return clean;
   }
   var activePopover = null;
+  var activeZoomModal = null;
   var popoverBound = false;
+  function hideZoomModal() {
+    if (activeZoomModal) {
+      activeZoomModal.remove();
+      activeZoomModal = null;
+    }
+  }
+  function showMermaidZoom(mermaidEl) {
+    const svg2 = mermaidEl.querySelector("svg");
+    if (!svg2) return;
+    hideTooltipPopover();
+    hideZoomModal();
+    let zoom = 1;
+    const overlay = document.createElement("div");
+    overlay.className = "study-zoom-overlay";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.innerHTML = `
+    <div class="study-zoom-bar">
+      <button type="button" class="taro-btn" data-zoom-out>−</button>
+      <span class="study-pill" data-zoom-pct>100%</span>
+      <button type="button" class="taro-btn" data-zoom-in>+</button>
+      <button type="button" class="taro-btn" data-zoom-reset>Reset</button>
+      <button type="button" class="taro-btn taro-btn-primary" data-zoom-close>Close</button>
+    </div>
+    <div class="study-zoom-canvas">
+      <div class="study-zoom-stage"></div>
+    </div>
+  `;
+    const stage = overlay.querySelector(".study-zoom-stage");
+    const clone2 = svg2.cloneNode(true);
+    stage.appendChild(clone2);
+    document.body.appendChild(overlay);
+    activeZoomModal = overlay;
+    const applyZoom = () => {
+      stage.style.transform = `scale(${zoom})`;
+      const lbl = overlay.querySelector("[data-zoom-pct]");
+      if (lbl) lbl.textContent = `${Math.round(zoom * 100)}%`;
+    };
+    overlay.querySelector("[data-zoom-out]")?.addEventListener("click", () => {
+      zoom = Math.max(0.5, Number((zoom - 0.2).toFixed(2)));
+      applyZoom();
+    });
+    overlay.querySelector("[data-zoom-in]")?.addEventListener("click", () => {
+      zoom = Math.min(3, Number((zoom + 0.25).toFixed(2)));
+      applyZoom();
+    });
+    overlay.querySelector("[data-zoom-reset]")?.addEventListener("click", () => {
+      zoom = 1;
+      applyZoom();
+    });
+    overlay.querySelector("[data-zoom-close]")?.addEventListener("click", hideZoomModal);
+    overlay.addEventListener("click", (ev) => {
+      if (ev.target === overlay || ev.target?.classList?.contains("study-zoom-canvas")) {
+        hideZoomModal();
+      }
+    });
+  }
   function hideTooltipPopover() {
     if (activePopover) {
       activePopover.remove();
@@ -27586,6 +28311,12 @@ Please report this to https://github.com/markedjs/marked.`;
     if (popoverBound || typeof document === "undefined") return;
     popoverBound = true;
     document.addEventListener("click", (e) => {
+      const mermaidEl = e.target?.closest?.(".study-mermaid");
+      if (mermaidEl && !mermaidEl.closest(".study-zoom-overlay")) {
+        e.stopPropagation();
+        showMermaidZoom(mermaidEl);
+        return;
+      }
       const target = e.target?.closest?.(".study-tip-term");
       if (target) {
         e.stopPropagation();
@@ -27598,10 +28329,17 @@ Please report this to https://github.com/markedjs/marked.`;
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        hideZoomModal();
         hideTooltipPopover();
         return;
       }
       if (e.key === "Enter" || e.key === " ") {
+        const mermaidEl = e.target?.closest?.(".study-mermaid");
+        if (mermaidEl) {
+          e.preventDefault();
+          showMermaidZoom(mermaidEl);
+          return;
+        }
         const target = e.target?.closest?.(".study-tip-term");
         if (target) {
           e.preventDefault();
@@ -28191,7 +28929,7 @@ Please report this to https://github.com/markedjs/marked.`;
           flashcards: Array.isArray(rawL.flashcards) ? rawL.flashcards : [],
           questions: Array.isArray(rawL.questions) ? rawL.questions : []
         };
-      }).filter((x) => Boolean(x)).sort((a2, b) => a2.position - b.position);
+      }).filter((x) => x !== null).sort((a2, b) => a2.position - b.position);
       return {
         id: u.id,
         slug: typeof u.slug === "string" ? u.slug : slugify(u.title || u.id, `unit-${uIdx + 1}`),
@@ -28501,8 +29239,8 @@ Please report this to https://github.com/markedjs/marked.`;
             const k = g2.term.trim().toLowerCase();
             if (k && !glossaryMap.has(k)) glossaryMap.set(k, g2);
           }
-          const { flashcards, questions: questions2 } = collectModuleItems(mod, { synthesizeIfEmpty: false });
-          for (const q of questions2) {
+          const { flashcards, questions } = collectModuleItems(mod, { synthesizeIfEmpty: false });
+          for (const q of questions) {
             moduleIdByItemId[q.id] = item.id;
             if (prog[q.id]) progressByItemId[q.id] = prog[q.id];
             if (isItemDue(prog[q.id], nowMs)) {
@@ -28677,9 +29415,9 @@ Please report this to https://github.com/markedjs/marked.`;
     const reason = p.reasons && typeof p.correct_reason_index === "number" ? ` (${p.reasons[p.correct_reason_index]})` : "";
     return `Line ${p.buggy_line}${reason}`;
   }
-  function gradeMockExam(questions2, answers, passThresholdPct = 70) {
+  function gradeMockExam(questions, answers, passThresholdPct = 70) {
     const unitMap = /* @__PURE__ */ new Map();
-    const perQuestion = questions2.map((q) => {
+    const perQuestion = questions.map((q) => {
       const answer = answers[q.id];
       const correct2 = gradeQuestion(q, answer);
       const u = unitMap.get(q.unitTitle) || { unitTitle: q.unitTitle, correct: 0, total: 0 };
@@ -28689,7 +29427,7 @@ Please report this to https://github.com/markedjs/marked.`;
       return { question: q, answer, correct: correct2 };
     });
     const correct = perQuestion.filter((r) => r.correct).length;
-    const total = questions2.length;
+    const total = questions.length;
     const pct = total > 0 ? Math.round(correct / total * 100) : 0;
     const byUnit = Array.from(unitMap.values()).map((u) => ({ ...u, pct: u.total > 0 ? Math.round(u.correct / u.total * 100) : 0 })).sort((a2, b) => a2.pct - b.pct);
     return {
@@ -29395,7 +30133,7 @@ Please report this to https://github.com/markedjs/marked.`;
           <div class="study-session-footer">
             ${!checked ? `<button type="button" class="taro-btn" data-unsure>Not sure</button>
                    <button type="button" class="taro-btn taro-btn-primary" data-check ${canCheck ? "" : "disabled"}>Check answer</button>` : `<span></span>
-                   <button type="button" class="taro-btn taro-btn-primary" data-next>${idx + 1 >= questions.length ? "Finish session" : "Continue"}</button>`}
+                   <button type="button" class="taro-btn taro-btn-primary" data-next>${idx + 1 >= activeQuestions.length ? "Finish session" : "Continue"}</button>`}
           </div>
         </div>
       </div>
@@ -31507,6 +32245,7 @@ Please report this to https://github.com/markedjs/marked.`;
     let dailyGoal = 50;
     let soundOn = true;
     let launcherUnitIds = /* @__PURE__ */ new Set();
+    let pickUnitsOpen = false;
     let launcherTag = "";
     let launcherOrder = "smart";
     let launcherLimit = 12;
@@ -31753,15 +32492,16 @@ Please report this to https://github.com/markedjs/marked.`;
         soundEngine.playSelect();
       });
       mount.querySelector("[data-review-all-due-q]")?.addEventListener("click", async () => {
-        const pool = await loadWorkspaceDuePool(taro, 25);
-        if (pool.questions.length === 0) {
+        const pool = await loadWorkspaceDuePool(taro);
+        const dueQuestions = pool.dueQuestions.slice(0, 25);
+        if (dueQuestions.length === 0) {
           await taro.ui.toast("No due questions across workspace modules", "info");
           return;
         }
         subView = {
           kind: "cross_quest",
-          title: `All Workspace Modules: Due Questions (${pool.questions.length})`,
-          questions: pool.questions,
+          title: `All Workspace Modules: Due Questions (${dueQuestions.length})`,
+          questions: dueQuestions,
           progressByItemId: pool.progressByItemId,
           moduleIdByItemId: pool.moduleIdByItemId,
           glossary: pool.glossary,
@@ -31770,15 +32510,16 @@ Please report this to https://github.com/markedjs/marked.`;
         render3();
       });
       mount.querySelector("[data-review-all-due-fc]")?.addEventListener("click", async () => {
-        const pool = await loadWorkspaceDuePool(taro, 25);
-        if (pool.flashcards.length === 0) {
+        const pool = await loadWorkspaceDuePool(taro);
+        const dueFlashcards = pool.dueFlashcards.slice(0, 25);
+        if (dueFlashcards.length === 0) {
           await taro.ui.toast("No due flashcards across workspace modules", "info");
           return;
         }
         subView = {
           kind: "cross_flashcards",
-          title: `All Workspace Modules: Due Flashcards (${pool.flashcards.length})`,
-          cards: pool.flashcards,
+          title: `All Workspace Modules: Due Flashcards (${dueFlashcards.length})`,
+          cards: dueFlashcards,
           progressByItemId: pool.progressByItemId,
           moduleIdByItemId: pool.moduleIdByItemId,
           glossary: pool.glossary,
@@ -31864,10 +32605,10 @@ Please report this to https://github.com/markedjs/marked.`;
         unitIds: selectedUnitList.length > 0 ? selectedUnitList : void 0,
         tag: launcherTag || void 0
       };
-      const { flashcards, questions: questions2 } = collectModuleItems(mod, { ...scopeOpts, synthesizeIfEmpty: true });
-      const dueQs = questions2.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
-      const weakQs = questions2.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
-      const starredQs = questions2.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
+      const { flashcards, questions } = collectModuleItems(mod, { ...scopeOpts, synthesizeIfEmpty: true });
+      const dueQs = questions.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
+      const weakQs = questions.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
+      const starredQs = questions.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
       if (mod.units.length === 0) {
         mount.innerHTML = `
         <div class="taro-card study-empty-hero">
@@ -31926,9 +32667,10 @@ Please report this to https://github.com/markedjs/marked.`;
       mount.innerHTML = `
       <div class="study-launcher taro-card">
         <div class="study-launcher-top">
-          <div class="study-seg-group" role="group" aria-label="Practice order">
-            <button type="button" class="study-seg-btn${launcherOrder === "smart" ? " is-active" : ""}" data-launcher-order-btn="smart">Due &amp; weak</button>
-            <button type="button" class="study-seg-btn${launcherOrder === "random" ? " is-active" : ""}" data-launcher-order-btn="random">Random</button>
+          <div class="study-seg-group" role="group" aria-label="Practice mode">
+            <button type="button" class="study-seg-btn${launcherOrder === "smart" && !pickUnitsOpen ? " is-active" : ""}" data-launcher-order-btn="smart">Due &amp; weak</button>
+            <button type="button" class="study-seg-btn${launcherOrder === "random" && !pickUnitsOpen ? " is-active" : ""}" data-launcher-order-btn="random">Random</button>
+            ${mod.units.length > 1 ? `<button type="button" class="study-seg-btn${pickUnitsOpen || selectedUnitList.length > 0 ? " is-active" : ""}" data-toggle-pick-units>Pick units${selectedUnitList.length > 0 ? ` (${selectedUnitList.length})` : ""}</button>` : ""}
           </div>
           <div class="study-launcher-right-controls">
             ${availableTags.length > 0 ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by tag" data-launcher-tag>
@@ -31943,20 +32685,21 @@ Please report this to https://github.com/markedjs/marked.`;
             </div>
           </div>
         </div>
-        ${mod.units.length > 1 ? `<div class="study-launcher-units">
+        ${mod.units.length > 1 && pickUnitsOpen ? `<div class="study-launcher-units">
                 <button type="button" class="study-filter-pill${selectedUnitList.length === 0 ? " is-active" : ""}" data-unit-chip="all">All units</button>
                 ${mod.units.map((u, uIdx) => {
         const uColor = u.color || STUDY_COLOR_PALETTE[uIdx % STUDY_COLOR_PALETTE.length];
-        return `<button type="button" class="study-filter-pill${launcherUnitIds.has(u.id) ? " is-active" : ""}" data-unit-chip="${escapeHtml(u.id)}">
+        const shortLabel = u.title.replace(/^Lecture\s+0?(\d+)\s*:\s*/i, "L$1: ");
+        return `<button type="button" class="study-filter-pill${launcherUnitIds.has(u.id) ? " is-active" : ""}" data-unit-chip="${escapeHtml(u.id)}" title="${escapeHtml(u.title)}">
                       <span class="study-color-dot" style="background:${escapeHtml(uColor)};width:7px;height:7px"></span>
-                      ${escapeHtml(u.title)}
+                      ${escapeHtml(shortLabel)}
                     </button>`;
       }).join("")}
               </div>` : ""}
         <div class="study-btn-group">
-          <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-quest="all" ${questions2.length === 0 ? "disabled" : ""}>Smart Quest (${questions2.length})</button>
+          <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-quest="all" ${questions.length === 0 ? "disabled" : ""}>Smart Quest (${questions.length})</button>
           <button type="button" class="taro-btn study-btn-pop" data-launch-cards="all" ${flashcards.length === 0 ? "disabled" : ""}>Flashcards (${flashcards.length})</button>
-          <button type="button" class="taro-btn study-btn-pop" data-launch-exam ${questions2.length === 0 ? "disabled" : ""}>Mock Exam</button>
+          <button type="button" class="taro-btn study-btn-pop" data-launch-exam ${questions.length === 0 ? "disabled" : ""}>Mock Exam</button>
           ${dueQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="due">Due (${dueQs.length})</button>` : ""}
           ${weakQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="weak">Weak Spots (${weakQs.length})</button>` : ""}
           ${starredQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="starred">Starred (${starredQs.length})</button>` : ""}
@@ -32108,8 +32851,13 @@ Please report this to https://github.com/markedjs/marked.`;
       mount.querySelectorAll("[data-launcher-order-btn]").forEach((btn) => {
         btn.addEventListener("click", () => {
           launcherOrder = btn.dataset.launcherOrderBtn === "random" ? "random" : "smart";
+          pickUnitsOpen = false;
           render3();
         });
+      });
+      mount.querySelector("[data-toggle-pick-units]")?.addEventListener("click", () => {
+        pickUnitsOpen = !pickUnitsOpen;
+        render3();
       });
       mount.querySelector("[data-launcher-tag]")?.addEventListener("change", (e) => {
         launcherTag = e.target.value;
@@ -32406,14 +33154,14 @@ Please report this to https://github.com/markedjs/marked.`;
       }
       if (subView.kind === "quest") {
         const sv = subView;
-        const { questions: questions2 } = collectModuleItems(mod, {
+        const { questions } = collectModuleItems(mod, {
           unitId: sv.unitId,
           unitIds: sv.unitIds,
           lessonId: sv.lessonId,
           tag: sv.tag,
           synthesizeIfEmpty: true
         });
-        let pool = questions2;
+        let pool = questions;
         if (sv.filter === "due") pool = pool.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
         else if (sv.filter === "weak") pool = pool.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
         else if (sv.filter === "starred") pool = pool.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
@@ -32575,13 +33323,13 @@ Please report this to https://github.com/markedjs/marked.`;
         return;
       }
       if (subView.kind === "mock_exam") {
-        const { questions: questions2 } = collectModuleItems(mod, {
+        const { questions } = collectModuleItems(mod, {
           unitId: subView.unitId,
           unitIds: subView.unitIds,
           tag: subView.tag,
           synthesizeIfEmpty: true
         });
-        if (questions2.length === 0) {
+        if (questions.length === 0) {
           void taro.ui.toast("Add questions or flashcards first to take a mock exam", "info");
           closeSubView();
           return;
@@ -32589,7 +33337,7 @@ Please report this to https://github.com/markedjs/marked.`;
         cleanupSubView = renderMockExamSession(root, {
           taro,
           title: subView.title,
-          allQuestions: questions2,
+          allQuestions: questions,
           progressMap,
           glossary,
           callbacks: {

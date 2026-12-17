@@ -2532,3 +2532,142 @@
     padding: 0 !important;
   }
 }
+
+
+/* Mermaid SVG Diagrams & Click-to-Zoom Lightbox */
+.study-mermaid {
+  margin: 12px 0;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--taro-surface-2);
+  border: 1px solid var(--taro-border);
+  overflow-x: auto;
+  cursor: zoom-in;
+  display: flex;
+  justify-content: center;
+  transition: border-color 140ms ease;
+}
+
+.study-mermaid:hover {
+  border-color: var(--taro-accent);
+}
+
+.study-mermaid-svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  font-family: inherit;
+}
+
+.study-mermaid-svg .sm-node-box {
+  fill: var(--taro-surface);
+  stroke: var(--taro-accent);
+  stroke-width: 1.75;
+}
+
+.study-mermaid-svg .sm-node-box.is-diamond {
+  fill: var(--taro-surface);
+  stroke: #f59e0b;
+}
+
+.study-mermaid-svg .sm-node-inner-line {
+  stroke: var(--taro-accent);
+  stroke-width: 1.25;
+  opacity: 0.65;
+}
+
+.study-mermaid-svg .sm-node-text {
+  fill: var(--taro-text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.study-mermaid-svg .sm-edge {
+  stroke: var(--taro-muted);
+  stroke-width: 1.8;
+}
+
+.study-mermaid-svg .sm-edge.is-dotted {
+  stroke-dasharray: 5 4;
+}
+
+.study-mermaid-svg .sm-edge.is-thick {
+  stroke-width: 3;
+  stroke: var(--taro-accent);
+}
+
+.study-mermaid-svg .sm-arrow-head {
+  fill: var(--taro-muted);
+}
+
+.study-mermaid-svg .sm-edge-label-bg {
+  fill: var(--taro-surface);
+  stroke: var(--taro-border);
+  stroke-width: 1;
+}
+
+.study-mermaid-svg .sm-edge-label-text {
+  fill: var(--taro-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.study-mermaid-svg .sm-subgraph-box {
+  fill: var(--taro-bg);
+  fill-opacity: 0.45;
+  stroke: var(--taro-border);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 3;
+}
+
+.study-mermaid-svg .sm-subgraph-title {
+  fill: var(--taro-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.study-mermaid-svg .sm-lifeline {
+  stroke: var(--taro-border);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 4;
+}
+
+.study-mermaid-svg .sm-state-dot {
+  fill: var(--taro-accent);
+}
+
+.study-zoom-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9995;
+  background: rgba(15, 23, 42, 0.78);
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  gap: 12px;
+}
+
+.study-zoom-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.study-zoom-canvas {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  background: var(--taro-surface);
+  border: 1px solid var(--taro-border);
+  padding: 24px;
+}
+
+.study-zoom-stage {
+  transform-origin: center center;
+  transition: transform 140ms ease;
+}

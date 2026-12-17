@@ -946,7 +946,7 @@ export function renderQuestSession(
                    <button type="button" class="taro-btn taro-btn-primary" data-check ${canCheck ? '' : 'disabled'}>Check answer</button>`
                 : `<span></span>
                    <button type="button" class="taro-btn taro-btn-primary" data-next>${
-                     idx + 1 >= questions.length ? 'Finish session' : 'Continue'
+                     idx + 1 >= activeQuestions.length ? 'Finish session' : 'Continue'
                    }</button>`
             }
           </div>
