@@ -1,5 +1,5 @@
 /**
- * Static site generator for plugins.taro.gay.
+ * Static site generator for plugins.taro.day.
  * Builds the plugin directory, per-plugin detail pages, developer docs,
  * and 404 page in Taro's visual style with zero external dependencies.
  */
@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const REPO_URL = 'https://github.com/W1ll-Gale/Taro-Plugins';
-const TARO_APP_URL = 'https://taro.gay';
+const TARO_APP_URL = 'https://taro.day';
 
 const DOC_ORDER = [
   {

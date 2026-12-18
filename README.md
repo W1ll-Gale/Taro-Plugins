@@ -1,6 +1,6 @@
 # Taro Plugins
 
-Open-source SDK, local sandbox simulator, and third-party plugins for [Taro](https://taro.gay) (API v1, Taro `v0.235.0+`).
+Open-source SDK, local sandbox simulator, and third-party plugins for [Taro](https://taro.day) (API v1, Taro `v0.235.0+`).
 
 Taro's core app is closed source and end-to-end encrypted. This repository holds everything you need to build, test, pack, and publish workspace plugins without access to Taro's codebase, along with Taro's official third-party plugins.
 
@@ -81,10 +81,10 @@ TypeScript definitions live in [`sdk/index.d.ts`](./sdk/index.d.ts) and JSON Sch
 
 ## Plugins in this repo
 
-Plugins under [`plugins/`](./plugins/) are validated and deployed to Cloudflare Pages at [`plugins.taro.gay`](https://plugins.taro.gay). Taro's default plugin directory points at:
+Plugins under [`plugins/`](./plugins/) are validated and deployed to Cloudflare Pages at [`plugins.taro.day`](https://plugins.taro.day). Taro's default plugin directory points at:
 
 ```text
-https://plugins.taro.gay/registry.json
+https://plugins.taro.day/registry.json
 ```
 
 Currently included:

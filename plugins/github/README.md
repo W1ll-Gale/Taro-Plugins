@@ -27,6 +27,6 @@ Click **Sign in with GitHub** in plugin settings or on any GitHub Repository ite
 If you prefer to use your own GitHub OAuth App:
 
 1. In GitHub, open **Settings > Developer settings > OAuth Apps > New OAuth App**.
-2. Set Homepage URL and Authorisation callback URL to `https://plugins.taro.gay` (or your Taro instance URL).
+2. Set Homepage URL and Authorisation callback URL to `https://plugins.taro.day` (or your Taro instance URL).
 3. Tick **Enable Device Flow** and save.
 4. Paste the public **Client ID** (no client secret is needed) into **GitHub plugin settings > Sync options & advanced > Personal GitHub OAuth Client ID**. This override is stored strictly per user so workspace collaborators cannot alter your sign-in app.

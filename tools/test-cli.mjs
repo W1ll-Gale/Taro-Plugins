@@ -205,8 +205,8 @@ try {
   const ghEntry = builtReg.plugins.find((p) => p.id === 'org.taro.github');
   assert.ok(helloEntry, 'org.taro.hello must be in built registry');
   assert.ok(ghEntry, 'org.taro.github must be in built registry');
-  assert.equal(helloEntry.manifestUrl, 'https://plugins.taro.gay/plugins/hello-taro/manifest.json');
-  assert.equal(helloEntry.bundleUrl, 'https://plugins.taro.gay/plugins/hello-taro/org.taro.hello-1.1.0.taro-plugin.json');
+  assert.equal(helloEntry.manifestUrl, 'https://plugins.taro.day/plugins/hello-taro/manifest.json');
+  assert.equal(helloEntry.bundleUrl, 'https://plugins.taro.day/plugins/hello-taro/org.taro.hello-1.1.0.taro-plugin.json');
   assert.match(helloEntry.sha256, /^[0-9a-f]{64}$/);
   assert.equal(helloEntry.sha256, loaded.sha256);
   assert.equal(helloEntry.localDir, undefined, 'localDir stripped from published registry');

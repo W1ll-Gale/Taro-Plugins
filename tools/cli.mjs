@@ -993,7 +993,7 @@ function cmdNew(pluginId, customDir, useTs) {
 
 async function cmdBuildRegistry(outDirArg, baseUrlArg) {
   const outDir = path.resolve(outDirArg || path.join(REPO_ROOT, 'dist'));
-  const baseUrl = (baseUrlArg || process.env.PLUGINS_BASE_URL || 'https://plugins.taro.gay').replace(/\/+$/, '');
+  const baseUrl = (baseUrlArg || process.env.PLUGINS_BASE_URL || 'https://plugins.taro.day').replace(/\/+$/, '');
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
@@ -1529,7 +1529,7 @@ async function cmdDev(dir, port) {
       return;
     }
 
-    // 2. Static plugin files need CORS * so Taro (e.g. https://taro.gay) can connect in Dev URL mode.
+    // 2. Static plugin files need CORS * so Taro (e.g. https://taro.day) can connect in Dev URL mode.
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');

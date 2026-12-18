@@ -16,12 +16,12 @@ Taro supports three installation paths for end users:
    npm test
    npm run build:pages
    ```
-4. Push to `main`. Cloudflare Pages builds `dist/` via `npm run build:pages` (with CORS and CSP `_headers` included) and deploys every plugin's `manifest.json`, `plugin.js`, `styles.css`, packed `.taro-plugin.json`, and `registry.json` (with canonical `sha256` digests and `bundleUrl` links) to `https://plugins.taro.gay`.
+4. Push to `main`. Cloudflare Pages builds `dist/` via `npm run build:pages` (with CORS and CSP `_headers` included) and deploys every plugin's `manifest.json`, `plugin.js`, `styles.css`, packed `.taro-plugin.json`, and `registry.json` (with canonical `sha256` digests and `bundleUrl` links) to `https://plugins.taro.day`.
 
 Taro's default directory points at:
 
 ```text
-https://plugins.taro.gay/registry.json
+https://plugins.taro.day/registry.json
 ```
 
 ### Registry mirrors & integrity verification
@@ -35,7 +35,7 @@ https://plugins.taro.gay/registry.json
 
 - **Build command**: `npm run build:pages`
 - **Build output directory**: `dist`
-- **Custom domain**: `plugins.taro.gay` (override with `PLUGINS_BASE_URL` env var for another host)
+- **Custom domain**: `plugins.taro.day` (override with `PLUGINS_BASE_URL` env var for another host)
 
 ## Option B: Self-host your own plugin
 
