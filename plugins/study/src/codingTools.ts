@@ -12,6 +12,13 @@ import {
   renderMemoryOwnershipLab,
   renderSqlLab,
 } from './systemsLabs';
+import {
+  renderAssemblyLab,
+  renderGitLab,
+  renderRegexLab,
+  stripSimpleTypeScript,
+} from './devLabs';
+import { mountCodeEditor } from './codeEditor';
 
 export type LayoutRule = 'cpp' | 'std140' | 'std430';
 
@@ -331,6 +338,9 @@ export function renderCodingLabsView(container: HTMLElement): void {
     | 'concurrency'
     | 'htmlcss'
     | 'sql'
+    | 'asm'
+    | 'git'
+    | 'regex'
     | 'js'
     | 'ref' = 'bits';
 
@@ -381,7 +391,10 @@ export function renderCodingLabsView(container: HTMLElement): void {
           <button type="button" class="study-tab${activeLab === 'concurrency' ? ' is-active' : ''}" data-lab="concurrency">Threads</button>
           <button type="button" class="study-tab${activeLab === 'htmlcss' ? ' is-active' : ''}" data-lab="htmlcss">HTML/CSS</button>
           <button type="button" class="study-tab${activeLab === 'sql' ? ' is-active' : ''}" data-lab="sql">SQL</button>
-          <button type="button" class="study-tab${activeLab === 'js' ? ' is-active' : ''}" data-lab="js">JS Sandbox</button>
+          <button type="button" class="study-tab${activeLab === 'asm' ? ' is-active' : ''}" data-lab="asm">Assembly</button>
+          <button type="button" class="study-tab${activeLab === 'git' ? ' is-active' : ''}" data-lab="git">Git</button>
+          <button type="button" class="study-tab${activeLab === 'regex' ? ' is-active' : ''}" data-lab="regex">Regex</button>
+          <button type="button" class="study-tab${activeLab === 'js' ? ' is-active' : ''}" data-lab="js">JS / TS</button>
           <button type="button" class="study-tab${activeLab === 'ref' ? ' is-active' : ''}" data-lab="ref">Reference</button>
         </div>
         <div data-lab-body></div>
@@ -743,6 +756,12 @@ export function renderCodingLabsView(container: HTMLElement): void {
       renderHtmlCssLab(body);
     } else if (activeLab === 'sql') {
       renderSqlLab(body);
+    } else if (activeLab === 'asm') {
+      renderAssemblyLab(body);
+    } else if (activeLab === 'git') {
+      renderGitLab(body);
+    } else if (activeLab === 'regex') {
+      renderRegexLab(body);
     } else if (activeLab === 'ref') {
       renderEngineeringReference(body);
     } else {
@@ -750,12 +769,12 @@ export function renderCodingLabsView(container: HTMLElement): void {
       body.innerHTML = `
         <div class="taro-card study-editor-section">
           <div class="study-editor-head" style="margin-bottom:8px">
-            <div class="study-section-label" style="margin:0">Offline JS Micro-Challenge Sandbox</div>
+            <div class="study-section-label" style="margin:0">Offline JS / TypeScript Sandbox</div>
             <select class="taro-input study-select" data-js-pick>
               ${JS_CHALLENGES.map((c) => `<option value="${c.id}" ${c.id === challenge.id ? 'selected' : ''}>${escapeHtml(c.title)}</option>`).join('')}
             </select>
           </div>
-          <textarea class="taro-input study-json-area" rows="8" data-js-code>${escapeHtml(jsCode)}</textarea>
+          <div data-js-editor></div>
           <div class="study-row-end" style="margin-top:8px">
             <button type="button" class="taro-btn" data-js-reset>Reset</button>
             <button type="button" class="taro-btn taro-btn-primary" data-js-run>Run tests</button>
@@ -783,6 +802,15 @@ export function renderCodingLabsView(container: HTMLElement): void {
         </div>
       `;
 
+      mountCodeEditor(body.querySelector<HTMLElement>('[data-js-editor]')!, {
+        value: jsCode,
+        lang: 'ts',
+        minHeightPx: 168,
+        onChange: (next) => {
+          jsCode = next;
+        },
+      });
+
       body.querySelector<HTMLSelectElement>('[data-js-pick]')?.addEventListener('change', (e) => {
         activeChallengeId = (e.target as HTMLSelectElement).value;
         const found = JS_CHALLENGES.find((c) => c.id === activeChallengeId) || JS_CHALLENGES[0];
@@ -790,9 +818,6 @@ export function renderCodingLabsView(container: HTMLElement): void {
         jsResults = null;
         jsLogs = [];
         render();
-      });
-      body.querySelector<HTMLTextAreaElement>('[data-js-code]')?.addEventListener('input', (e) => {
-        jsCode = (e.target as HTMLTextAreaElement).value;
       });
       body.querySelector('[data-js-reset]')?.addEventListener('click', () => {
         jsCode = challenge.starter;
@@ -808,8 +833,9 @@ export function renderCodingLabsView(container: HTMLElement): void {
           },
         };
         try {
+          const compiled = stripSimpleTypeScript(jsCode);
           // eslint-disable-next-line no-new-func
-          const fn = new Function('console', `${jsCode}\nreturn typeof solve === 'function' ? solve : null;`)(mockConsole);
+          const fn = new Function('console', `${compiled}\nreturn typeof solve === 'function' ? solve : null;`)(mockConsole);
           if (typeof fn !== 'function') {
             jsResults = [{ label: 'Entry point', ok: false, detail: 'Define function solve(...).' }];
           } else {

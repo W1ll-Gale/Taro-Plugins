@@ -28,6 +28,8 @@ async function loadTsBundle() {
     export * from ${JSON.stringify(path.join(studySrc, 'codingTools.ts'))};
     export * from ${JSON.stringify(path.join(studySrc, 'engineeringLabs.ts'))};
     export * from ${JSON.stringify(path.join(studySrc, 'systemsLabs.ts'))};
+    export * from ${JSON.stringify(path.join(studySrc, 'devLabs.ts'))};
+    export * from ${JSON.stringify(path.join(studySrc, 'codeEditor.ts'))};
     export { initStudyPlugin } from ${JSON.stringify(path.join(studySrc, 'index.ts'))};
     `,
     'utf8'
@@ -715,6 +717,26 @@ try {
   assert.equal(sqlJoin.rows.length, 2);
   assert.equal(sqlJoin.rows[0].name, 'Linus');
   console.log('  ok  v2.2 vulkan_barrier & graph_traverse grading and offline mini SQL engine');
+
+  // 16. v2.3: Kata line diff, TypeScript stripper, Assembly CPU simulator, and Git branching DAG
+  const diffRows = mod.computeLineDiff('int a = 1;\nint b = 2;', 'int a = 1;\nint b = 3;');
+  assert.ok(diffRows.some((r) => r.kind === 'del' && r.text.includes('2')));
+  assert.ok(diffRows.some((r) => r.kind === 'add' && r.text.includes('3')));
+
+  const strippedTs = mod.stripSimpleTypeScript('function solve(x: number, y: number): number { const s: number = x + y; return s; }');
+  assert.ok(!strippedTs.includes(': number'));
+
+  const cpu = mod.createCpuState('MOV RAX, 0\nMOV RCX, 5\nLOOP:\nADD RAX, RCX\nSUB RCX, 1\nCMP RCX, 0\nJG LOOP\nHLT');
+  while (!cpu.halted) mod.stepCpu(cpu);
+  assert.equal(cpu.regs.RAX, 15, 'sum 1..5 in assembly CPU simulator must equal 15');
+
+  const git = mod.createGitState();
+  assert.equal(mod.runGitCommand(git, 'git checkout -b feat').ok, true);
+  assert.equal(mod.runGitCommand(git, 'git commit').ok, true);
+  assert.equal(mod.runGitCommand(git, 'git checkout main').ok, true);
+  assert.equal(mod.runGitCommand(git, 'git merge feat').ok, true);
+  assert.equal(git.commits.length, 4);
+  console.log('  ok  v2.3 Kata line diff, TS stripper, Assembly CPU simulator, and Git branching DAG');
 
   console.log('All Study plugin tests passed!');
 } finally {

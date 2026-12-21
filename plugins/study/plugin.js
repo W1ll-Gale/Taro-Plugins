@@ -32060,6 +32060,170 @@ Please report this to https://github.com/markedjs/marked.`;
     }
   }
 
+  // plugins/study/src/codeEditor.ts
+  var PAIR_MAP = {
+    "(": ")",
+    "{": "}",
+    "[": "]",
+    '"': '"',
+    "'": "'"
+  };
+  function commentPrefixFor(lang) {
+    const l = (lang || "").toLowerCase();
+    if (l === "python" || l === "py" || l === "bash" || l === "sh") return "# ";
+    if (l === "sql") return "-- ";
+    return "// ";
+  }
+  function mountCodeEditor(host, opts) {
+    let currentVal = opts.value || "";
+    let errorLine = opts.errorLine ?? null;
+    const minH = opts.minHeightPx || 168;
+    host.innerHTML = `
+    <div class="study-ce-wrap" style="min-height:${minH}px">
+      <div class="study-ce-gutter" aria-hidden="true"></div>
+      <div class="study-ce-stage">
+        <pre class="study-ce-pre" aria-hidden="true"><code class="hljs"></code></pre>
+        <textarea class="study-ce-ta" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="${escapeHtml(opts.placeholder || "")}" ${opts.disabled ? "disabled" : ""}></textarea>
+      </div>
+    </div>
+  `;
+    const gutter = host.querySelector(".study-ce-gutter");
+    const pre = host.querySelector(".study-ce-pre");
+    const codeEl = pre.querySelector("code");
+    const ta = host.querySelector(".study-ce-ta");
+    ta.value = currentVal;
+    const syncVisual = () => {
+      const lines = currentVal.split("\n");
+      gutter.innerHTML = lines.map((_2, i2) => `<div class="study-ce-ln${errorLine === i2 + 1 ? " is-err" : ""}">${i2 + 1}</div>`).join("");
+      codeEl.innerHTML = lines.map((line, i2) => {
+        const hi = highlightCode(line, opts.lang) || " ";
+        return `<div class="study-ce-line${errorLine === i2 + 1 ? " is-err" : ""}">${hi}</div>`;
+      }).join("");
+      const h = Math.max(minH, lines.length * 20 + 24);
+      ta.style.height = `${h}px`;
+      pre.style.height = `${h}px`;
+      gutter.style.height = `${h}px`;
+    };
+    const emit = (next, selStart, selEnd) => {
+      currentVal = next;
+      ta.value = next;
+      if (selStart !== void 0) {
+        ta.selectionStart = selStart;
+        ta.selectionEnd = selEnd ?? selStart;
+      }
+      syncVisual();
+      opts.onChange(next);
+    };
+    ta.addEventListener("scroll", () => {
+      pre.scrollTop = ta.scrollTop;
+      pre.scrollLeft = ta.scrollLeft;
+      gutter.scrollTop = ta.scrollTop;
+    });
+    ta.addEventListener("input", () => {
+      currentVal = ta.value;
+      syncVisual();
+      opts.onChange(currentVal);
+    });
+    ta.addEventListener("keydown", (e) => {
+      if (opts.disabled) return;
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const val = ta.value;
+      if (e.key === "Tab") {
+        e.preventDefault();
+        if (start === end && !e.shiftKey) {
+          emit(val.slice(0, start) + "  " + val.slice(end), start + 2);
+          return;
+        }
+        const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+        const block = val.slice(lineStart, end);
+        const lines = block.split("\n");
+        const nextLines = lines.map(
+          (l) => e.shiftKey ? l.replace(/^ {1,2}/, "") : "  " + l
+        );
+        const replaced = nextLines.join("\n");
+        emit(val.slice(0, lineStart) + replaced + val.slice(end), lineStart, lineStart + replaced.length);
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+        const curLine = val.slice(lineStart, start);
+        const baseIndent = curLine.match(/^(\s*)/)?.[1] || "";
+        const trimmedEnd = curLine.trimEnd();
+        const extra = trimmedEnd.endsWith("{") || trimmedEnd.endsWith(":") ? "  " : "";
+        const insert = "\n" + baseIndent + extra;
+        emit(val.slice(0, start) + insert + val.slice(end), start + insert.length);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === "/") {
+        e.preventDefault();
+        const prefix = commentPrefixFor(opts.lang);
+        const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+        const lineEndIdx = val.indexOf("\n", end);
+        const lineEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
+        const line = val.slice(lineStart, lineEnd);
+        const lead = line.match(/^(\s*)/)?.[1] || "";
+        const rest = line.slice(lead.length);
+        const nextLine = rest.startsWith(prefix) ? lead + rest.slice(prefix.length) : lead + prefix + rest;
+        emit(val.slice(0, lineStart) + nextLine + val.slice(lineEnd), lineStart + lead.length);
+        return;
+      }
+      if (start === end && PAIR_MAP[e.key]) {
+        const nextChar = val[start] || "";
+        if (!nextChar || /[\s)\]}.,;]/.test(nextChar)) {
+          e.preventDefault();
+          const close2 = PAIR_MAP[e.key];
+          emit(val.slice(0, start) + e.key + close2 + val.slice(end), start + 1);
+        }
+      }
+    });
+    syncVisual();
+    return {
+      setErrorLine(ln2) {
+        errorLine = ln2;
+        syncVisual();
+      }
+    };
+  }
+  function computeLineDiff(userCode, refCode) {
+    const a2 = userCode.replace(/\r\n/g, "\n").split("\n");
+    const b = refCode.replace(/\r\n/g, "\n").split("\n");
+    const m = a2.length;
+    const n = b.length;
+    const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    for (let i3 = m - 1; i3 >= 0; i3--) {
+      for (let j3 = n - 1; j3 >= 0; j3--) {
+        dp[i3][j3] = a2[i3].trim() === b[j3].trim() ? dp[i3 + 1][j3 + 1] + 1 : Math.max(dp[i3 + 1][j3], dp[i3][j3 + 1]);
+      }
+    }
+    const out = [];
+    let i2 = 0;
+    let j2 = 0;
+    while (i2 < m && j2 < n) {
+      if (a2[i2].trim() === b[j2].trim()) {
+        out.push({ kind: "same", text: b[j2] });
+        i2++;
+        j2++;
+      } else if (dp[i2 + 1][j2] >= dp[i2][j2 + 1]) {
+        out.push({ kind: "del", text: a2[i2++] });
+      } else {
+        out.push({ kind: "add", text: b[j2++] });
+      }
+    }
+    while (i2 < m) out.push({ kind: "del", text: a2[i2++] });
+    while (j2 < n) out.push({ kind: "add", text: b[j2++] });
+    return out;
+  }
+  function renderLineDiffHtml(userCode, refCode) {
+    const rows = computeLineDiff(userCode, refCode);
+    return `<div class="study-diff-block">${rows.map((r) => {
+      const sign = r.kind === "add" ? "+" : r.kind === "del" ? "-" : " ";
+      const cls = r.kind === "add" ? "is-add" : r.kind === "del" ? "is-del" : "is-ctx";
+      return `<div class="study-diff-line ${cls}"><code>${sign} ${escapeHtml(r.text || " ")}</code></div>`;
+    }).join("")}</div>`;
+  }
+
   // plugins/study/src/sessionViews.ts
   function speakTextOffline(text3) {
     try {
@@ -32551,8 +32715,9 @@ Please report this to https://github.com/markedjs/marked.`;
     } else if (q.type === "kata") {
       const p = q.payload;
       const code = ans?.kind === "kata" ? ans.code : p.starter || "";
-      html2 += `<textarea class="taro-input study-json-area" rows="8" placeholder="Write your solution from scratch (Tab inserts 2 spaces)..." data-kata-code ${opts.locked ? "disabled" : ""}>${escapeHtml(code)}</textarea>`;
+      html2 += `<div data-kata-editor></div>`;
       if (opts.showTruth) {
+        html2 += `<div class="study-section-label" style="margin-top:10px">Diff vs Reference (- yours, + reference)</div>${renderLineDiffHtml(code, p.reference)}`;
         html2 += `<div class="study-code-block" style="margin-top:8px"><div class="study-code-head"><span class="study-code-lang-pill">Reference Solution (${escapeHtml(p.code_lang || "code")})</span></div><pre><code class="hljs">${highlightCode(p.reference, p.code_lang)}</code></pre></div>`;
         if (p.checklist && p.checklist.length > 0) {
           html2 += `<div class="study-hint-box" style="margin-top:6px"><strong>Self-check:</strong><ul>${p.checklist.map((c2) => `<li>${escapeHtml(c2)}</li>`).join("")}</ul></div>`;
@@ -32900,20 +33065,19 @@ Please report this to https://github.com/markedjs/marked.`;
         opts.onChange({ kind: "code_cloze", values: cur });
       });
     });
-    const kataTa = container.querySelector("[data-kata-code]");
-    if (kataTa) {
-      kataTa.addEventListener("keydown", (ev) => {
-        if (ev.key === "Tab") {
-          ev.preventDefault();
-          const start = kataTa.selectionStart;
-          const end = kataTa.selectionEnd;
-          kataTa.value = kataTa.value.slice(0, start) + "  " + kataTa.value.slice(end);
-          kataTa.selectionStart = kataTa.selectionEnd = start + 2;
-          opts.onChange({ kind: "kata", code: kataTa.value });
+    const kataEdHost = container.querySelector("[data-kata-editor]");
+    if (kataEdHost && q.type === "kata") {
+      const p = q.payload;
+      const code = ans?.kind === "kata" ? ans.code : p.starter || "";
+      mountCodeEditor(kataEdHost, {
+        value: code,
+        lang: p.code_lang || "cpp",
+        placeholder: "Write your solution from scratch (Tab indents, Ctrl+/ comments)...",
+        minHeightPx: 170,
+        disabled: opts.locked,
+        onChange: (next) => {
+          opts.onChange({ kind: "kata", code: next });
         }
-      });
-      kataTa.addEventListener("input", () => {
-        opts.onChange({ kind: "kata", code: kataTa.value });
       });
     }
     container.querySelectorAll("[data-vkb]").forEach((sel) => {
@@ -35310,7 +35474,7 @@ void main() {
             <div class="taro-muted" style="font-size:11px;margin-top:4px">Uniforms: <code>u_time</code>, <code>u_resolution</code>, <code>u_mouse</code></div>
           </div>
           <div>
-            <textarea class="taro-input study-json-area" rows="11" data-sh-code>${escapeHtml(fragCode)}</textarea>
+            <div data-sh-editor></div>
             <div class="study-row-end" style="margin-top:6px">
               <button type="button" class="taro-btn taro-btn-primary" data-sh-run>Compile &amp; Run</button>
             </div>
@@ -35319,15 +35483,21 @@ void main() {
         ${errorLog ? `<div class="study-error-box" style="margin-top:8px"><code>${escapeHtml(errorLog)}</code></div>` : ""}
       </div>
     `;
+      const shEdHost = mount.querySelector("[data-sh-editor]");
+      const editorApi = mountCodeEditor(shEdHost, {
+        value: fragCode,
+        lang: "glsl",
+        minHeightPx: 200,
+        onChange: (next) => {
+          fragCode = next;
+        }
+      });
       mount.querySelector("[data-sh-preset]")?.addEventListener("change", (e) => {
         presetId = e.target.value;
         const found = SHADER_PRESETS.find((p) => p.id === presetId) || SHADER_PRESETS[0];
         fragCode = found.frag;
         errorLog = "";
         paint();
-      });
-      mount.querySelector("[data-sh-code]")?.addEventListener("input", (e) => {
-        fragCode = e.target.value;
       });
       mount.querySelector("[data-sh-run]")?.addEventListener("click", () => {
         errorLog = "";
@@ -35361,6 +35531,8 @@ void main() {
       const vs = compile(gl.VERTEX_SHADER, vsSrc);
       const fs = compile(gl.FRAGMENT_SHADER, fragCode);
       if (!vs || !fs) {
+        const lineMatch = errorLog.match(/ERROR:\s*\d+:(\d+)/i);
+        if (lineMatch) editorApi.setErrorLine(Number(lineMatch[1]));
         const errBox = document.createElement("div");
         errBox.className = "study-error-box";
         errBox.style.marginTop = "8px";
@@ -36280,6 +36452,473 @@ p { margin: 0; color: #71717a; font-size: 12px; }`
     paint();
   }
 
+  // plugins/study/src/devLabs.ts
+  function stripSimpleTypeScript(src) {
+    return src.replace(/\binterface\s+\w+\s*\{[^}]*\}/g, "").replace(/\btype\s+\w+\s*=\s*[^;]+;/g, "").replace(/(\b(?:const|let|var)\s+\w+)\s*:\s*[A-Za-z0-9_<>\[\]|&\s]+(?==)/g, "$1 ").replace(/(\bfunction\s+\w+\s*\([^)]*\))\s*:\s*[A-Za-z0-9_<>\[\]|&\s]+(?=\{)/g, "$1 ").replace(/(\(|,\s*)(\w+)\s*\??\s*:\s*[A-Za-z0-9_<>\[\]|&\s]+(?=[,)])/g, "$1$2").replace(/\s+as\s+[A-Za-z0-9_<>\[\]|]+/g, "");
+  }
+  function createCpuState(program) {
+    const instructions = [];
+    const labels = {};
+    const rawLines = program.replace(/\r\n/g, "\n").split("\n");
+    rawLines.forEach((raw, idx) => {
+      const noComment = raw.replace(/;.*$|\/\/.*$/, "").trim();
+      if (!noComment) return;
+      const labelMatch = noComment.match(/^([A-Za-z_][A-Za-z0-9_]*):(.*)$/);
+      let rest = noComment;
+      if (labelMatch) {
+        labels[labelMatch[1].toUpperCase()] = instructions.length;
+        rest = labelMatch[2].trim();
+        if (!rest) return;
+      }
+      const firstSpace = rest.search(/\s/);
+      const op2 = (firstSpace === -1 ? rest : rest.slice(0, firstSpace)).toUpperCase();
+      const argStr = firstSpace === -1 ? "" : rest.slice(firstSpace).trim();
+      const args = argStr ? argStr.split(",").map((a2) => a2.trim()).filter(Boolean) : [];
+      instructions.push({ lineNo: idx + 1, op: op2, args });
+    });
+    return {
+      regs: { RAX: 0, RBX: 0, RCX: 0, RDX: 0 },
+      zf: false,
+      sf: false,
+      rip: 0,
+      stack: [],
+      instructions,
+      labels,
+      halted: instructions.length === 0,
+      steps: 0
+    };
+  }
+  function readCpuVal(state, token) {
+    const u = token.toUpperCase();
+    if (u in state.regs) return state.regs[u];
+    const n = Number(token);
+    return Number.isFinite(n) ? Math.trunc(n) : 0;
+  }
+  function isReg(token) {
+    const u = token.toUpperCase();
+    return u === "RAX" || u === "RBX" || u === "RCX" || u === "RDX";
+  }
+  function stepCpu(state) {
+    if (state.halted || state.rip < 0 || state.rip >= state.instructions.length) {
+      state.halted = true;
+      return state;
+    }
+    const ins = state.instructions[state.rip];
+    state.steps += 1;
+    if (state.steps > 500) {
+      state.halted = true;
+      state.error = "Step limit (500) reached (possible infinite loop).";
+      return state;
+    }
+    const { op: op2, args } = ins;
+    const setReg = (name, val) => {
+      const u = name.toUpperCase();
+      if (isReg(u)) state.regs[u] = Math.trunc(val);
+    };
+    if (op2 === "HLT") {
+      state.halted = true;
+      return state;
+    }
+    if (op2 === "MOV" && args.length >= 2) {
+      setReg(args[0], readCpuVal(state, args[1]));
+      state.rip += 1;
+    } else if (op2 === "ADD" && args.length >= 2) {
+      const res = readCpuVal(state, args[0]) + readCpuVal(state, args[1]);
+      setReg(args[0], res);
+      state.zf = res === 0;
+      state.sf = res < 0;
+      state.rip += 1;
+    } else if (op2 === "SUB" && args.length >= 2) {
+      const res = readCpuVal(state, args[0]) - readCpuVal(state, args[1]);
+      setReg(args[0], res);
+      state.zf = res === 0;
+      state.sf = res < 0;
+      state.rip += 1;
+    } else if (op2 === "MUL" && args.length >= 2) {
+      const res = readCpuVal(state, args[0]) * readCpuVal(state, args[1]);
+      setReg(args[0], res);
+      state.zf = res === 0;
+      state.sf = res < 0;
+      state.rip += 1;
+    } else if (op2 === "CMP" && args.length >= 2) {
+      const diff = readCpuVal(state, args[0]) - readCpuVal(state, args[1]);
+      state.zf = diff === 0;
+      state.sf = diff < 0;
+      state.rip += 1;
+    } else if (op2 === "JMP" && args.length >= 1) {
+      const target = state.labels[args[0].toUpperCase()];
+      state.rip = target !== void 0 ? target : state.rip + 1;
+    } else if (op2 === "JE" && args.length >= 1) {
+      const target = state.labels[args[0].toUpperCase()];
+      state.rip = state.zf && target !== void 0 ? target : state.rip + 1;
+    } else if (op2 === "JNE" && args.length >= 1) {
+      const target = state.labels[args[0].toUpperCase()];
+      state.rip = !state.zf && target !== void 0 ? target : state.rip + 1;
+    } else if (op2 === "JL" && args.length >= 1) {
+      const target = state.labels[args[0].toUpperCase()];
+      state.rip = state.sf && target !== void 0 ? target : state.rip + 1;
+    } else if (op2 === "JG" && args.length >= 1) {
+      const target = state.labels[args[0].toUpperCase()];
+      state.rip = !state.sf && !state.zf && target !== void 0 ? target : state.rip + 1;
+    } else if (op2 === "PUSH" && args.length >= 1) {
+      state.stack.push(readCpuVal(state, args[0]));
+      state.rip += 1;
+    } else if (op2 === "POP" && args.length >= 1) {
+      const val = state.stack.pop() ?? 0;
+      setReg(args[0], val);
+      state.rip += 1;
+    } else if (op2 === "CALL" && args.length >= 1) {
+      const target = state.labels[args[0].toUpperCase()];
+      if (target !== void 0) {
+        state.stack.push(state.rip + 1);
+        state.rip = target;
+      } else {
+        state.rip += 1;
+      }
+    } else if (op2 === "RET") {
+      const retAddr = state.stack.pop();
+      if (retAddr === void 0) state.halted = true;
+      else state.rip = retAddr;
+    } else {
+      state.error = `Unknown instruction "${op2}" on line ${ins.lineNo}.`;
+      state.halted = true;
+    }
+    if (state.rip >= state.instructions.length) state.halted = true;
+    return state;
+  }
+  var ASM_PRESETS = [
+    {
+      id: "sum",
+      title: "Sum 1..5 Loop",
+      code: `; Sum 1 + 2 + 3 + 4 + 5 into RAX
+MOV RAX, 0
+MOV RCX, 5
+LOOP:
+  ADD RAX, RCX
+  SUB RCX, 1
+  CMP RCX, 0
+  JG LOOP
+HLT`
+    },
+    {
+      id: "call",
+      title: "Function CALL / RET & Stack",
+      code: `; Call DOUBLE(21) -> RAX = 42
+MOV RAX, 21
+CALL DOUBLE
+HLT
+DOUBLE:
+  PUSH RBX
+  MOV RBX, 2
+  MUL RAX, RBX
+  POP RBX
+  RET`
+    }
+  ];
+  function renderAssemblyLab(mount) {
+    let presetId = ASM_PRESETS[0].id;
+    let code = ASM_PRESETS[0].code;
+    let cpu = createCpuState(code);
+    const paint = () => {
+      const activeLine = !cpu.halted && cpu.instructions[cpu.rip] ? cpu.instructions[cpu.rip].lineNo : null;
+      mount.innerHTML = `
+      <div class="taro-card study-editor-section">
+        <div class="study-editor-head" style="margin-bottom:8px">
+          <div class="study-section-label" style="margin:0">Mini Assembly &amp; CPU Register Simulator</div>
+          <select class="taro-input study-select" data-asm-preset>
+            ${ASM_PRESETS.map((p) => `<option value="${p.id}" ${p.id === presetId ? "selected" : ""}>${escapeHtml(p.title)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="study-btn-group" style="margin-bottom:8px">
+          <button type="button" class="taro-btn taro-btn-primary" data-asm-step ${cpu.halted ? "disabled" : ""}>Step (1 instruction)</button>
+          <button type="button" class="taro-btn" data-asm-run ${cpu.halted ? "disabled" : ""}>Run to HLT</button>
+          <button type="button" class="taro-btn" data-asm-reset>Reset</button>
+        </div>
+        <div data-asm-editor></div>
+        <div class="study-stat-row" style="margin-top:10px">
+          <div class="study-stat-box"><div class="study-stat-num">${cpu.regs.RAX}</div><div class="study-stat-label">RAX</div></div>
+          <div class="study-stat-box"><div class="study-stat-num">${cpu.regs.RBX}</div><div class="study-stat-label">RBX</div></div>
+          <div class="study-stat-box"><div class="study-stat-num">${cpu.regs.RCX}</div><div class="study-stat-label">RCX</div></div>
+          <div class="study-stat-box"><div class="study-stat-num">${cpu.regs.RDX}</div><div class="study-stat-label">RDX</div></div>
+        </div>
+        <div class="study-pill-row" style="margin-top:8px">
+          <span class="study-badge">RIP: ${cpu.rip}</span>
+          <span class="study-badge ${cpu.zf ? "is-good" : ""}">ZF: ${cpu.zf ? 1 : 0}</span>
+          <span class="study-badge ${cpu.sf ? "is-warn" : ""}">SF: ${cpu.sf ? 1 : 0}</span>
+          <span class="study-badge">Stack: [${cpu.stack.join(", ")}]</span>
+          ${cpu.halted ? `<span class="study-badge is-good">HALTED (${cpu.steps} steps)</span>` : ""}
+        </div>
+        ${cpu.error ? `<div class="study-error-box" style="margin-top:8px">${escapeHtml(cpu.error)}</div>` : ""}
+      </div>
+    `;
+      const edHost = mount.querySelector("[data-asm-editor]");
+      mountCodeEditor(edHost, {
+        value: code,
+        lang: "x86asm",
+        minHeightPx: 150,
+        errorLine: activeLine,
+        onChange: (next) => {
+          code = next;
+        }
+      });
+      mount.querySelector("[data-asm-preset]")?.addEventListener("change", (e) => {
+        presetId = e.target.value;
+        const found = ASM_PRESETS.find((p) => p.id === presetId) || ASM_PRESETS[0];
+        code = found.code;
+        cpu = createCpuState(code);
+        paint();
+      });
+      mount.querySelector("[data-asm-step]")?.addEventListener("click", () => {
+        stepCpu(cpu);
+        paint();
+      });
+      mount.querySelector("[data-asm-run]")?.addEventListener("click", () => {
+        while (!cpu.halted) stepCpu(cpu);
+        paint();
+      });
+      mount.querySelector("[data-asm-reset]")?.addEventListener("click", () => {
+        cpu = createCpuState(code);
+        paint();
+      });
+    };
+    paint();
+  }
+  function createGitState() {
+    return {
+      commits: [
+        { id: "c0", parents: [], msg: "Initial commit", lane: 0 },
+        { id: "c1", parents: ["c0"], msg: "Add renderer", lane: 0 }
+      ],
+      branches: { main: "c1" },
+      headBranch: "main",
+      log: ["Initialised repo on main at c1"]
+    };
+  }
+  function runGitCommand(state, rawCmd) {
+    const parts = rawCmd.trim().replace(/^git\s+/i, "").split(/\s+/).filter(Boolean);
+    const sub2 = (parts[0] || "").toLowerCase();
+    const nextId = () => `c${state.commits.length}`;
+    const headCommitId = state.branches[state.headBranch];
+    const laneForBranch = (b) => {
+      const names = Object.keys(state.branches);
+      const idx = names.indexOf(b);
+      return idx >= 0 ? idx % 3 : names.length % 3;
+    };
+    if (sub2 === "commit") {
+      const id = nextId();
+      state.commits.push({
+        id,
+        parents: headCommitId ? [headCommitId] : [],
+        msg: parts.slice(1).join(" ") || `Commit ${id}`,
+        lane: laneForBranch(state.headBranch)
+      });
+      state.branches[state.headBranch] = id;
+      const msg = `[${state.headBranch} ${id}] committed`;
+      state.log.unshift(msg);
+      return { ok: true, message: msg };
+    }
+    if (sub2 === "branch" && parts[1]) {
+      const b = parts[1];
+      state.branches[b] = headCommitId;
+      const msg = `Created branch "${b}" at ${headCommitId}`;
+      state.log.unshift(msg);
+      return { ok: true, message: msg };
+    }
+    if (sub2 === "checkout" || sub2 === "switch") {
+      if ((parts[1] === "-b" || parts[1] === "-c") && parts[2]) {
+        const b2 = parts[2];
+        state.branches[b2] = headCommitId;
+        state.headBranch = b2;
+        const msg = `Switched to new branch "${b2}"`;
+        state.log.unshift(msg);
+        return { ok: true, message: msg };
+      }
+      const b = parts[1];
+      if (b && state.branches[b]) {
+        state.headBranch = b;
+        const msg = `Switched to branch "${b}" (${state.branches[b]})`;
+        state.log.unshift(msg);
+        return { ok: true, message: msg };
+      }
+      return { ok: false, message: `Unknown branch "${b || ""}".` };
+    }
+    if (sub2 === "merge" && parts[1]) {
+      const other = parts[1];
+      const otherTip = state.branches[other];
+      if (!otherTip) return { ok: false, message: `Unknown branch "${other}".` };
+      if (otherTip === headCommitId) return { ok: true, message: "Already up to date." };
+      const id = nextId();
+      state.commits.push({
+        id,
+        parents: [headCommitId, otherTip],
+        msg: `Merge ${other} into ${state.headBranch}`,
+        lane: laneForBranch(state.headBranch)
+      });
+      state.branches[state.headBranch] = id;
+      const msg = `Merged "${other}" into "${state.headBranch}" as ${id}`;
+      state.log.unshift(msg);
+      return { ok: true, message: msg };
+    }
+    if (sub2 === "rebase" && parts[1]) {
+      const target = parts[1];
+      const targetTip = state.branches[target];
+      if (!targetTip) return { ok: false, message: `Unknown branch "${target}".` };
+      const id = nextId();
+      state.commits.push({
+        id,
+        parents: [targetTip],
+        msg: `Rebased ${state.headBranch} onto ${target}`,
+        lane: laneForBranch(target)
+      });
+      state.branches[state.headBranch] = id;
+      const msg = `Rebased "${state.headBranch}" onto "${target}" -> ${id}`;
+      state.log.unshift(msg);
+      return { ok: true, message: msg };
+    }
+    if (sub2 === "reset" && parts[1]) {
+      const target = parts[parts.length - 1];
+      const resolved = state.branches[target] || (state.commits.some((c2) => c2.id === target) ? target : "");
+      if (!resolved) return { ok: false, message: `Unknown commit or branch "${target}".` };
+      state.branches[state.headBranch] = resolved;
+      const msg = `Reset "${state.headBranch}" to ${resolved}`;
+      state.log.unshift(msg);
+      return { ok: true, message: msg };
+    }
+    return { ok: false, message: "Try: git commit, git checkout -b feat, git checkout main, git merge feat, git rebase main, git reset c1" };
+  }
+  function renderGitLab(mount) {
+    let git = createGitState();
+    let cmd = "git checkout -b feat";
+    let status = "";
+    const paint = () => {
+      const laneColors = ["#8A52F7", "#2E97F5", "#1FBB74"];
+      const coords = /* @__PURE__ */ new Map();
+      git.commits.forEach((c2, idx) => {
+        coords.set(c2.id, { x: 34 + idx * 54, y: 42 + c2.lane * 46 });
+      });
+      const width = Math.max(360, 68 + git.commits.length * 54);
+      const edgesSvg = git.commits.flatMap(
+        (c2) => c2.parents.map((pid) => {
+          const a2 = coords.get(pid);
+          const b = coords.get(c2.id);
+          if (!a2 || !b) return "";
+          return `<line x1="${a2.x}" y1="${a2.y}" x2="${b.x}" y2="${b.y}" stroke="${laneColors[c2.lane % laneColors.length]}" stroke-width="2.5" />`;
+        })
+      ).join("");
+      const nodesSvg = git.commits.map((c2) => {
+        const pt2 = coords.get(c2.id);
+        const col = laneColors[c2.lane % laneColors.length];
+        const refs = Object.entries(git.branches).filter(([, cid]) => cid === c2.id).map(([b]) => b === git.headBranch ? `*${b}` : b);
+        return `<g>
+          <circle cx="${pt2.x}" cy="${pt2.y}" r="13" fill="${col}" />
+          <text x="${pt2.x}" y="${pt2.y + 4}" fill="#fff" font-size="10" font-weight="700" text-anchor="middle">${escapeHtml(c2.id)}</text>
+          ${refs.length ? `<text x="${pt2.x}" y="${pt2.y - 18}" fill="var(--taro-text)" font-size="10" font-weight="700" text-anchor="middle">${escapeHtml(refs.join(", "))}</text>` : ""}
+        </g>`;
+      }).join("");
+      mount.innerHTML = `
+      <div class="taro-card study-editor-section">
+        <div class="study-editor-head" style="margin-bottom:8px">
+          <div class="study-section-label" style="margin:0">Interactive Git Branching &amp; DAG Lab</div>
+          <button type="button" class="taro-btn" data-git-reset>Reset repo</button>
+        </div>
+        <div style="overflow-x:auto">
+          <svg viewBox="0 0 ${width} 175" style="width:${width}px;height:175px" class="study-lab-svg">${edgesSvg}${nodesSvg}</svg>
+        </div>
+        <div class="study-btn-group" style="margin:8px 0">
+          <button type="button" class="taro-btn" data-git-quick="git commit">git commit</button>
+          <button type="button" class="taro-btn" data-git-quick="git checkout -b feat">git checkout -b feat</button>
+          <button type="button" class="taro-btn" data-git-quick="git checkout main">git checkout main</button>
+          <button type="button" class="taro-btn" data-git-quick="git merge feat">git merge feat</button>
+          <button type="button" class="taro-btn" data-git-quick="git rebase main">git rebase main</button>
+        </div>
+        <div class="study-manage-row">
+          <input type="text" class="taro-input" value="${escapeHtml(cmd)}" data-git-cmd placeholder="Enter git command..." />
+          <button type="button" class="taro-btn taro-btn-primary" data-git-run>Run</button>
+        </div>
+        ${status ? `<div class="taro-muted" style="font-size:12px;margin-top:6px">${escapeHtml(status)}</div>` : ""}
+      </div>
+    `;
+      mount.querySelector("[data-git-reset]")?.addEventListener("click", () => {
+        git = createGitState();
+        status = "";
+        paint();
+      });
+      mount.querySelectorAll("[data-git-quick]").forEach((b) => {
+        b.addEventListener("click", () => {
+          const res = runGitCommand(git, b.dataset.gitQuick || "");
+          status = res.message;
+          paint();
+        });
+      });
+      mount.querySelector("[data-git-cmd]")?.addEventListener("input", (e) => {
+        cmd = e.target.value;
+      });
+      mount.querySelector("[data-git-run]")?.addEventListener("click", () => {
+        const res = runGitCommand(git, cmd);
+        status = res.message;
+        paint();
+      });
+    };
+    paint();
+  }
+  function renderRegexLab(mount) {
+    let pattern = "0x[0-9A-Fa-f]+";
+    let flags = "g";
+    let sample = "Flags: 0x00FF, 0x7FC00001 (NaN), 42, 0xDEADBEEF";
+    const paint = () => {
+      let matches = [];
+      let highlighted = escapeHtml(sample);
+      let errMsg = "";
+      try {
+        const rx = new RegExp(pattern, flags.includes("g") ? flags : flags + "g");
+        let m;
+        let last = 0;
+        let out = "";
+        let guard = 0;
+        while ((m = rx.exec(sample)) !== null && guard++ < 100) {
+          matches.push({ full: m[0], groups: m.slice(1).map((g2) => g2 ?? ""), index: m.index });
+          out += escapeHtml(sample.slice(last, m.index));
+          out += `<mark class="study-rx-hit">${escapeHtml(m[0])}</mark>`;
+          last = m.index + m[0].length;
+          if (m[0].length === 0) rx.lastIndex += 1;
+        }
+        out += escapeHtml(sample.slice(last));
+        highlighted = out;
+      } catch (err) {
+        errMsg = String(err?.message || "Invalid regex");
+      }
+      mount.innerHTML = `
+      <div class="taro-card study-editor-section">
+        <div class="study-section-label">Live Regex Tester &amp; Capture Groups</div>
+        <div class="study-form-grid">
+          <label class="study-field"><span>Pattern</span><input type="text" class="taro-input" value="${escapeHtml(pattern)}" data-rx-pat /></label>
+          <label class="study-field"><span>Flags (e.g. g, gi, gm)</span><input type="text" class="taro-input" value="${escapeHtml(flags)}" data-rx-flags /></label>
+        </div>
+        <label class="study-field" style="margin-top:8px"><span>Test string</span><textarea class="taro-input study-json-area" rows="3" data-rx-text>${escapeHtml(sample)}</textarea></label>
+        ${errMsg ? `<div class="study-error-box" style="margin-top:8px">${escapeHtml(errMsg)}</div>` : `<div class="study-stepper-out" style="margin-top:8px"><strong>Matches (${matches.length}):</strong><div style="margin-top:4px;white-space:pre-wrap;font-family:var(--taro-font-mono,monospace)">${highlighted}</div></div>`}
+      </div>
+    `;
+      mount.querySelector("[data-rx-pat]")?.addEventListener("input", (e) => {
+        pattern = e.target.value;
+        paint();
+        const inp = mount.querySelector("[data-rx-pat]");
+        if (inp) {
+          inp.focus();
+          inp.setSelectionRange(pattern.length, pattern.length);
+        }
+      });
+      mount.querySelector("[data-rx-flags]")?.addEventListener("input", (e) => {
+        flags = e.target.value;
+        paint();
+      });
+      mount.querySelector("[data-rx-text]")?.addEventListener("input", (e) => {
+        sample = e.target.value;
+        paint();
+      });
+    };
+    paint();
+  }
+
   // plugins/study/src/codingTools.ts
   var TYPE_SPECS = {
     bool: { cpp: [1, 1], std140: [4, 4], std430: [4, 4] },
@@ -36564,7 +37203,10 @@ p { margin: 0; color: #71717a; font-size: 12px; }`
           <button type="button" class="study-tab${activeLab === "concurrency" ? " is-active" : ""}" data-lab="concurrency">Threads</button>
           <button type="button" class="study-tab${activeLab === "htmlcss" ? " is-active" : ""}" data-lab="htmlcss">HTML/CSS</button>
           <button type="button" class="study-tab${activeLab === "sql" ? " is-active" : ""}" data-lab="sql">SQL</button>
-          <button type="button" class="study-tab${activeLab === "js" ? " is-active" : ""}" data-lab="js">JS Sandbox</button>
+          <button type="button" class="study-tab${activeLab === "asm" ? " is-active" : ""}" data-lab="asm">Assembly</button>
+          <button type="button" class="study-tab${activeLab === "git" ? " is-active" : ""}" data-lab="git">Git</button>
+          <button type="button" class="study-tab${activeLab === "regex" ? " is-active" : ""}" data-lab="regex">Regex</button>
+          <button type="button" class="study-tab${activeLab === "js" ? " is-active" : ""}" data-lab="js">JS / TS</button>
           <button type="button" class="study-tab${activeLab === "ref" ? " is-active" : ""}" data-lab="ref">Reference</button>
         </div>
         <div data-lab-body></div>
@@ -36903,6 +37545,12 @@ p { margin: 0; color: #71717a; font-size: 12px; }`
         renderHtmlCssLab(body);
       } else if (activeLab === "sql") {
         renderSqlLab(body);
+      } else if (activeLab === "asm") {
+        renderAssemblyLab(body);
+      } else if (activeLab === "git") {
+        renderGitLab(body);
+      } else if (activeLab === "regex") {
+        renderRegexLab(body);
       } else if (activeLab === "ref") {
         renderEngineeringReference(body);
       } else {
@@ -36910,12 +37558,12 @@ p { margin: 0; color: #71717a; font-size: 12px; }`
         body.innerHTML = `
         <div class="taro-card study-editor-section">
           <div class="study-editor-head" style="margin-bottom:8px">
-            <div class="study-section-label" style="margin:0">Offline JS Micro-Challenge Sandbox</div>
+            <div class="study-section-label" style="margin:0">Offline JS / TypeScript Sandbox</div>
             <select class="taro-input study-select" data-js-pick>
               ${JS_CHALLENGES.map((c2) => `<option value="${c2.id}" ${c2.id === challenge.id ? "selected" : ""}>${escapeHtml(c2.title)}</option>`).join("")}
             </select>
           </div>
-          <textarea class="taro-input study-json-area" rows="8" data-js-code>${escapeHtml(jsCode)}</textarea>
+          <div data-js-editor></div>
           <div class="study-row-end" style="margin-top:8px">
             <button type="button" class="taro-btn" data-js-reset>Reset</button>
             <button type="button" class="taro-btn taro-btn-primary" data-js-run>Run tests</button>
@@ -36932,6 +37580,14 @@ p { margin: 0; color: #71717a; font-size: 12px; }`
                 </div>` : ""}
         </div>
       `;
+        mountCodeEditor(body.querySelector("[data-js-editor]"), {
+          value: jsCode,
+          lang: "ts",
+          minHeightPx: 168,
+          onChange: (next) => {
+            jsCode = next;
+          }
+        });
         body.querySelector("[data-js-pick]")?.addEventListener("change", (e) => {
           activeChallengeId = e.target.value;
           const found = JS_CHALLENGES.find((c2) => c2.id === activeChallengeId) || JS_CHALLENGES[0];
@@ -36939,9 +37595,6 @@ p { margin: 0; color: #71717a; font-size: 12px; }`
           jsResults = null;
           jsLogs = [];
           render3();
-        });
-        body.querySelector("[data-js-code]")?.addEventListener("input", (e) => {
-          jsCode = e.target.value;
         });
         body.querySelector("[data-js-reset]")?.addEventListener("click", () => {
           jsCode = challenge.starter;
@@ -36957,7 +37610,8 @@ p { margin: 0; color: #71717a; font-size: 12px; }`
             }
           };
           try {
-            const fn2 = new Function("console", `${jsCode}
+            const compiled = stripSimpleTypeScript(jsCode);
+            const fn2 = new Function("console", `${compiled}
 return typeof solve === 'function' ? solve : null;`)(mockConsole);
             if (typeof fn2 !== "function") {
               jsResults = [{ label: "Entry point", ok: false, detail: "Define function solve(...)." }];
@@ -38367,7 +39021,7 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
         });
       } else if (tab === "questions") {
         if (editingQIdx !== null) {
-          const types = [
+          const coreTypes = [
             { id: "mcq", label: "Multiple Choice" },
             { id: "multi_mcq", label: "Multi-Select (All that apply)" },
             { id: "true_false", label: "True / False" },
@@ -38376,11 +39030,13 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
             { id: "numeric", label: "Numeric (With tolerance & unit)" },
             { id: "match_pairs", label: "Match Pairs" },
             { id: "order_steps", label: "Order Steps" },
+            { id: "classify", label: "Classify into Buckets" }
+          ];
+          const codingTypes = [
             { id: "predict_output", label: "Predict Output (Code)" },
             { id: "spot_bug", label: "Spot the Bug (Code)" },
             { id: "parsons", label: "Parsons Code (Order + Indent)" },
             { id: "trace_table", label: "Trace Table (Code Execution)" },
-            { id: "classify", label: "Classify into Buckets" },
             { id: "code_review", label: "Code Review (Git Diff)" },
             { id: "complexity", label: "Big-O Complexity" },
             { id: "bit_builder", label: "Bit Builder (Toggle Bits)" },
@@ -38405,7 +39061,12 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
             <label class="study-field">
               <span>Question type</span>
               <select class="taro-input" data-q-type>
-                ${types.map((t) => `<option value="${t.id}" ${qDraftType === t.id ? "selected" : ""}>${t.label}</option>`).join("")}
+                <optgroup label="Core (Any Subject)">
+                  ${coreTypes.map((t) => `<option value="${t.id}" ${qDraftType === t.id ? "selected" : ""}>${t.label}</option>`).join("")}
+                </optgroup>
+                <optgroup label="Coding, CS &amp; Graphics">
+                  ${codingTypes.map((t) => `<option value="${t.id}" ${qDraftType === t.id ? "selected" : ""}>${t.label}</option>`).join("")}
+                </optgroup>
               </select>
             </label>
             <label class="study-field">
@@ -40629,7 +41290,7 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
           <button type="button" class="study-tab${activeTab === "path" ? " is-active" : ""}" data-tab="path">Path</button>
           <button type="button" class="study-tab${activeTab === "guide" ? " is-active" : ""}" data-tab="guide">Study Guide</button>
           <button type="button" class="study-tab${activeTab === "cram" ? " is-active" : ""}" data-tab="cram">Cram &amp; Mistakes</button>
-          <button type="button" class="study-tab${activeTab === "labs" ? " is-active" : ""}" data-tab="labs">Coding Labs</button>
+          <button type="button" class="study-tab${activeTab === "labs" ? " is-active" : ""}" data-tab="labs">Labs</button>
           <button type="button" class="study-tab${activeTab === "overview" ? " is-active" : ""}" data-tab="overview">Overview &amp; Stats</button>
         </nav>
 

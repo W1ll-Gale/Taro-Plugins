@@ -2194,7 +2194,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           <button type="button" class="study-tab${activeTab === 'path' ? ' is-active' : ''}" data-tab="path">Path</button>
           <button type="button" class="study-tab${activeTab === 'guide' ? ' is-active' : ''}" data-tab="guide">Study Guide</button>
           <button type="button" class="study-tab${activeTab === 'cram' ? ' is-active' : ''}" data-tab="cram">Cram &amp; Mistakes</button>
-          <button type="button" class="study-tab${activeTab === 'labs' ? ' is-active' : ''}" data-tab="labs">Coding Labs</button>
+          <button type="button" class="study-tab${activeTab === 'labs' ? ' is-active' : ''}" data-tab="labs">Labs</button>
           <button type="button" class="study-tab${activeTab === 'overview' ? ' is-active' : ''}" data-tab="overview">Overview &amp; Stats</button>
         </nav>
 

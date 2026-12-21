@@ -48,8 +48,8 @@
     {
       "id": "org.taro.study",
       "name": "Study",
-      "version": "2.2.0",
-      "description": "Offline, encrypted study modules with FSRS-lite retention, 20 question types, WebGL2 GLSL shader, Vulkan sync, Stack/Heap, Concurrency, HTML/CSS & SQL labs, Match Race, and AI JSON import.",
+      "version": "2.3.0",
+      "description": "Offline, encrypted study modules for any subject with FSRS-lite retention, 20 question types, syntax-highlighted code editor, GLSL/Vulkan/CPU/Git/SQL/HTML labs, Match Race, and AI import.",
       "author": "Taro Contributors",
       "icon": "🎓",
       "iconUrl": "https://plugins.taro.day/plugins/study/icon.svg",

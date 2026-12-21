@@ -44,6 +44,7 @@ import {
   summarizeCorrectAnswer,
 } from './grading';
 import { escapeHtml, highlightCode, renderRichHtml } from './rich';
+import { mountCodeEditor, renderLineDiffHtml } from './codeEditor';
 import { soundEngine } from './sound';
 import {
   animateCountUp,
@@ -672,8 +673,9 @@ function renderQuestionInteractive(
   } else if (q.type === 'kata') {
     const p = q.payload as KataPayload;
     const code = ans?.kind === 'kata' ? ans.code : p.starter || '';
-    html += `<textarea class="taro-input study-json-area" rows="8" placeholder="Write your solution from scratch (Tab inserts 2 spaces)..." data-kata-code ${opts.locked ? 'disabled' : ''}>${escapeHtml(code)}</textarea>`;
+    html += `<div data-kata-editor></div>`;
     if (opts.showTruth) {
+      html += `<div class="study-section-label" style="margin-top:10px">Diff vs Reference (- yours, + reference)</div>${renderLineDiffHtml(code, p.reference)}`;
       html += `<div class="study-code-block" style="margin-top:8px"><div class="study-code-head"><span class="study-code-lang-pill">Reference Solution (${escapeHtml(p.code_lang || 'code')})</span></div><pre><code class="hljs">${highlightCode(p.reference, p.code_lang)}</code></pre></div>`;
       if (p.checklist && p.checklist.length > 0) {
         html += `<div class="study-hint-box" style="margin-top:6px"><strong>Self-check:</strong><ul>${p.checklist.map((c) => `<li>${escapeHtml(c)}</li>`).join('')}</ul></div>`;
@@ -1044,20 +1046,19 @@ function renderQuestionInteractive(
     });
   });
 
-  const kataTa = container.querySelector<HTMLTextAreaElement>('[data-kata-code]');
-  if (kataTa) {
-    kataTa.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Tab') {
-        ev.preventDefault();
-        const start = kataTa.selectionStart;
-        const end = kataTa.selectionEnd;
-        kataTa.value = kataTa.value.slice(0, start) + '  ' + kataTa.value.slice(end);
-        kataTa.selectionStart = kataTa.selectionEnd = start + 2;
-        opts.onChange({ kind: 'kata', code: kataTa.value });
-      }
-    });
-    kataTa.addEventListener('input', () => {
-      opts.onChange({ kind: 'kata', code: kataTa.value });
+  const kataEdHost = container.querySelector<HTMLElement>('[data-kata-editor]');
+  if (kataEdHost && q.type === 'kata') {
+    const p = q.payload as KataPayload;
+    const code = ans?.kind === 'kata' ? ans.code : p.starter || '';
+    mountCodeEditor(kataEdHost, {
+      value: code,
+      lang: p.code_lang || 'cpp',
+      placeholder: 'Write your solution from scratch (Tab indents, Ctrl+/ comments)...',
+      minHeightPx: 170,
+      disabled: opts.locked,
+      onChange: (next) => {
+        opts.onChange({ kind: 'kata', code: next });
+      },
     });
   }
 

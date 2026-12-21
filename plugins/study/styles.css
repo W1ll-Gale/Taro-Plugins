@@ -3850,3 +3850,97 @@
   gap: 8px;
   margin-top: 8px;
 }
+
+
+/* ===== Study v2.3: Syntax-Highlighted Code Editor & Regex ===== */
+
+.study-ce-wrap {
+  display: flex;
+  border: 1px solid var(--taro-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--taro-surface-2);
+  font-family: var(--taro-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.study-ce-wrap:focus-within {
+  border-color: var(--taro-accent);
+}
+
+.study-ce-gutter {
+  user-select: none;
+  min-width: 36px;
+  padding: 10px 6px;
+  text-align: right;
+  color: var(--taro-muted);
+  border-right: 1px solid var(--taro-border);
+  background: var(--taro-surface);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.study-ce-ln {
+  height: 20px;
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+.study-ce-ln.is-err {
+  color: #fa5130;
+  font-weight: 800;
+  opacity: 1;
+}
+
+.study-ce-stage {
+  position: relative;
+  flex: 1;
+  overflow: auto;
+}
+
+.study-ce-pre,
+.study-ce-ta {
+  margin: 0;
+  padding: 10px 12px;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  tab-size: 2;
+  white-space: pre;
+  box-sizing: border-box;
+  width: 100%;
+  border: none;
+}
+
+.study-ce-pre {
+  pointer-events: none;
+  color: var(--taro-text);
+  overflow: hidden;
+}
+
+.study-ce-line {
+  min-height: 20px;
+}
+
+.study-ce-line.is-err {
+  background: rgba(250, 81, 48, 0.18);
+}
+
+.study-ce-ta {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--taro-text);
+  resize: none;
+  outline: none;
+  overflow: auto;
+}
+
+.study-rx-hit {
+  background: rgba(138, 82, 247, 0.25);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}

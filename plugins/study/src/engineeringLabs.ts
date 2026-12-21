@@ -1,4 +1,5 @@
 import { escapeHtml } from './rich';
+import { mountCodeEditor } from './codeEditor';
 
 // ===== 1. Vulkan Synchronisation & Barrier Simulator =====
 
@@ -361,7 +362,7 @@ export function renderShaderPlayground(mount: HTMLElement) {
             <div class="taro-muted" style="font-size:11px;margin-top:4px">Uniforms: <code>u_time</code>, <code>u_resolution</code>, <code>u_mouse</code></div>
           </div>
           <div>
-            <textarea class="taro-input study-json-area" rows="11" data-sh-code>${escapeHtml(fragCode)}</textarea>
+            <div data-sh-editor></div>
             <div class="study-row-end" style="margin-top:6px">
               <button type="button" class="taro-btn taro-btn-primary" data-sh-run>Compile &amp; Run</button>
             </div>
@@ -371,15 +372,22 @@ export function renderShaderPlayground(mount: HTMLElement) {
       </div>
     `;
 
+    const shEdHost = mount.querySelector<HTMLElement>('[data-sh-editor]')!;
+    const editorApi = mountCodeEditor(shEdHost, {
+      value: fragCode,
+      lang: 'glsl',
+      minHeightPx: 200,
+      onChange: (next) => {
+        fragCode = next;
+      },
+    });
+
     mount.querySelector<HTMLSelectElement>('[data-sh-preset]')?.addEventListener('change', (e) => {
       presetId = (e.target as HTMLSelectElement).value;
       const found = SHADER_PRESETS.find((p) => p.id === presetId) || SHADER_PRESETS[0];
       fragCode = found.frag;
       errorLog = '';
       paint();
-    });
-    mount.querySelector<HTMLTextAreaElement>('[data-sh-code]')?.addEventListener('input', (e) => {
-      fragCode = (e.target as HTMLTextAreaElement).value;
     });
     mount.querySelector('[data-sh-run]')?.addEventListener('click', () => {
       errorLog = '';
@@ -417,6 +425,8 @@ export function renderShaderPlayground(mount: HTMLElement) {
     const vs = compile(gl.VERTEX_SHADER, vsSrc);
     const fs = compile(gl.FRAGMENT_SHADER, fragCode);
     if (!vs || !fs) {
+      const lineMatch = errorLog.match(/ERROR:\s*\d+:(\d+)/i);
+      if (lineMatch) editorApi.setErrorLine(Number(lineMatch[1]));
       const errBox = document.createElement('div');
       errBox.className = 'study-error-box';
       errBox.style.marginTop = '8px';

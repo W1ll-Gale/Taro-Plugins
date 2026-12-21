@@ -1613,7 +1613,7 @@ export function renderLessonEditorView(
       });
     } else if (tab === 'questions') {
       if (editingQIdx !== null) {
-        const types: Array<{ id: QuestionType; label: string }> = [
+        const coreTypes: Array<{ id: QuestionType; label: string }> = [
           { id: 'mcq', label: 'Multiple Choice' },
           { id: 'multi_mcq', label: 'Multi-Select (All that apply)' },
           { id: 'true_false', label: 'True / False' },
@@ -1622,11 +1622,13 @@ export function renderLessonEditorView(
           { id: 'numeric', label: 'Numeric (With tolerance & unit)' },
           { id: 'match_pairs', label: 'Match Pairs' },
           { id: 'order_steps', label: 'Order Steps' },
+          { id: 'classify', label: 'Classify into Buckets' },
+        ];
+        const codingTypes: Array<{ id: QuestionType; label: string }> = [
           { id: 'predict_output', label: 'Predict Output (Code)' },
           { id: 'spot_bug', label: 'Spot the Bug (Code)' },
           { id: 'parsons', label: 'Parsons Code (Order + Indent)' },
           { id: 'trace_table', label: 'Trace Table (Code Execution)' },
-          { id: 'classify', label: 'Classify into Buckets' },
           { id: 'code_review', label: 'Code Review (Git Diff)' },
           { id: 'complexity', label: 'Big-O Complexity' },
           { id: 'bit_builder', label: 'Bit Builder (Toggle Bits)' },
@@ -1655,7 +1657,12 @@ export function renderLessonEditorView(
             <label class="study-field">
               <span>Question type</span>
               <select class="taro-input" data-q-type>
-                ${types.map((t) => `<option value="${t.id}" ${qDraftType === t.id ? 'selected' : ''}>${t.label}</option>`).join('')}
+                <optgroup label="Core (Any Subject)">
+                  ${coreTypes.map((t) => `<option value="${t.id}" ${qDraftType === t.id ? 'selected' : ''}>${t.label}</option>`).join('')}
+                </optgroup>
+                <optgroup label="Coding, CS &amp; Graphics">
+                  ${codingTypes.map((t) => `<option value="${t.id}" ${qDraftType === t.id ? 'selected' : ''}>${t.label}</option>`).join('')}
+                </optgroup>
               </select>
             </label>
             <label class="study-field">
