@@ -77,7 +77,7 @@ import {
   renderQuestSession,
 } from './sessionViews';
 import { renderCramView, renderStudyGuideView } from './guideAndCram';
-import { renderCodingLabsView } from './codingTools';
+import { renderCodingLabsView, stopAllLabLoops } from './codingTools';
 import { renderImportExportView, renderLessonEditorView, renderModuleSettingsView } from './editors';
 
 type ActiveTab = 'path' | 'guide' | 'cram' | 'labs' | 'overview';
@@ -1778,6 +1778,9 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   };
 
   const render = () => {
+    if (subView.kind !== 'main' || activeTab !== 'labs') {
+      stopAllLabLoops();
+    }
     if (cleanupSubView) {
       cleanupSubView();
       cleanupSubView = null;
@@ -2276,7 +2279,14 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         },
       });
     } else if (activeTab === 'labs' && enabledLabs.length > 0) {
-      renderCodingLabsView(mount, enabledLabs);
+      renderCodingLabsView(mount, enabledLabs, {
+        onConfigureLabs: canEdit
+          ? () => {
+              subView = { kind: 'settings' };
+              render();
+            }
+          : undefined,
+      });
     } else if (activeTab === 'overview') {
       renderOverviewTab(mount);
     }

@@ -324,54 +324,146 @@ function projectCubeSvg(yawDeg: number, pitchDeg: number, fovDeg: number, api: '
   return { svg, matrixRows };
 }
 
+export interface StudyLabMeta {
+  id: StudyLabId;
+  label: string;
+  summary: string;
+  tryThis: string;
+}
+
 export const STUDY_LAB_GROUPS: Array<{
   id: 'code' | 'systems' | 'graphics' | 'ref';
   label: string;
-  labs: Array<{ id: StudyLabId; label: string }>;
+  labs: StudyLabMeta[];
 }> = [
   {
     id: 'code',
     label: 'Code & Web',
     labs: [
-      { id: 'js', label: 'JS / TS' },
-      { id: 'htmlcss', label: 'HTML / CSS' },
-      { id: 'sql', label: 'SQL' },
-      { id: 'regex', label: 'Regex' },
-      { id: 'git', label: 'Git DAG' },
+      {
+        id: 'js',
+        label: 'JS / TS',
+        summary: 'Run JavaScript or TypeScript functions against unit tests completely offline.',
+        tryThis: 'Pick a challenge, edit solve(), and press Run tests to check edge cases.',
+      },
+      {
+        id: 'htmlcss',
+        label: 'HTML / CSS',
+        summary: 'Live-edit HTML and CSS inside an isolated Shadow DOM preview.',
+        tryThis: 'Switch a preset to CSS Grid or Flexbox and change gap or grid-template-columns.',
+      },
+      {
+        id: 'sql',
+        label: 'SQL',
+        summary: 'Query sample relational tables with SELECT, WHERE, JOIN, GROUP BY, and ORDER BY.',
+        tryThis: 'Run a JOIN between students and enrollments and filter by score >= 90.',
+      },
+      {
+        id: 'regex',
+        label: 'Regex',
+        summary: 'Test regular expressions with live match highlighting and capture groups.',
+        tryThis: 'Toggle the g/i/m flags and inspect numbered capture groups below.',
+      },
+      {
+        id: 'git',
+        label: 'Git DAG',
+        summary: 'Visualise commits, branches, HEAD, and merges as a directed acyclic graph.',
+        tryThis: 'Create a feature branch, commit twice, switch to main, and merge.',
+      },
     ],
   },
   {
     id: 'systems',
     label: 'Systems & Memory',
     labs: [
-      { id: 'bits', label: 'Bits & IEEE 754' },
-      { id: 'layout', label: 'Memory & std140' },
-      { id: 'memory', label: 'Stack & Heap' },
-      { id: 'cache', label: 'L1 Cache' },
-      { id: 'concurrency', label: 'Threads' },
-      { id: 'asm', label: 'Assembly CPU' },
+      {
+        id: 'bits',
+        label: 'Bits & IEEE 754',
+        summary: 'Flip individual bits to see sign, exponent, mantissa, and two\'s complement values live.',
+        tryThis: 'Load 0.1 + 0.2 or NaN, then flip the sign bit or an exponent bit.',
+      },
+      {
+        id: 'layout',
+        label: 'Memory & std140',
+        summary: 'Inspect struct byte offsets, alignment, and padding under C++, std140, and std430.',
+        tryThis: 'Reorder a vec3 and a bool field and compare total byte size in std140 vs std430.',
+      },
+      {
+        id: 'memory',
+        label: 'Stack & Heap',
+        summary: 'Step through smart pointer reference counts, reallocations, and dangling pointers.',
+        tryThis: 'Step to line 5 of shared_ptr to see the object destroyed while the control block stays alive.',
+      },
+      {
+        id: 'cache',
+        label: 'L1 Cache',
+        summary: 'Compare Array-of-Structs (AoS) vs Struct-of-Arrays (SoA) cache line utilisation.',
+        tryThis: 'Toggle AoS vs SoA and watch how many wasted bytes get pulled into each 64-byte line.',
+      },
+      {
+        id: 'concurrency',
+        label: 'Threads',
+        summary: 'Step through thread interleavings to reproduce data races, mutexes, and deadlocks.',
+        tryThis: 'Interleave Thread A and Thread B before the store to trigger a lost update.',
+      },
+      {
+        id: 'asm',
+        label: 'Assembly CPU',
+        summary: 'Execute a mini x86-style instruction set while watching RAX-RDX, flags, and stack.',
+        tryThis: 'Step instruction by instruction and watch ZF/SF update after CMP and SUB.',
+      },
     ],
   },
   {
     id: 'graphics',
     label: '3D Graphics & Shaders',
     labs: [
-      { id: 'shader', label: 'GLSL Shader' },
-      { id: 'graphics', label: '3D & Pipeline' },
-      { id: 'vulkan', label: 'Vulkan Sync' },
+      {
+        id: 'shader',
+        label: 'GLSL Shader',
+        summary: 'Edit and compile live WebGL2 fragment shaders with uniforms like u_time and u_res.',
+        tryThis: 'Modify the colour expression or SDF radius and click Compile & Run.',
+      },
+      {
+        id: 'graphics',
+        label: '3D & Pipeline',
+        summary: 'Explore MVP matrices, OpenGL vs Vulkan NDC conventions, dot/cross products, and pipeline stages.',
+        tryThis: 'Switch between OpenGL and Vulkan NDC and adjust FOV, yaw, and pitch.',
+      },
+      {
+        id: 'vulkan',
+        label: 'Vulkan Sync',
+        summary: 'Configure VkImageMemoryBarrier / buffer barrier stages, access masks, and layouts.',
+        tryThis: 'Pick a scenario, choose minimal src/dst stages, and validate for hazards or over-sync.',
+      },
     ],
   },
   {
     id: 'ref',
     label: 'Quick Reference',
-    labs: [{ id: 'ref', label: 'STL / C# / Shaders' }],
+    labs: [
+      {
+        id: 'ref',
+        label: 'STL / C# / Shaders',
+        summary: 'Compact offline cheat sheet for C++ STL complexities, C# collections, and shader built-ins.',
+        tryThis: 'Use the tabs below to jump between C++ STL, C#/.NET, and GLSL/HLSL.',
+      },
+    ],
   },
 ];
+
+export function stopAllLabLoops(): void {
+  stopShaderPlaygroundLoop();
+}
 
 /**
  * Interactive opt-in Labs (100% offline). Renders only the labs enabled for the module.
  */
-export function renderCodingLabsView(container: HTMLElement, enabledLabs: StudyLabId[]): void {
+export function renderCodingLabsView(
+  container: HTMLElement,
+  enabledLabs: StudyLabId[],
+  opts?: { onConfigureLabs?: () => void }
+): void {
   const allowed = new Set<StudyLabId>(enabledLabs);
   const visibleGroups = STUDY_LAB_GROUPS.map((g) => ({
     ...g,
@@ -421,6 +513,7 @@ export function renderCodingLabsView(container: HTMLElement, enabledLabs: StudyL
   const render = () => {
     stopShaderPlaygroundLoop();
     const curGroup = visibleGroups.find((g) => g.labs.some((l) => l.id === activeLab)) || visibleGroups[0];
+    const curMeta = visibleLabs.find((l) => l.id === activeLab) || visibleLabs[0];
     const useGroupedTabs = visibleGroups.length > 1 && visibleLabs.length > 6;
     const navHtml =
       visibleLabs.length <= 1
@@ -456,11 +549,25 @@ export function renderCodingLabsView(container: HTMLElement, enabledLabs: StudyL
             </div>`;
     container.innerHTML = `
       <div class="study-labs-shell">
+        <div class="study-lab-banner taro-card">
+          <div class="study-lab-banner-head">
+            <div>
+              <div class="study-lab-banner-title">${escapeHtml(curMeta.label)}</div>
+              <div class="taro-muted study-lab-banner-desc">${escapeHtml(curMeta.summary)}</div>
+            </div>
+            ${opts?.onConfigureLabs ? `<button type="button" class="taro-btn" data-configure-labs>Configure labs</button>` : ''}
+          </div>
+          <div class="study-lab-try"><strong>Try this:</strong> ${escapeHtml(curMeta.tryThis)}</div>
+        </div>
         ${navHtml}
         <div data-lab-body></div>
       </div>
     `;
 
+    container.querySelector('[data-configure-labs]')?.addEventListener('click', () => {
+      stopShaderPlaygroundLoop();
+      opts?.onConfigureLabs?.();
+    });
     container.querySelectorAll<HTMLButtonElement>('[data-lab-group]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const g = visibleGroups.find((x) => x.id === btn.dataset.labGroup);
@@ -896,10 +1003,15 @@ export function renderCodingLabsView(container: HTMLElement, enabledLabs: StudyL
       });
       body.querySelector('[data-js-run]')?.addEventListener('click', () => {
         jsLogs = [];
+        const pushLog = (prefix: string, args: unknown[]) => {
+          if (jsLogs.length >= 25) return;
+          const line = args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' ');
+          jsLogs.push(prefix ? `${prefix}${line}` : line);
+        };
         const mockConsole = {
-          log: (...args: unknown[]) => {
-            if (jsLogs.length < 25) jsLogs.push(args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' '));
-          },
+          log: (...args: unknown[]) => pushLog('', args),
+          warn: (...args: unknown[]) => pushLog('[warn] ', args),
+          error: (...args: unknown[]) => pushLog('[error] ', args),
         };
         try {
           const compiled = stripSimpleTypeScript(jsCode);

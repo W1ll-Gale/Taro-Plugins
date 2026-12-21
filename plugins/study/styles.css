@@ -4119,3 +4119,37 @@
   font-size: 13px;
   cursor: pointer;
 }
+
+.study-lab-banner {
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.study-lab-banner-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.study-lab-banner-title {
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.study-lab-banner-desc {
+  font-size: 12.5px;
+  margin-top: 2px;
+}
+
+.study-lab-try {
+  font-size: 12.5px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--taro-surface-2);
+  border: 1px solid var(--taro-border);
+}

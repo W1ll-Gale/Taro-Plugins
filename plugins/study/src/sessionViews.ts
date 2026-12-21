@@ -1348,6 +1348,10 @@ export function renderQuestSession(
     }
     focusRunning = true;
     focusTimerId = window.setInterval(() => {
+      if (!root.isConnected) {
+        stopTimers();
+        return;
+      }
       focusSec += 1;
       const el = root.querySelector<HTMLElement>('[data-focus-pill]');
       if (el) el.textContent = `⏱ ${formatSeconds(focusSec)}`;
@@ -1406,6 +1410,10 @@ export function renderQuestSession(
 
   if (blitzLeft > 0) {
     blitzTimerId = window.setInterval(() => {
+      if (!root.isConnected) {
+        stopTimers();
+        return;
+      }
       blitzLeft -= 1;
       const el = root.querySelector<HTMLElement>('[data-blitz-timer]');
       if (el) el.textContent = `⚡ ${formatSeconds(blitzLeft)}`;
@@ -1626,6 +1634,10 @@ export function renderQuestSession(
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (!root.isConnected) {
+      document.removeEventListener('keydown', onKeyDown);
+      return;
+    }
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     if (finished) return;
@@ -2257,6 +2269,10 @@ export function renderFlashcardSession(
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (!root.isConnected) {
+      document.removeEventListener('keydown', onKeyDown);
+      return;
+    }
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') {
       if (e.key === 'Enter' && !flipped) {
@@ -2720,6 +2736,10 @@ export function renderMockExamSession(
     phase = 'running';
     stopTimer();
     timerId = window.setInterval(() => {
+      if (!root.isConnected) {
+        stopTimer();
+        return;
+      }
       secondsLeft -= 1;
       const timerEl = root.querySelector<HTMLElement>('[data-exam-timer]');
       if (timerEl) {
@@ -3095,7 +3115,10 @@ export function renderMatchRaceSession(
   let finished = false;
 
   const timerId = window.setInterval(() => {
-    if (finished) return;
+    if (finished || !root.isConnected) {
+      window.clearInterval(timerId);
+      return;
+    }
     const el = root.querySelector<HTMLElement>('[data-race-timer]');
     if (el) {
       const sec = ((performance.now() - startMs + penaltyMs) / 1000).toFixed(1);

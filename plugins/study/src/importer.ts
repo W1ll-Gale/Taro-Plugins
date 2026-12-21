@@ -1642,7 +1642,12 @@ export const CODING_AI_AUTHORING_PROMPT = `Turn the programming / software engin
    - \`multi_mcq\`: \`options\`, \`correct_indices: [0, 2]\`.
    - \`short_answer\`: \`answers: ["std::move", "move"]\`, \`ignore_whitespace: true\`.
    - \`numeric\`: \`expected\`, \`tolerance\`, \`unit\` (e.g. struct size in bytes, alignment, cache lines).
+   - \`bit_builder\`: interactive bitmask / binary builder (\`bits: 8 | 16\`, \`expected\`, optional \`labels\`).
+   - \`code_cloze\`: multi-blank code completion (\`code_lang\`, \`template\` with \`{{0}}\` blanks, \`blanks: [...]\`).
+   - \`kata\`: full-function coding exercise with offline JS/TS test cases (\`code_lang\`, \`starter\`, \`reference\`, \`tests: [{ label, args, expected }]\`).
+   - \`graph_traverse\`: interactive BFS/DFS/Dijkstra node-order picker (\`nodes\`, \`edges\`, \`start\`, \`expected_order\`).
    - Plus \`mcq\`, \`true_false\`, \`cloze\`, \`match_pairs\`, \`order_steps\`.
+4. **Optional interactive labs**: Only if helpful for the module, add \`module.labs\` with specific IDs from \`["js","htmlcss","sql","regex","git","bits","layout","memory","cache","concurrency","asm","shader","graphics","vulkan","ref"]\`. Leave omitted otherwise.
 4. **Authorable mastery & difficulty**:
    - Set \`module.mastery\`: \`{ "pace": "balanced", "allow_mastery_challenge": true, "challenge_pass_pct": 85 }\`.
    - Set \`difficulty\`: \`"easy"\` (masters faster), \`"medium"\`, or \`"hard"\` (extra rep, +35% XP), and optional \`mastery_reps\` (1-6).
@@ -1663,8 +1668,8 @@ export const GRAPHICS_AI_AUTHORING_PROMPT = `Turn the graphics programming mater
    - **Synchronisation & API hazards**: use \`spot_bug\` and \`code_review\` for Vulkan pipeline barriers, image layout transitions, swapchain acquire/present semaphores, OpenGL VAO/VBO binding state leaks, and shader UB.
    - **Shader & maths tracing**: use \`trace_table\`, \`predict_output\`, \`numeric\`, and \`parsons\` for dot/cross products, matrix multiplication order, OpenGL \`[-1,1]\` vs Vulkan \`[0,1]\` NDC depth, normal transformation (inverse-transpose), and Fresnel/Cook-Torrance terms.
    - **Comparisons**: use \`\`\`tabs\` code blocks in \`summary_md\` to compare OpenGL vs Vulkan or GLSL vs HLSL side by side.
-3. **Schema**: \`{ "schema_version": 1, "module": { "slug", "code", "title", "color", "mastery": { "pace": "balanced", "allow_mastery_challenge": true, "challenge_pass_pct": 85 }, "units": [{ "slug", "title", "lessons": [{ "slug", "title", "summary_md", "glossary", "flashcards", "questions" }] }] } }\`.
-4. Supported question types: \`mcq\`, \`multi_mcq\`, \`true_false\`, \`cloze\`, \`short_answer\`, \`numeric\`, \`match_pairs\`, \`order_steps\`, \`predict_output\`, \`spot_bug\`, \`parsons\`, \`trace_table\`, \`classify\`, \`code_review\`, \`complexity\`.`;
+3. **Schema**: \`{ "schema_version": 1, "module": { "slug", "code", "title", "color", "labs": ["bits", "layout", "shader", "vulkan"], "mastery": { "pace": "balanced", "allow_mastery_challenge": true, "challenge_pass_pct": 85 }, "units": [{ "slug", "title", "lessons": [{ "slug", "title", "summary_md", "glossary", "flashcards", "questions" }] }] } }\`.
+4. Supported question types: \`mcq\`, \`multi_mcq\`, \`true_false\`, \`cloze\`, \`short_answer\`, \`numeric\`, \`match_pairs\`, \`order_steps\`, \`predict_output\`, \`spot_bug\`, \`parsons\`, \`trace_table\`, \`classify\`, \`code_review\`, \`complexity\`, \`bit_builder\`, \`code_cloze\`, \`kata\`, \`vulkan_barrier\`, \`graph_traverse\`.`;
 
 export function createCodingSampleBundle(): NormalizedImportBundle {
   return {

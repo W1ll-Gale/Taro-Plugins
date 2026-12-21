@@ -474,7 +474,10 @@ export function renderHtmlCssLab(mount: HTMLElement) {
       typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function'
         ? DOMPurify.sanitize(htmlCode, { FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form'] })
         : escapeHtml(htmlCode);
-    const safeCss = cssCode.replace(/<\/style/gi, '');
+    const safeCss = cssCode
+      .replace(/<\/style/gi, '')
+      .replace(/@import\b[^;]*;?/gi, '')
+      .replace(/url\(\s*['"]?\s*(?:https?:|javascript:|\/\/)/gi, 'url(blocked:');
     shadow.innerHTML = `<style>:host{display:block;padding:12px;}${safeCss}</style>${safeHtml}`;
   };
 

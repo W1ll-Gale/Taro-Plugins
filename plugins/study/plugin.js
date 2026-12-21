@@ -2919,7 +2919,12 @@
    - \`multi_mcq\`: \`options\`, \`correct_indices: [0, 2]\`.
    - \`short_answer\`: \`answers: ["std::move", "move"]\`, \`ignore_whitespace: true\`.
    - \`numeric\`: \`expected\`, \`tolerance\`, \`unit\` (e.g. struct size in bytes, alignment, cache lines).
+   - \`bit_builder\`: interactive bitmask / binary builder (\`bits: 8 | 16\`, \`expected\`, optional \`labels\`).
+   - \`code_cloze\`: multi-blank code completion (\`code_lang\`, \`template\` with \`{{0}}\` blanks, \`blanks: [...]\`).
+   - \`kata\`: full-function coding exercise with offline JS/TS test cases (\`code_lang\`, \`starter\`, \`reference\`, \`tests: [{ label, args, expected }]\`).
+   - \`graph_traverse\`: interactive BFS/DFS/Dijkstra node-order picker (\`nodes\`, \`edges\`, \`start\`, \`expected_order\`).
    - Plus \`mcq\`, \`true_false\`, \`cloze\`, \`match_pairs\`, \`order_steps\`.
+4. **Optional interactive labs**: Only if helpful for the module, add \`module.labs\` with specific IDs from \`["js","htmlcss","sql","regex","git","bits","layout","memory","cache","concurrency","asm","shader","graphics","vulkan","ref"]\`. Leave omitted otherwise.
 4. **Authorable mastery & difficulty**:
    - Set \`module.mastery\`: \`{ "pace": "balanced", "allow_mastery_challenge": true, "challenge_pass_pct": 85 }\`.
    - Set \`difficulty\`: \`"easy"\` (masters faster), \`"medium"\`, or \`"hard"\` (extra rep, +35% XP), and optional \`mastery_reps\` (1-6).
@@ -2939,8 +2944,8 @@
    - **Synchronisation & API hazards**: use \`spot_bug\` and \`code_review\` for Vulkan pipeline barriers, image layout transitions, swapchain acquire/present semaphores, OpenGL VAO/VBO binding state leaks, and shader UB.
    - **Shader & maths tracing**: use \`trace_table\`, \`predict_output\`, \`numeric\`, and \`parsons\` for dot/cross products, matrix multiplication order, OpenGL \`[-1,1]\` vs Vulkan \`[0,1]\` NDC depth, normal transformation (inverse-transpose), and Fresnel/Cook-Torrance terms.
    - **Comparisons**: use \`\`\`tabs\` code blocks in \`summary_md\` to compare OpenGL vs Vulkan or GLSL vs HLSL side by side.
-3. **Schema**: \`{ "schema_version": 1, "module": { "slug", "code", "title", "color", "mastery": { "pace": "balanced", "allow_mastery_challenge": true, "challenge_pass_pct": 85 }, "units": [{ "slug", "title", "lessons": [{ "slug", "title", "summary_md", "glossary", "flashcards", "questions" }] }] } }\`.
-4. Supported question types: \`mcq\`, \`multi_mcq\`, \`true_false\`, \`cloze\`, \`short_answer\`, \`numeric\`, \`match_pairs\`, \`order_steps\`, \`predict_output\`, \`spot_bug\`, \`parsons\`, \`trace_table\`, \`classify\`, \`code_review\`, \`complexity\`.`;
+3. **Schema**: \`{ "schema_version": 1, "module": { "slug", "code", "title", "color", "labs": ["bits", "layout", "shader", "vulkan"], "mastery": { "pace": "balanced", "allow_mastery_challenge": true, "challenge_pass_pct": 85 }, "units": [{ "slug", "title", "lessons": [{ "slug", "title", "summary_md", "glossary", "flashcards", "questions" }] }] } }\`.
+4. Supported question types: \`mcq\`, \`multi_mcq\`, \`true_false\`, \`cloze\`, \`short_answer\`, \`numeric\`, \`match_pairs\`, \`order_steps\`, \`predict_output\`, \`spot_bug\`, \`parsons\`, \`trace_table\`, \`classify\`, \`code_review\`, \`complexity\`, \`bit_builder\`, \`code_cloze\`, \`kata\`, \`vulkan_barrier\`, \`graph_traverse\`.`;
   function createCodingSampleBundle() {
     return {
       module: {
@@ -33378,6 +33383,10 @@ Please report this to https://github.com/markedjs/marked.`;
       }
       focusRunning = true;
       focusTimerId = window.setInterval(() => {
+        if (!root.isConnected) {
+          stopTimers();
+          return;
+        }
         focusSec += 1;
         const el = root.querySelector("[data-focus-pill]");
         if (el) el.textContent = `⏱ ${formatSeconds(focusSec)}`;
@@ -33432,6 +33441,10 @@ Please report this to https://github.com/markedjs/marked.`;
     };
     if (blitzLeft > 0) {
       blitzTimerId = window.setInterval(() => {
+        if (!root.isConnected) {
+          stopTimers();
+          return;
+        }
         blitzLeft -= 1;
         const el = root.querySelector("[data-blitz-timer]");
         if (el) el.textContent = `⚡ ${formatSeconds(blitzLeft)}`;
@@ -33641,6 +33654,10 @@ Please report this to https://github.com/markedjs/marked.`;
       render3();
     };
     const onKeyDown = (e) => {
+      if (!root.isConnected) {
+        document.removeEventListener("keydown", onKeyDown);
+        return;
+      }
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       if (finished) return;
@@ -34087,6 +34104,10 @@ Please report this to https://github.com/markedjs/marked.`;
       render3();
     };
     const onKeyDown = (e) => {
+      if (!root.isConnected) {
+        document.removeEventListener("keydown", onKeyDown);
+        return;
+      }
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") {
         if (e.key === "Enter" && !flipped) {
@@ -34474,6 +34495,10 @@ ${card.back}` : ""}` : card.back;
       phase = "running";
       stopTimer();
       timerId = window.setInterval(() => {
+        if (!root.isConnected) {
+          stopTimer();
+          return;
+        }
         secondsLeft -= 1;
         const timerEl = root.querySelector("[data-exam-timer]");
         if (timerEl) {
@@ -34778,7 +34803,10 @@ ${card.back}` : ""}` : card.back;
     let finalMs = 0;
     let finished = false;
     const timerId = window.setInterval(() => {
-      if (finished) return;
+      if (finished || !root.isConnected) {
+        window.clearInterval(timerId);
+        return;
+      }
       const el = root.querySelector("[data-race-timer]");
       if (el) {
         const sec = ((performance.now() - startMs + penaltyMs) / 1e3).toFixed(1);
@@ -36309,7 +36337,7 @@ p { margin: 0; color: #71717a; font-size: 12px; }`
       if (!host) return;
       const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
       const safeHtml = typeof window !== "undefined" && typeof purify_default?.sanitize === "function" ? purify_default.sanitize(htmlCode, { FORBID_TAGS: ["script", "iframe", "object", "embed", "form"] }) : escapeHtml(htmlCode);
-      const safeCss = cssCode.replace(/<\/style/gi, "");
+      const safeCss = cssCode.replace(/<\/style/gi, "").replace(/@import\b[^;]*;?/gi, "").replace(/url\(\s*['"]?\s*(?:https?:|javascript:|\/\/)/gi, "url(blocked:");
       shadow.innerHTML = `<style>:host{display:block;padding:12px;}${safeCss}</style>${safeHtml}`;
     };
     const paint = () => {
@@ -37255,41 +37283,121 @@ DOUBLE:
       id: "code",
       label: "Code & Web",
       labs: [
-        { id: "js", label: "JS / TS" },
-        { id: "htmlcss", label: "HTML / CSS" },
-        { id: "sql", label: "SQL" },
-        { id: "regex", label: "Regex" },
-        { id: "git", label: "Git DAG" }
+        {
+          id: "js",
+          label: "JS / TS",
+          summary: "Run JavaScript or TypeScript functions against unit tests completely offline.",
+          tryThis: "Pick a challenge, edit solve(), and press Run tests to check edge cases."
+        },
+        {
+          id: "htmlcss",
+          label: "HTML / CSS",
+          summary: "Live-edit HTML and CSS inside an isolated Shadow DOM preview.",
+          tryThis: "Switch a preset to CSS Grid or Flexbox and change gap or grid-template-columns."
+        },
+        {
+          id: "sql",
+          label: "SQL",
+          summary: "Query sample relational tables with SELECT, WHERE, JOIN, GROUP BY, and ORDER BY.",
+          tryThis: "Run a JOIN between students and enrollments and filter by score >= 90."
+        },
+        {
+          id: "regex",
+          label: "Regex",
+          summary: "Test regular expressions with live match highlighting and capture groups.",
+          tryThis: "Toggle the g/i/m flags and inspect numbered capture groups below."
+        },
+        {
+          id: "git",
+          label: "Git DAG",
+          summary: "Visualise commits, branches, HEAD, and merges as a directed acyclic graph.",
+          tryThis: "Create a feature branch, commit twice, switch to main, and merge."
+        }
       ]
     },
     {
       id: "systems",
       label: "Systems & Memory",
       labs: [
-        { id: "bits", label: "Bits & IEEE 754" },
-        { id: "layout", label: "Memory & std140" },
-        { id: "memory", label: "Stack & Heap" },
-        { id: "cache", label: "L1 Cache" },
-        { id: "concurrency", label: "Threads" },
-        { id: "asm", label: "Assembly CPU" }
+        {
+          id: "bits",
+          label: "Bits & IEEE 754",
+          summary: "Flip individual bits to see sign, exponent, mantissa, and two's complement values live.",
+          tryThis: "Load 0.1 + 0.2 or NaN, then flip the sign bit or an exponent bit."
+        },
+        {
+          id: "layout",
+          label: "Memory & std140",
+          summary: "Inspect struct byte offsets, alignment, and padding under C++, std140, and std430.",
+          tryThis: "Reorder a vec3 and a bool field and compare total byte size in std140 vs std430."
+        },
+        {
+          id: "memory",
+          label: "Stack & Heap",
+          summary: "Step through smart pointer reference counts, reallocations, and dangling pointers.",
+          tryThis: "Step to line 5 of shared_ptr to see the object destroyed while the control block stays alive."
+        },
+        {
+          id: "cache",
+          label: "L1 Cache",
+          summary: "Compare Array-of-Structs (AoS) vs Struct-of-Arrays (SoA) cache line utilisation.",
+          tryThis: "Toggle AoS vs SoA and watch how many wasted bytes get pulled into each 64-byte line."
+        },
+        {
+          id: "concurrency",
+          label: "Threads",
+          summary: "Step through thread interleavings to reproduce data races, mutexes, and deadlocks.",
+          tryThis: "Interleave Thread A and Thread B before the store to trigger a lost update."
+        },
+        {
+          id: "asm",
+          label: "Assembly CPU",
+          summary: "Execute a mini x86-style instruction set while watching RAX-RDX, flags, and stack.",
+          tryThis: "Step instruction by instruction and watch ZF/SF update after CMP and SUB."
+        }
       ]
     },
     {
       id: "graphics",
       label: "3D Graphics & Shaders",
       labs: [
-        { id: "shader", label: "GLSL Shader" },
-        { id: "graphics", label: "3D & Pipeline" },
-        { id: "vulkan", label: "Vulkan Sync" }
+        {
+          id: "shader",
+          label: "GLSL Shader",
+          summary: "Edit and compile live WebGL2 fragment shaders with uniforms like u_time and u_res.",
+          tryThis: "Modify the colour expression or SDF radius and click Compile & Run."
+        },
+        {
+          id: "graphics",
+          label: "3D & Pipeline",
+          summary: "Explore MVP matrices, OpenGL vs Vulkan NDC conventions, dot/cross products, and pipeline stages.",
+          tryThis: "Switch between OpenGL and Vulkan NDC and adjust FOV, yaw, and pitch."
+        },
+        {
+          id: "vulkan",
+          label: "Vulkan Sync",
+          summary: "Configure VkImageMemoryBarrier / buffer barrier stages, access masks, and layouts.",
+          tryThis: "Pick a scenario, choose minimal src/dst stages, and validate for hazards or over-sync."
+        }
       ]
     },
     {
       id: "ref",
       label: "Quick Reference",
-      labs: [{ id: "ref", label: "STL / C# / Shaders" }]
+      labs: [
+        {
+          id: "ref",
+          label: "STL / C# / Shaders",
+          summary: "Compact offline cheat sheet for C++ STL complexities, C# collections, and shader built-ins.",
+          tryThis: "Use the tabs below to jump between C++ STL, C#/.NET, and GLSL/HLSL."
+        }
+      ]
     }
   ];
-  function renderCodingLabsView(container, enabledLabs) {
+  function stopAllLabLoops() {
+    stopShaderPlaygroundLoop();
+  }
+  function renderCodingLabsView(container, enabledLabs, opts) {
     const allowed = new Set(enabledLabs);
     const visibleGroups = STUDY_LAB_GROUPS.map((g2) => ({
       ...g2,
@@ -37328,6 +37436,7 @@ DOUBLE:
     const render3 = () => {
       stopShaderPlaygroundLoop();
       const curGroup = visibleGroups.find((g2) => g2.labs.some((l) => l.id === activeLab)) || visibleGroups[0];
+      const curMeta = visibleLabs.find((l) => l.id === activeLab) || visibleLabs[0];
       const useGroupedTabs = visibleGroups.length > 1 && visibleLabs.length > 6;
       const navHtml = visibleLabs.length <= 1 ? "" : useGroupedTabs ? `<div class="study-tabs" style="margin-bottom:8px">
               ${visibleGroups.map(
@@ -37345,10 +37454,24 @@ DOUBLE:
             </div>`;
       container.innerHTML = `
       <div class="study-labs-shell">
+        <div class="study-lab-banner taro-card">
+          <div class="study-lab-banner-head">
+            <div>
+              <div class="study-lab-banner-title">${escapeHtml(curMeta.label)}</div>
+              <div class="taro-muted study-lab-banner-desc">${escapeHtml(curMeta.summary)}</div>
+            </div>
+            ${opts?.onConfigureLabs ? `<button type="button" class="taro-btn" data-configure-labs>Configure labs</button>` : ""}
+          </div>
+          <div class="study-lab-try"><strong>Try this:</strong> ${escapeHtml(curMeta.tryThis)}</div>
+        </div>
         ${navHtml}
         <div data-lab-body></div>
       </div>
     `;
+      container.querySelector("[data-configure-labs]")?.addEventListener("click", () => {
+        stopShaderPlaygroundLoop();
+        opts?.onConfigureLabs?.();
+      });
       container.querySelectorAll("[data-lab-group]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const g2 = visibleGroups.find((x) => x.id === btn.dataset.labGroup);
@@ -37750,10 +37873,15 @@ DOUBLE:
         });
         body.querySelector("[data-js-run]")?.addEventListener("click", () => {
           jsLogs = [];
+          const pushLog = (prefix, args) => {
+            if (jsLogs.length >= 25) return;
+            const line = args.map((a2) => typeof a2 === "object" ? JSON.stringify(a2) : String(a2)).join(" ");
+            jsLogs.push(prefix ? `${prefix}${line}` : line);
+          };
           const mockConsole = {
-            log: (...args) => {
-              if (jsLogs.length < 25) jsLogs.push(args.map((a2) => typeof a2 === "object" ? JSON.stringify(a2) : String(a2)).join(" "));
-            }
+            log: (...args) => pushLog("", args),
+            warn: (...args) => pushLog("[warn] ", args),
+            error: (...args) => pushLog("[error] ", args)
           };
           try {
             const compiled = stripSimpleTypeScript(jsCode);
@@ -41168,6 +41296,9 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
       });
     };
     const render3 = () => {
+      if (subView.kind !== "main" || activeTab !== "labs") {
+        stopAllLabLoops();
+      }
       if (cleanupSubView) {
         cleanupSubView();
         cleanupSubView = null;
@@ -41628,7 +41759,12 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
           }
         });
       } else if (activeTab === "labs" && enabledLabs.length > 0) {
-        renderCodingLabsView(mount, enabledLabs);
+        renderCodingLabsView(mount, enabledLabs, {
+          onConfigureLabs: canEdit ? () => {
+            subView = { kind: "settings" };
+            render3();
+          } : void 0
+        });
       } else if (activeTab === "overview") {
         renderOverviewTab(mount);
       }
