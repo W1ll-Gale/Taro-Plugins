@@ -8,6 +8,7 @@ import type {
   ComplexityPayload,
   EnrichedFlashcard,
   EnrichedQuestion,
+  GraphTraversePayload,
   KataPayload,
   MatchPairsPayload,
   McqPayload,
@@ -27,6 +28,7 @@ import type {
   StudyProgress,
   TraceTablePayload,
   TrueFalsePayload,
+  VulkanBarrierPayload,
 } from './types';
 import {
   ExamAnswer,
@@ -166,6 +168,20 @@ function createInitialAnswer(q: EnrichedQuestion): ExamAnswer | undefined {
   if (q.type === 'kata') {
     const p = q.payload as KataPayload;
     return { kind: 'kata', code: p.starter || '' };
+  }
+  if (q.type === 'vulkan_barrier') {
+    return {
+      kind: 'vulkan_barrier',
+      srcStage: 'NONE',
+      srcAccess: 'NONE',
+      dstStage: 'NONE',
+      dstAccess: 'NONE',
+      oldLayout: 'UNDEFINED',
+      newLayout: 'GENERAL',
+    };
+  }
+  if (q.type === 'graph_traverse') {
+    return { kind: 'graph_traverse', order: [] };
   }
   return undefined;
 }
@@ -663,6 +679,104 @@ function renderQuestionInteractive(
         html += `<div class="study-hint-box" style="margin-top:6px"><strong>Self-check:</strong><ul>${p.checklist.map((c) => `<li>${escapeHtml(c)}</li>`).join('')}</ul></div>`;
       }
     }
+  } else if (q.type === 'vulkan_barrier') {
+    const p = q.payload as VulkanBarrierPayload;
+    const state =
+      ans?.kind === 'vulkan_barrier'
+        ? ans
+        : {
+            kind: 'vulkan_barrier' as const,
+            srcStage: 'NONE',
+            srcAccess: 'NONE',
+            dstStage: 'NONE',
+            dstAccess: 'NONE',
+            oldLayout: 'UNDEFINED',
+            newLayout: 'GENERAL',
+          };
+    const stageOpts = Array.from(
+      new Set([
+        'NONE', 'TRANSFER', 'COMPUTE_SHADER', 'VERTEX_INPUT', 'VERTEX_SHADER',
+        'EARLY_FRAGMENT_TESTS', 'FRAGMENT_SHADER', 'LATE_FRAGMENT_TESTS',
+        'COLOR_ATTACHMENT_OUTPUT', 'BOTTOM_OF_PIPE', 'ALL_COMMANDS',
+        ...p.expected_src_stage, ...p.expected_dst_stage,
+      ])
+    );
+    const accessOpts = Array.from(
+      new Set([
+        'NONE', 'TRANSFER_WRITE', 'SHADER_READ', 'SHADER_WRITE', 'SHADER_SAMPLED_READ',
+        'SHADER_STORAGE_READ', 'SHADER_STORAGE_WRITE', 'COLOR_ATTACHMENT_WRITE',
+        'DEPTH_STENCIL_ATTACHMENT_WRITE', 'MEMORY_READ', 'MEMORY_WRITE',
+        ...p.expected_src_access, ...p.expected_dst_access,
+      ])
+    );
+    const layoutOpts = Array.from(
+      new Set([
+        'UNDEFINED', 'TRANSFER_DST_OPTIMAL', 'SHADER_READ_ONLY_OPTIMAL',
+        'COLOR_ATTACHMENT_OPTIMAL', 'DEPTH_STENCIL_ATTACHMENT_OPTIMAL',
+        'DEPTH_STENCIL_READ_ONLY_OPTIMAL', 'PRESENT_SRC_KHR', 'GENERAL',
+        ...(p.expected_old_layout ? [p.expected_old_layout] : []),
+        ...(p.expected_new_layout ? [p.expected_new_layout] : []),
+      ])
+    );
+    const selHtml = (field: string, label: string, cur: string, list: string[], ok: boolean) =>
+      `<label class="study-field"><span>${label}</span><select class="taro-input${opts.showTruth ? (ok ? ' is-correct' : ' is-wrong') : ''}" data-vkb="${field}" ${opts.locked ? 'disabled' : ''}>${list.map((v) => `<option value="${escapeHtml(v)}" ${cur === v ? 'selected' : ''}>${escapeHtml(v)}</option>`).join('')}</select></label>`;
+    html += `<div class="study-form-grid" style="margin-top:8px">
+      ${selHtml('srcStage', 'srcStageMask', state.srcStage, stageOpts, p.expected_src_stage.includes(state.srcStage))}
+      ${selHtml('srcAccess', 'srcAccessMask', state.srcAccess, accessOpts, p.expected_src_access.includes(state.srcAccess))}
+      ${selHtml('dstStage', 'dstStageMask', state.dstStage, stageOpts, p.expected_dst_stage.includes(state.dstStage))}
+      ${selHtml('dstAccess', 'dstAccessMask', state.dstAccess, accessOpts, p.expected_dst_access.includes(state.dstAccess))}
+      ${
+        p.is_image
+          ? `${selHtml('oldLayout', 'oldLayout', state.oldLayout, layoutOpts, !p.expected_old_layout || state.oldLayout === p.expected_old_layout)}
+             ${selHtml('newLayout', 'newLayout', state.newLayout, layoutOpts, !p.expected_new_layout || state.newLayout === p.expected_new_layout)}`
+          : ''
+      }
+    </div>`;
+  } else if (q.type === 'graph_traverse') {
+    const p = q.payload as GraphTraversePayload;
+    const order = ans?.kind === 'graph_traverse' ? ans.order : [];
+    const nodeById = new Map(p.nodes.map((n) => [n.id, n]));
+    const edgesSvg = p.edges
+      .map(([aId, bId, w]) => {
+        const a = nodeById.get(aId);
+        const b = nodeById.get(bId);
+        if (!a || !b) return '';
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2 - 4;
+        return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="var(--taro-border)" stroke-width="2" />${
+          w !== undefined ? `<text x="${mx}" y="${my}" fill="var(--taro-muted)" font-size="10" text-anchor="middle">${w}</text>` : ''
+        }`;
+      })
+      .join('');
+    const nodesSvg = p.nodes
+      .map((n) => {
+        const pos = order.indexOf(n.id);
+        const picked = pos >= 0;
+        let fill = 'var(--taro-surface)';
+        let stroke = 'var(--taro-accent)';
+        let textCol = 'var(--taro-text)';
+        if (picked) {
+          fill = '#8A52F7';
+          textCol = '#ffffff';
+        }
+        if (opts.showTruth && picked) {
+          fill = p.expected_order[pos] === n.id ? '#1FBB74' : '#FA5130';
+          stroke = fill;
+        }
+        return `<g class="study-graph-node" data-graph-node="${escapeHtml(n.id)}" style="cursor:${opts.locked ? 'default' : 'pointer'}">
+          <circle cx="${n.x}" cy="${n.y}" r="18" fill="${fill}" stroke="${stroke}" stroke-width="2.5" />
+          <text x="${n.x}" y="${n.y + 4}" fill="${textCol}" font-size="12" font-weight="700" text-anchor="middle">${escapeHtml(n.label || n.id)}</text>
+          ${picked ? `<circle cx="${n.x + 15}" cy="${n.y - 14}" r="8" fill="#FFB700" /><text x="${n.x + 15}" y="${n.y - 11}" fill="#111" font-size="9" font-weight="800" text-anchor="middle">${pos + 1}</text>` : ''}
+        </g>`;
+      })
+      .join('');
+    html += `<div class="study-graph-wrap">
+      <svg viewBox="0 0 320 185" class="study-lab-svg">${edgesSvg}${nodesSvg}</svg>
+      <div class="study-graph-bar">
+        <span class="taro-muted" style="font-size:12px">Order (${order.length}/${p.expected_order.length}): <strong>${order.length ? escapeHtml(order.join(' -> ')) : 'Click nodes above'}</strong></span>
+        ${!opts.locked && order.length > 0 ? `<button type="button" class="taro-btn" data-graph-clear>Reset</button>` : ''}
+      </div>
+    </div>`;
   }
 
   container.innerHTML = html;
@@ -946,6 +1060,45 @@ function renderQuestionInteractive(
       opts.onChange({ kind: 'kata', code: kataTa.value });
     });
   }
+
+  container.querySelectorAll<HTMLSelectElement>('[data-vkb]').forEach((sel) => {
+    sel.addEventListener('change', () => {
+      const cur =
+        ans?.kind === 'vulkan_barrier'
+          ? ans
+          : {
+              kind: 'vulkan_barrier' as const,
+              srcStage: 'NONE',
+              srcAccess: 'NONE',
+              dstStage: 'NONE',
+              dstAccess: 'NONE',
+              oldLayout: 'UNDEFINED',
+              newLayout: 'GENERAL',
+            };
+      soundEngine.playSelect();
+      opts.onChange({ ...cur, [sel.dataset.vkb || 'srcStage']: sel.value });
+    });
+  });
+
+  container.querySelectorAll<SVGGElement>('[data-graph-node]').forEach((g) => {
+    g.addEventListener('click', () => {
+      const nodeId = g.getAttribute('data-graph-node') || '';
+      if (!nodeId) return;
+      const cur = ans?.kind === 'graph_traverse' ? [...ans.order] : [];
+      const existingIdx = cur.indexOf(nodeId);
+      if (existingIdx >= 0) {
+        cur.splice(existingIdx, 1);
+      } else {
+        cur.push(nodeId);
+      }
+      soundEngine.playSelect();
+      opts.onChange({ kind: 'graph_traverse', order: cur });
+    });
+  });
+
+  container.querySelector('[data-graph-clear]')?.addEventListener('click', () => {
+    opts.onChange({ kind: 'graph_traverse', order: [] });
+  });
 }
 
 function renderBookmarkAndNoteStrip(

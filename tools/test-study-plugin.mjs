@@ -27,6 +27,7 @@ async function loadTsBundle() {
     export * from ${JSON.stringify(path.join(studySrc, 'store.ts'))};
     export * from ${JSON.stringify(path.join(studySrc, 'codingTools.ts'))};
     export * from ${JSON.stringify(path.join(studySrc, 'engineeringLabs.ts'))};
+    export * from ${JSON.stringify(path.join(studySrc, 'systemsLabs.ts'))};
     export { initStudyPlugin } from ${JSON.stringify(path.join(studySrc, 'index.ts'))};
     `,
     'utf8'
@@ -646,6 +647,74 @@ try {
   assert.equal(cacheSim.soaCacheLines, 12);
   assert.ok(cacheSim.bandwidthRatio > 5);
   console.log('  ok  v2.1 bit_builder, code_cloze, kata, 14-day forecast, maturity breakdown, Vulkan barrier simulator, and L1 cache AoS/SoA');
+
+  // 15. v2.2: vulkan_barrier & graph_traverse grading + offline mini SQL engine
+  const qVk = {
+    ...baseMeta,
+    id: 'vk1',
+    slug: 'vk1',
+    type: 'vulkan_barrier',
+    payload: {
+      prompt: 'Upload -> Sample',
+      is_image: true,
+      expected_src_stage: ['TRANSFER'],
+      expected_src_access: ['TRANSFER_WRITE'],
+      expected_dst_stage: ['FRAGMENT_SHADER'],
+      expected_dst_access: ['SHADER_SAMPLED_READ'],
+      expected_old_layout: 'TRANSFER_DST_OPTIMAL',
+      expected_new_layout: 'SHADER_READ_ONLY_OPTIMAL',
+      explanation: 'ok',
+    },
+  };
+  assert.equal(
+    mod.gradeQuestion(qVk, {
+      kind: 'vulkan_barrier',
+      srcStage: 'TRANSFER',
+      srcAccess: 'TRANSFER_WRITE',
+      dstStage: 'FRAGMENT_SHADER',
+      dstAccess: 'SHADER_SAMPLED_READ',
+      oldLayout: 'TRANSFER_DST_OPTIMAL',
+      newLayout: 'SHADER_READ_ONLY_OPTIMAL',
+    }),
+    true
+  );
+  assert.equal(
+    mod.gradeQuestion(qVk, {
+      kind: 'vulkan_barrier',
+      srcStage: 'NONE',
+      srcAccess: 'NONE',
+      dstStage: 'FRAGMENT_SHADER',
+      dstAccess: 'NONE',
+      oldLayout: 'UNDEFINED',
+      newLayout: 'GENERAL',
+    }),
+    false
+  );
+
+  const qGraph = {
+    ...baseMeta,
+    id: 'g1',
+    slug: 'g1',
+    type: 'graph_traverse',
+    payload: {
+      prompt: 'BFS from A',
+      nodes: [{ id: 'A', x: 50, y: 50 }, { id: 'B', x: 100, y: 50 }, { id: 'C', x: 150, y: 50 }],
+      edges: [['A', 'B'], ['B', 'C']],
+      expected_order: ['A', 'B', 'C'],
+      explanation: 'ok',
+    },
+  };
+  assert.equal(mod.gradeQuestion(qGraph, { kind: 'graph_traverse', order: ['A', 'B', 'C'] }), true);
+  assert.equal(mod.gradeQuestion(qGraph, { kind: 'graph_traverse', order: ['A', 'C', 'B'] }), false);
+
+  const sqlRes = mod.runMiniSql("SELECT track, COUNT(*) AS n, AVG(gpa) AS avg_gpa FROM students GROUP BY track ORDER BY avg_gpa DESC");
+  assert.equal(sqlRes.ok, true);
+  assert.equal(sqlRes.rows[0].track, 'Compilers');
+  const sqlJoin = mod.runMiniSql("SELECT name, score FROM students JOIN enrollments ON students.id = enrollments.student_id WHERE score >= 94 ORDER BY score DESC");
+  assert.equal(sqlJoin.ok, true);
+  assert.equal(sqlJoin.rows.length, 2);
+  assert.equal(sqlJoin.rows[0].name, 'Linus');
+  console.log('  ok  v2.2 vulkan_barrier & graph_traverse grading and offline mini SQL engine');
 
   console.log('All Study plugin tests passed!');
 } finally {

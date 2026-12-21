@@ -6,6 +6,12 @@ import {
   renderVulkanBarrierLab,
   stopShaderPlaygroundLoop,
 } from './engineeringLabs';
+import {
+  renderConcurrencyLab,
+  renderHtmlCssLab,
+  renderMemoryOwnershipLab,
+  renderSqlLab,
+} from './systemsLabs';
 
 export type LayoutRule = 'cpp' | 'std140' | 'std430';
 
@@ -314,7 +320,19 @@ function projectCubeSvg(yawDeg: number, pitchDeg: number, fovDeg: number, api: '
  * Interactive Coding & Graphics Programming Labs (100% offline).
  */
 export function renderCodingLabsView(container: HTMLElement): void {
-  let activeLab: 'bits' | 'layout' | 'graphics' | 'shader' | 'vulkan' | 'cache' | 'js' | 'ref' = 'bits';
+  let activeLab:
+    | 'bits'
+    | 'layout'
+    | 'graphics'
+    | 'shader'
+    | 'vulkan'
+    | 'cache'
+    | 'memory'
+    | 'concurrency'
+    | 'htmlcss'
+    | 'sql'
+    | 'js'
+    | 'ref' = 'bits';
 
   // Bit inspector state
   let bits32 = floatToBits32(3.1415927);
@@ -359,6 +377,10 @@ export function renderCodingLabsView(container: HTMLElement): void {
           <button type="button" class="study-tab${activeLab === 'shader' ? ' is-active' : ''}" data-lab="shader">GLSL Shader</button>
           <button type="button" class="study-tab${activeLab === 'vulkan' ? ' is-active' : ''}" data-lab="vulkan">Vulkan Sync</button>
           <button type="button" class="study-tab${activeLab === 'cache' ? ' is-active' : ''}" data-lab="cache">L1 Cache</button>
+          <button type="button" class="study-tab${activeLab === 'memory' ? ' is-active' : ''}" data-lab="memory">Stack &amp; Heap</button>
+          <button type="button" class="study-tab${activeLab === 'concurrency' ? ' is-active' : ''}" data-lab="concurrency">Threads</button>
+          <button type="button" class="study-tab${activeLab === 'htmlcss' ? ' is-active' : ''}" data-lab="htmlcss">HTML/CSS</button>
+          <button type="button" class="study-tab${activeLab === 'sql' ? ' is-active' : ''}" data-lab="sql">SQL</button>
           <button type="button" class="study-tab${activeLab === 'js' ? ' is-active' : ''}" data-lab="js">JS Sandbox</button>
           <button type="button" class="study-tab${activeLab === 'ref' ? ' is-active' : ''}" data-lab="ref">Reference</button>
         </div>
@@ -713,6 +735,14 @@ export function renderCodingLabsView(container: HTMLElement): void {
       renderVulkanBarrierLab(body);
     } else if (activeLab === 'cache') {
       renderCacheLocalityLab(body);
+    } else if (activeLab === 'memory') {
+      renderMemoryOwnershipLab(body);
+    } else if (activeLab === 'concurrency') {
+      renderConcurrencyLab(body);
+    } else if (activeLab === 'htmlcss') {
+      renderHtmlCssLab(body);
+    } else if (activeLab === 'sql') {
+      renderSqlLab(body);
     } else if (activeLab === 'ref') {
       renderEngineeringReference(body);
     } else {

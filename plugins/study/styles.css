@@ -3787,3 +3787,66 @@
   color: var(--taro-muted);
   white-space: nowrap;
 }
+
+
+/* ===== Study v2.2: Stack/Heap, Concurrency, HTML/CSS Preview, Graph Traversal ===== */
+
+.study-mem-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+@media (max-width: 600px) {
+  .study-mem-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.study-mem-col {
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--taro-surface-2);
+  border: 1px solid var(--taro-border);
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.study-mem-slot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--taro-surface);
+  border: 1px solid var(--taro-border);
+  font-size: 12px;
+}
+
+.study-mem-slot.is-danger {
+  border-color: #fa5130;
+  background: rgba(250, 81, 48, 0.12);
+}
+
+.study-html-preview-box {
+  min-height: 110px;
+  border-radius: 10px;
+  border: 1px solid var(--taro-border);
+  background: #ffffff;
+  color: #111827;
+  overflow: auto;
+}
+
+.study-graph-wrap {
+  margin: 10px 0;
+}
+
+.study-graph-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}

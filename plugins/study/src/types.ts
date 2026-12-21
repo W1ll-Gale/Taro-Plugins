@@ -16,7 +16,9 @@ export type QuestionType =
   | 'complexity'
   | 'bit_builder'
   | 'code_cloze'
-  | 'kata';
+  | 'kata'
+  | 'vulkan_barrier'
+  | 'graph_traverse';
 
 export type QuestionDifficulty = 'easy' | 'medium' | 'hard';
 export type MasteryPace = 'fast' | 'balanced' | 'thorough';
@@ -205,6 +207,30 @@ export interface KataPayload extends BaseQuestionPayload {
   checklist?: string[];
 }
 
+export interface VulkanBarrierPayload extends BaseQuestionPayload {
+  is_image?: boolean;
+  expected_src_stage: string[];
+  expected_src_access: string[];
+  expected_dst_stage: string[];
+  expected_dst_access: string[];
+  expected_old_layout?: string;
+  expected_new_layout?: string;
+}
+
+export interface GraphNodeSpec {
+  id: string;
+  label?: string;
+  x: number;
+  y: number;
+}
+
+export interface GraphTraversePayload extends BaseQuestionPayload {
+  nodes: GraphNodeSpec[];
+  edges: Array<[string, string, number?]>;
+  directed?: boolean;
+  expected_order: string[];
+}
+
 export type StudyQuestionPayload =
   | McqPayload
   | MultiMcqPayload
@@ -223,7 +249,9 @@ export type StudyQuestionPayload =
   | ComplexityPayload
   | BitBuilderPayload
   | CodeClozePayload
-  | KataPayload;
+  | KataPayload
+  | VulkanBarrierPayload
+  | GraphTraversePayload;
 
 export interface StudyGlossaryTerm {
   term: string;

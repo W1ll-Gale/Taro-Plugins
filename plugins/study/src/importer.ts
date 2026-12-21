@@ -5,6 +5,7 @@ import type {
   CodeClozePayload,
   CodeReviewPayload,
   ComplexityPayload,
+  GraphTraversePayload,
   KataPayload,
   MasteryPace,
   MatchPairsPayload,
@@ -28,6 +29,7 @@ import type {
   StudyUnit,
   TraceTablePayload,
   TrueFalsePayload,
+  VulkanBarrierPayload,
 } from './types';
 
 export const STUDY_COLOR_PALETTE = [
@@ -702,8 +704,85 @@ function validateAndNormalizeQuestion(
     return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
   }
 
+  if (type === 'vulkan_barrier') {
+    const prompt = String(src.prompt || 'Configure the Vulkan barrier for this transition:').trim();
+    const toStrArr = (v: unknown): string[] =>
+      Array.isArray(v)
+        ? v.map((x) => String(x ?? '').trim()).filter(Boolean)
+        : typeof v === 'string' && v.trim()
+          ? [v.trim()]
+          : [];
+    const expected_src_stage = toStrArr(src.expected_src_stage);
+    const expected_src_access = toStrArr(src.expected_src_access);
+    const expected_dst_stage = toStrArr(src.expected_dst_stage);
+    const expected_dst_access = toStrArr(src.expected_dst_access);
+    if (!expected_src_stage.length || !expected_src_access.length || !expected_dst_stage.length || !expected_dst_access.length) {
+      errors.push(`${label} (vulkan_barrier): needs expected_src_stage, expected_src_access, expected_dst_stage, and expected_dst_access.`);
+      return null;
+    }
+    const payload: VulkanBarrierPayload = {
+      prompt,
+      is_image: Boolean(src.is_image || src.expected_old_layout || src.expected_new_layout),
+      expected_src_stage,
+      expected_src_access,
+      expected_dst_stage,
+      expected_dst_access,
+      expected_old_layout: src.expected_old_layout ? String(src.expected_old_layout).trim() : undefined,
+      expected_new_layout: src.expected_new_layout ? String(src.expected_new_layout).trim() : undefined,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
+  if (type === 'graph_traverse') {
+    const prompt = String(src.prompt || 'Click the nodes in the exact traversal order:').trim();
+    const rawNodes = Array.isArray(src.nodes) ? src.nodes : [];
+    const nodes = rawNodes
+      .map((n: any, i: number) => {
+        if (typeof n === 'string') {
+          const angle = (i / Math.max(1, rawNodes.length)) * Math.PI * 2 - Math.PI / 2;
+          return { id: n.trim(), x: Math.round(160 + Math.cos(angle) * 105), y: Math.round(92 + Math.sin(angle) * 64) };
+        }
+        if (n && typeof n === 'object' && n.id) {
+          return {
+            id: String(n.id).trim(),
+            label: n.label ? String(n.label).trim() : undefined,
+            x: Number.isFinite(Number(n.x)) ? Number(n.x) : 60 + (i % 4) * 70,
+            y: Number.isFinite(Number(n.y)) ? Number(n.y) : 45 + Math.floor(i / 4) * 65,
+          };
+        }
+        return null;
+      })
+      .filter((n: any): n is { id: string; label?: string; x: number; y: number } => Boolean(n && n.id));
+    const edges = Array.isArray(src.edges)
+      ? src.edges
+          .filter((e: any) => Array.isArray(e) && e.length >= 2)
+          .map((e: any) => (e.length >= 3 && Number.isFinite(Number(e[2])) ? [String(e[0]), String(e[1]), Number(e[2])] : [String(e[0]), String(e[1])]) as [string, string, number?])
+      : [];
+    const expected_order = Array.isArray(src.expected_order)
+      ? src.expected_order.map((x: any) => String(x ?? '').trim()).filter(Boolean)
+      : [];
+    if (nodes.length < 2 || expected_order.length < 2) {
+      errors.push(`${label} (graph_traverse): needs at least 2 nodes and expected_order.`);
+      return null;
+    }
+    const payload: GraphTraversePayload = {
+      prompt,
+      nodes,
+      edges,
+      directed: Boolean(src.directed),
+      expected_order,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
   errors.push(
-    `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, complexity, bit_builder, code_cloze, or kata.`
+    `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, complexity, bit_builder, code_cloze, kata, vulkan_barrier, or graph_traverse.`
   );
   return null;
 }

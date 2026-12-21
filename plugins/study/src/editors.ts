@@ -964,9 +964,22 @@ export function renderLessonEditorView(
   let qDraftPairs = 'Term A | Definition A\nTerm B | Definition B';
   let qDraftSteps = 'Step 1\nStep 2\nStep 3';
   let qDraftBugLine = 1;
+  let qDraftBugLines: number[] = [1];
   let qDraftFixedLine = '';
   let qDraftReasons = '';
   let qDraftReasonIdx = 0;
+  let qDraftTraceCols = 'i, acc';
+  let qDraftTraceRows = 'Iter 1 | 1, 3 | i\nIter 2 | 2, 7 | i\nIter 3 | 3, 13 | i';
+  let qDraftVkSrcStage = 'TRANSFER';
+  let qDraftVkSrcAccess = 'TRANSFER_WRITE';
+  let qDraftVkDstStage = 'FRAGMENT_SHADER';
+  let qDraftVkDstAccess = 'SHADER_SAMPLED_READ';
+  let qDraftVkIsImage = true;
+  let qDraftVkOldLayout = 'TRANSFER_DST_OPTIMAL';
+  let qDraftVkNewLayout = 'SHADER_READ_ONLY_OPTIMAL';
+  let qDraftGraphNodes = 'A, B, C, D, E';
+  let qDraftGraphEdges = 'A-B, A-C, B-D, C-E';
+  let qDraftGraphOrder = 'A, B, C, D, E';
   let qDraftParsonsLines = 'int sum(int a, int b) {\n  return a + b;\n}';
   let qDraftParsonsDistractors = '';
   let qDraftBuckets = 'Well-defined\nUndefined Behaviour';
@@ -1039,10 +1052,33 @@ export function renderLessonEditorView(
     if (Array.isArray(p.word_bank)) qDraftWordBank = p.word_bank.join('\n');
     if (Array.isArray(p.pairs)) qDraftPairs = p.pairs.map((pr: any) => `${pr.left} | ${pr.right}`).join('\n');
     if (Array.isArray(p.steps)) qDraftSteps = p.steps.join('\n');
-    if (typeof p.buggy_line === 'number') qDraftBugLine = p.buggy_line;
+    if (typeof p.buggy_line === 'number') {
+      qDraftBugLine = p.buggy_line;
+      qDraftBugLines = Array.isArray(p.buggy_lines) && p.buggy_lines.length > 0 ? [...p.buggy_lines] : [p.buggy_line];
+    }
     if (typeof p.fixed_line === 'string') qDraftFixedLine = p.fixed_line;
     if (Array.isArray(p.reasons)) qDraftReasons = p.reasons.join('\n');
     if (typeof p.correct_reason_index === 'number') qDraftReasonIdx = p.correct_reason_index;
+    if (Array.isArray(p.columns) && Array.isArray(p.rows)) {
+      qDraftTraceCols = p.columns.join(', ');
+      qDraftTraceRows = p.rows
+        .map((r: any) => `${r.label} | ${p.columns.map((c: string) => r.cells?.[c] ?? '').join(', ')}${Array.isArray(r.given) && r.given.length ? ` | ${r.given.join(', ')}` : ''}`)
+        .join('\n');
+    }
+    if (q.type === 'vulkan_barrier') {
+      qDraftVkSrcStage = p.expected_src_stage?.[0] || 'TRANSFER';
+      qDraftVkSrcAccess = p.expected_src_access?.[0] || 'TRANSFER_WRITE';
+      qDraftVkDstStage = p.expected_dst_stage?.[0] || 'FRAGMENT_SHADER';
+      qDraftVkDstAccess = p.expected_dst_access?.[0] || 'SHADER_SAMPLED_READ';
+      qDraftVkIsImage = Boolean(p.is_image);
+      qDraftVkOldLayout = p.expected_old_layout || 'TRANSFER_DST_OPTIMAL';
+      qDraftVkNewLayout = p.expected_new_layout || 'SHADER_READ_ONLY_OPTIMAL';
+    }
+    if (q.type === 'graph_traverse') {
+      qDraftGraphNodes = (p.nodes || []).map((n: any) => n.id).join(', ');
+      qDraftGraphEdges = (p.edges || []).map((e: any) => `${e[0]}-${e[1]}`).join(', ');
+      qDraftGraphOrder = (p.expected_order || []).join(', ');
+    }
     if (Array.isArray(p.lines)) qDraftParsonsLines = p.lines.map((l: any) => `${'  '.repeat(l.indent || 0)}${l.text}`).join('\n');
     if (Array.isArray(p.distractors)) qDraftParsonsDistractors = p.distractors.join('\n');
     if (Array.isArray(p.buckets)) qDraftBuckets = p.buckets.join('\n');
@@ -1231,6 +1267,72 @@ export function renderLessonEditorView(
         },
       };
     }
+    if (qDraftType === 'trace_table') {
+      const code = qDraftCode.replace(/\r\n/g, '\n').trimEnd();
+      const columns = qDraftTraceCols.split(',').map((s) => s.trim()).filter(Boolean);
+      const rows = qDraftTraceRows
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line, rIdx) => {
+          const parts = line.split('|').map((s) => s.trim());
+          const label = parts[0] || `Step ${rIdx + 1}`;
+          const vals = (parts[1] || '').split(',').map((s) => s.trim());
+          const cells: Record<string, string> = {};
+          columns.forEach((col, cIdx) => {
+            cells[col] = vals[cIdx] ?? '';
+          });
+          const given = parts[2]
+            ? parts[2].split(',').map((s) => s.trim()).filter((g) => columns.includes(g))
+            : undefined;
+          return { label, cells, ...(given && given.length ? { given } : {}) };
+        });
+      if (!code || columns.length === 0 || rows.length === 0) {
+        return { ok: false, error: 'Trace Table needs code, comma-separated columns, and at least 1 row.' };
+      }
+      return {
+        ok: true,
+        payload: { prompt, code, code_lang: qDraftCodeLang.trim() || undefined, columns, rows, hint, explanation, ...extras },
+      };
+    }
+    if (qDraftType === 'vulkan_barrier') {
+      return {
+        ok: true,
+        payload: {
+          prompt,
+          is_image: qDraftVkIsImage,
+          expected_src_stage: [qDraftVkSrcStage.trim() || 'TRANSFER'],
+          expected_src_access: [qDraftVkSrcAccess.trim() || 'TRANSFER_WRITE'],
+          expected_dst_stage: [qDraftVkDstStage.trim() || 'FRAGMENT_SHADER'],
+          expected_dst_access: [qDraftVkDstAccess.trim() || 'SHADER_SAMPLED_READ'],
+          expected_old_layout: qDraftVkIsImage ? qDraftVkOldLayout.trim() || undefined : undefined,
+          expected_new_layout: qDraftVkIsImage ? qDraftVkNewLayout.trim() || undefined : undefined,
+          hint,
+          explanation,
+          ...extras,
+        },
+      };
+    }
+    if (qDraftType === 'graph_traverse') {
+      const nodeIds = qDraftGraphNodes.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+      const nodes = nodeIds.map((id, i) => {
+        const angle = (i / Math.max(1, nodeIds.length)) * Math.PI * 2 - Math.PI / 2;
+        return { id, x: Math.round(160 + Math.cos(angle) * 105), y: Math.round(92 + Math.sin(angle) * 64) };
+      });
+      const edges = qDraftGraphEdges
+        .split(',')
+        .map((s) => s.trim().split('-').map((x) => x.trim()))
+        .filter((pair) => pair.length >= 2 && pair[0] && pair[1])
+        .map((pair) => [pair[0], pair[1]] as [string, string]);
+      const expected_order = qDraftGraphOrder.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+      if (nodes.length < 2 || expected_order.length < 2) {
+        return { ok: false, error: 'Graph Traversal needs at least 2 nodes and an expected order.' };
+      }
+      return {
+        ok: true,
+        payload: { prompt, nodes, edges, expected_order, hint, explanation, ...extras },
+      };
+    }
     if (qDraftType === 'true_false') {
       return {
         ok: true,
@@ -1274,7 +1376,9 @@ export function renderLessonEditorView(
     const code = qDraftCode.replace(/\r\n/g, '\n').trimEnd();
     const lines = code ? code.split('\n').length : 0;
     if (!code) return { ok: false, error: 'Spot the Bug questions need a code snippet.' };
-    if (qDraftBugLine < 1 || qDraftBugLine > lines) {
+    const validBugLines = qDraftBugLines.filter((n) => n >= 1 && n <= lines).sort((a, b) => a - b);
+    const primaryBugLine = validBugLines[0] || qDraftBugLine;
+    if (primaryBugLine < 1 || primaryBugLine > lines) {
       return { ok: false, error: `Buggy line must be between 1 and ${lines}.` };
     }
     const reasons = qDraftReasons.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -1285,11 +1389,14 @@ export function renderLessonEditorView(
         prompt,
         code,
         code_lang: qDraftCodeLang.trim() || undefined,
-        buggy_line: qDraftBugLine,
+        buggy_line: primaryBugLine,
+        buggy_lines: validBugLines.length > 1 ? validBugLines : undefined,
+        fixed_line: qDraftFixedLine.trim() || undefined,
         reasons: hasReasons ? reasons : undefined,
         correct_reason_index: hasReasons ? Math.max(0, Math.min(reasons.length - 1, qDraftReasonIdx)) : undefined,
         hint,
         explanation,
+        ...extras,
       },
     };
   };
@@ -1518,12 +1625,15 @@ export function renderLessonEditorView(
           { id: 'predict_output', label: 'Predict Output (Code)' },
           { id: 'spot_bug', label: 'Spot the Bug (Code)' },
           { id: 'parsons', label: 'Parsons Code (Order + Indent)' },
+          { id: 'trace_table', label: 'Trace Table (Code Execution)' },
           { id: 'classify', label: 'Classify into Buckets' },
           { id: 'code_review', label: 'Code Review (Git Diff)' },
           { id: 'complexity', label: 'Big-O Complexity' },
           { id: 'bit_builder', label: 'Bit Builder (Toggle Bits)' },
           { id: 'code_cloze', label: 'Code Cloze (Inline Code Blanks)' },
           { id: 'kata', label: 'Code Kata (Write from Scratch)' },
+          { id: 'vulkan_barrier', label: 'Vulkan Barrier (Sync)' },
+          { id: 'graph_traverse', label: 'Graph Traversal (SVG)' },
         ];
         body.innerHTML = `
           <div class="study-editor-head" style="margin-bottom:8px">
@@ -1574,7 +1684,7 @@ export function renderLessonEditorView(
             <textarea class="taro-input" rows="2" data-q-prompt>${escapeHtml(qDraftPrompt)}</textarea>
           </label>
           ${
-            qDraftType === 'mcq' || qDraftType === 'multi_mcq' || qDraftType === 'predict_output' || qDraftType === 'true_false' || qDraftType === 'spot_bug' || qDraftType === 'short_answer' || qDraftType === 'numeric' || qDraftType === 'code_review' || qDraftType === 'complexity'
+            qDraftType === 'mcq' || qDraftType === 'multi_mcq' || qDraftType === 'predict_output' || qDraftType === 'true_false' || qDraftType === 'spot_bug' || qDraftType === 'trace_table' || qDraftType === 'short_answer' || qDraftType === 'numeric' || qDraftType === 'code_review' || qDraftType === 'complexity'
               ? `<div class="study-form-grid" style="margin-top:8px">
                   <label class="study-field">
                     <span>${qDraftType === 'code_review' ? 'Git diff (+ / - lines, required)' : `Code snippet ${qDraftType === 'predict_output' || qDraftType === 'spot_bug' ? '(required)' : '(optional)'}`}</span>
@@ -1699,11 +1809,66 @@ export function renderLessonEditorView(
           }
           ${
             qDraftType === 'spot_bug'
-              ? `<div class="study-form-grid" style="margin-top:8px">
-                  <label class="study-field"><span>Buggy line number (1-based)</span><input type="number" class="taro-input" min="1" value="${qDraftBugLine}" data-q-bugline /></label>
+              ? `${
+                  qDraftCode.trim()
+                    ? `<div class="study-field" style="margin-top:8px">
+                        <span>Click line(s) to mark as buggy (selected: ${qDraftBugLines.join(', ') || 'none'})</span>
+                        <div class="study-spot-code">
+                          ${qDraftCode
+                            .replace(/\r\n/g, '\n')
+                            .split('\n')
+                            .map((lnText, lnIdx) => {
+                              const ln = lnIdx + 1;
+                              const sel = qDraftBugLines.includes(ln);
+                              return `<button type="button" class="study-code-line-btn${sel ? ' is-selected is-correct' : ''}" data-ed-bugline="${ln}">
+                                <span class="study-line-no">${ln}</span>
+                                <code class="study-line-code">${escapeHtml(lnText || ' ')}</code>
+                              </button>`;
+                            })
+                            .join('')}
+                        </div>
+                      </div>`
+                    : ''
+                }
+                <div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Fixed line (optional, shown on reveal)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftFixedLine)}" data-q-fixedline /></label>
                   <label class="study-field"><span>Optional reason choices (one per line)</span><textarea class="taro-input" rows="3" data-q-reasons>${escapeHtml(qDraftReasons)}</textarea></label>
                 </div>
                 <label class="study-field" style="margin-top:8px"><span>Correct reason number (1-based, if reasons set)</span><input type="number" class="taro-input" min="1" value="${qDraftReasonIdx + 1}" data-q-ridx /></label>`
+              : ''
+          }
+          ${
+            qDraftType === 'trace_table'
+              ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Tracked columns (comma-separated, e.g. i, sum)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftTraceCols)}" data-q-tcols /></label>
+                </div>
+                <label class="study-field" style="margin-top:8px"><span>Rows (one per line: <code>Label | val1, val2 | optional given cols</code>)</span><textarea class="taro-input study-json-area" rows="4" data-q-trows>${escapeHtml(qDraftTraceRows)}</textarea></label>`
+              : ''
+          }
+          ${
+            qDraftType === 'vulkan_barrier'
+              ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Expected srcStage</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVkSrcStage)}" data-q-vks /></label>
+                  <label class="study-field"><span>Expected srcAccess</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVkSrcAccess)}" data-q-vksa /></label>
+                  <label class="study-field"><span>Expected dstStage</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVkDstStage)}" data-q-vkd /></label>
+                  <label class="study-field"><span>Expected dstAccess</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVkDstAccess)}" data-q-vkda /></label>
+                  <label class="study-field"><span>Image barrier?</span><select class="taro-input" data-q-vkimg><option value="1" ${qDraftVkIsImage ? 'selected' : ''}>Yes (include layouts)</option><option value="0" ${!qDraftVkIsImage ? 'selected' : ''}>No (buffer/memory barrier)</option></select></label>
+                  ${
+                    qDraftVkIsImage
+                      ? `<label class="study-field"><span>oldLayout</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVkOldLayout)}" data-q-vkol /></label>
+                         <label class="study-field"><span>newLayout</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVkNewLayout)}" data-q-vknl /></label>`
+                      : ''
+                  }
+                </div>`
+              : ''
+          }
+          ${
+            qDraftType === 'graph_traverse'
+              ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Nodes (comma-separated, e.g. A, B, C, D, E)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftGraphNodes)}" data-q-gnodes /></label>
+                  <label class="study-field"><span>Edges (e.g. A-B, A-C, B-D)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftGraphEdges)}" data-q-gedges /></label>
+                  <label class="study-field"><span>Expected traversal order (e.g. A, B, C, D, E)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftGraphOrder)}" data-q-gorder /></label>
+                </div>`
               : ''
           }
           <div class="study-form-grid" style="margin-top:8px">
@@ -1772,9 +1937,37 @@ export function renderLessonEditorView(
         body.querySelector<HTMLTextAreaElement>('[data-q-steps]')?.addEventListener('input', (e) => {
           qDraftSteps = (e.target as HTMLTextAreaElement).value;
         });
-        body.querySelector<HTMLInputElement>('[data-q-bugline]')?.addEventListener('input', (e) => {
-          qDraftBugLine = Math.max(1, Number((e.target as HTMLInputElement).value) || 1);
+        body.querySelectorAll<HTMLButtonElement>('[data-ed-bugline]').forEach((b) => {
+          b.addEventListener('click', () => {
+            const ln = Number(b.dataset.edBugline);
+            const set = new Set(qDraftBugLines);
+            if (set.has(ln) && set.size > 1) set.delete(ln);
+            else if (set.has(ln)) set.delete(ln);
+            else set.add(ln);
+            qDraftBugLines = Array.from(set).sort((a, b) => a - b);
+            qDraftBugLine = qDraftBugLines[0] || 1;
+            render();
+          });
         });
+        body.querySelector<HTMLInputElement>('[data-q-fixedline]')?.addEventListener('input', (e) => {
+          qDraftFixedLine = (e.target as HTMLInputElement).value;
+        });
+        body.querySelector<HTMLInputElement>('[data-q-tcols]')?.addEventListener('input', (e) => {
+          qDraftTraceCols = (e.target as HTMLInputElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-trows]')?.addEventListener('input', (e) => {
+          qDraftTraceRows = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLInputElement>('[data-q-vks]')?.addEventListener('input', (e) => { qDraftVkSrcStage = (e.target as HTMLInputElement).value; });
+        body.querySelector<HTMLInputElement>('[data-q-vksa]')?.addEventListener('input', (e) => { qDraftVkSrcAccess = (e.target as HTMLInputElement).value; });
+        body.querySelector<HTMLInputElement>('[data-q-vkd]')?.addEventListener('input', (e) => { qDraftVkDstStage = (e.target as HTMLInputElement).value; });
+        body.querySelector<HTMLInputElement>('[data-q-vkda]')?.addEventListener('input', (e) => { qDraftVkDstAccess = (e.target as HTMLInputElement).value; });
+        body.querySelector<HTMLSelectElement>('[data-q-vkimg]')?.addEventListener('change', (e) => { qDraftVkIsImage = (e.target as HTMLSelectElement).value === '1'; render(); });
+        body.querySelector<HTMLInputElement>('[data-q-vkol]')?.addEventListener('input', (e) => { qDraftVkOldLayout = (e.target as HTMLInputElement).value; });
+        body.querySelector<HTMLInputElement>('[data-q-vknl]')?.addEventListener('input', (e) => { qDraftVkNewLayout = (e.target as HTMLInputElement).value; });
+        body.querySelector<HTMLInputElement>('[data-q-gnodes]')?.addEventListener('input', (e) => { qDraftGraphNodes = (e.target as HTMLInputElement).value; });
+        body.querySelector<HTMLInputElement>('[data-q-gedges]')?.addEventListener('input', (e) => { qDraftGraphEdges = (e.target as HTMLInputElement).value; });
+        body.querySelector<HTMLInputElement>('[data-q-gorder]')?.addEventListener('input', (e) => { qDraftGraphOrder = (e.target as HTMLInputElement).value; });
         body.querySelector<HTMLTextAreaElement>('[data-q-reasons]')?.addEventListener('input', (e) => {
           qDraftReasons = (e.target as HTMLTextAreaElement).value;
         });
@@ -1885,7 +2078,7 @@ export function renderLessonEditorView(
       } else {
         body.innerHTML = `
           <div class="study-editor-head" style="margin-bottom:8px">
-            <span class="taro-muted">All 15 interactive question types supported.</span>
+            <span class="taro-muted">All 20 interactive question types supported.</span>
             <div class="study-btn-group">
               <button type="button" class="taro-btn${bulkQuestionsMode ? ' taro-btn-primary' : ''}" data-toggle-bulk-q>${bulkQuestionsMode ? 'Standard list' : 'Bulk difficulty & mastery'}</button>
               <button type="button" class="taro-btn" data-add-q>+ Add question</button>

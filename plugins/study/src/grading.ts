@@ -6,6 +6,7 @@ import type {
   CodeReviewPayload,
   ComplexityPayload,
   EnrichedQuestion,
+  GraphTraversePayload,
   KataPayload,
   MatchPairsPayload,
   McqPayload,
@@ -19,6 +20,7 @@ import type {
   SpotBugPayload,
   TraceTablePayload,
   TrueFalsePayload,
+  VulkanBarrierPayload,
 } from './types';
 
 export const STANDARD_BIG_O_CHOICES = [
@@ -53,6 +55,8 @@ export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
   bit_builder: 'Bit Builder',
   code_cloze: 'Code Cloze',
   kata: 'Code Kata',
+  vulkan_barrier: 'Vulkan Barrier',
+  graph_traverse: 'Graph Traversal',
 };
 
 export type ExamAnswer =
@@ -75,7 +79,17 @@ export type ExamAnswer =
   | { kind: 'complexity'; time_worst: string; space: string; time_best?: string; time_avg?: string }
   | { kind: 'bit_builder'; value: number }
   | { kind: 'code_cloze'; values: string[] }
-  | { kind: 'kata'; code: string; selfPassed?: boolean };
+  | { kind: 'kata'; code: string; selfPassed?: boolean }
+  | {
+      kind: 'vulkan_barrier';
+      srcStage: string;
+      srcAccess: string;
+      dstStage: string;
+      dstAccess: string;
+      oldLayout: string;
+      newLayout: string;
+    }
+  | { kind: 'graph_traverse'; order: string[] };
 
 export function shuffle<T>(arr: T[]): T[] {
   const copy = [...arr];
@@ -167,6 +181,13 @@ export function isAnswerComplete(q: EnrichedQuestion, ans: ExamAnswer | undefine
   }
   if (ans.kind === 'kata') {
     return ans.code.trim().length > 0;
+  }
+  if (ans.kind === 'vulkan_barrier') {
+    return Boolean(ans.srcStage && ans.dstStage);
+  }
+  if (ans.kind === 'graph_traverse') {
+    const p = q.payload as GraphTraversePayload;
+    return ans.order.length === p.expected_order.length;
   }
   return false;
 }
@@ -322,6 +343,29 @@ export function gradeQuestion(q: EnrichedQuestion, ans: ExamAnswer | undefined):
     const p = q.payload as KataPayload;
     return normStr(ans.code, { ignoreWhitespace: true }) === normStr(p.reference, { ignoreWhitespace: true });
   }
+  if (q.type === 'vulkan_barrier') {
+    if (ans.kind !== 'vulkan_barrier') return false;
+    const p = q.payload as VulkanBarrierPayload;
+    const stageOk =
+      p.expected_src_stage.includes(ans.srcStage) &&
+      p.expected_dst_stage.includes(ans.dstStage);
+    const accessOk =
+      p.expected_src_access.includes(ans.srcAccess) &&
+      p.expected_dst_access.includes(ans.dstAccess);
+    const layoutOk =
+      !p.is_image ||
+      ((!p.expected_old_layout || ans.oldLayout === p.expected_old_layout) &&
+        (!p.expected_new_layout || ans.newLayout === p.expected_new_layout));
+    return stageOk && accessOk && layoutOk;
+  }
+  if (q.type === 'graph_traverse') {
+    if (ans.kind !== 'graph_traverse') return false;
+    const p = q.payload as GraphTraversePayload;
+    return (
+      ans.order.length === p.expected_order.length &&
+      p.expected_order.every((id, i) => ans.order[i] === id)
+    );
+  }
   return false;
 }
 
@@ -386,6 +430,16 @@ export function summarizeCorrectAnswer(q: EnrichedQuestion): string {
   }
   if (q.type === 'kata') {
     return (q.payload as KataPayload).reference.split('\n')[0] || 'See reference solution';
+  }
+  if (q.type === 'vulkan_barrier') {
+    const p = q.payload as VulkanBarrierPayload;
+    const layout = p.is_image && p.expected_old_layout && p.expected_new_layout
+      ? ` | ${p.expected_old_layout} -> ${p.expected_new_layout}`
+      : '';
+    return `${p.expected_src_stage[0]} (${p.expected_src_access[0]}) -> ${p.expected_dst_stage[0]} (${p.expected_dst_access[0]})${layout}`;
+  }
+  if (q.type === 'graph_traverse') {
+    return (q.payload as GraphTraversePayload).expected_order.join(' -> ');
   }
   return '';
 }

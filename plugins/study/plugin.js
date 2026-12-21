@@ -2116,8 +2116,70 @@
       };
       return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
     }
+    if (type === "vulkan_barrier") {
+      const prompt = String(src.prompt || "Configure the Vulkan barrier for this transition:").trim();
+      const toStrArr = (v) => Array.isArray(v) ? v.map((x) => String(x ?? "").trim()).filter(Boolean) : typeof v === "string" && v.trim() ? [v.trim()] : [];
+      const expected_src_stage = toStrArr(src.expected_src_stage);
+      const expected_src_access = toStrArr(src.expected_src_access);
+      const expected_dst_stage = toStrArr(src.expected_dst_stage);
+      const expected_dst_access = toStrArr(src.expected_dst_access);
+      if (!expected_src_stage.length || !expected_src_access.length || !expected_dst_stage.length || !expected_dst_access.length) {
+        errors.push(`${label} (vulkan_barrier): needs expected_src_stage, expected_src_access, expected_dst_stage, and expected_dst_access.`);
+        return null;
+      }
+      const payload = {
+        prompt,
+        is_image: Boolean(src.is_image || src.expected_old_layout || src.expected_new_layout),
+        expected_src_stage,
+        expected_src_access,
+        expected_dst_stage,
+        expected_dst_access,
+        expected_old_layout: src.expected_old_layout ? String(src.expected_old_layout).trim() : void 0,
+        expected_new_layout: src.expected_new_layout ? String(src.expected_new_layout).trim() : void 0,
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
+    if (type === "graph_traverse") {
+      const prompt = String(src.prompt || "Click the nodes in the exact traversal order:").trim();
+      const rawNodes = Array.isArray(src.nodes) ? src.nodes : [];
+      const nodes = rawNodes.map((n, i2) => {
+        if (typeof n === "string") {
+          const angle = i2 / Math.max(1, rawNodes.length) * Math.PI * 2 - Math.PI / 2;
+          return { id: n.trim(), x: Math.round(160 + Math.cos(angle) * 105), y: Math.round(92 + Math.sin(angle) * 64) };
+        }
+        if (n && typeof n === "object" && n.id) {
+          return {
+            id: String(n.id).trim(),
+            label: n.label ? String(n.label).trim() : void 0,
+            x: Number.isFinite(Number(n.x)) ? Number(n.x) : 60 + i2 % 4 * 70,
+            y: Number.isFinite(Number(n.y)) ? Number(n.y) : 45 + Math.floor(i2 / 4) * 65
+          };
+        }
+        return null;
+      }).filter((n) => Boolean(n && n.id));
+      const edges = Array.isArray(src.edges) ? src.edges.filter((e) => Array.isArray(e) && e.length >= 2).map((e) => e.length >= 3 && Number.isFinite(Number(e[2])) ? [String(e[0]), String(e[1]), Number(e[2])] : [String(e[0]), String(e[1])]) : [];
+      const expected_order = Array.isArray(src.expected_order) ? src.expected_order.map((x) => String(x ?? "").trim()).filter(Boolean) : [];
+      if (nodes.length < 2 || expected_order.length < 2) {
+        errors.push(`${label} (graph_traverse): needs at least 2 nodes and expected_order.`);
+        return null;
+      }
+      const payload = {
+        prompt,
+        nodes,
+        edges,
+        directed: Boolean(src.directed),
+        expected_order,
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
     errors.push(
-      `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, complexity, bit_builder, code_cloze, or kata.`
+      `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, complexity, bit_builder, code_cloze, kata, vulkan_barrier, or graph_traverse.`
     );
     return null;
   }
@@ -3081,7 +3143,9 @@
     complexity: "Big-O Complexity",
     bit_builder: "Bit Builder",
     code_cloze: "Code Cloze",
-    kata: "Code Kata"
+    kata: "Code Kata",
+    vulkan_barrier: "Vulkan Barrier",
+    graph_traverse: "Graph Traversal"
   };
   function shuffle(arr) {
     const copy = [...arr];
@@ -3168,6 +3232,13 @@
     }
     if (ans.kind === "kata") {
       return ans.code.trim().length > 0;
+    }
+    if (ans.kind === "vulkan_barrier") {
+      return Boolean(ans.srcStage && ans.dstStage);
+    }
+    if (ans.kind === "graph_traverse") {
+      const p = q.payload;
+      return ans.order.length === p.expected_order.length;
     }
     return false;
   }
@@ -3302,6 +3373,19 @@
       const p = q.payload;
       return normStr(ans.code, { ignoreWhitespace: true }) === normStr(p.reference, { ignoreWhitespace: true });
     }
+    if (q.type === "vulkan_barrier") {
+      if (ans.kind !== "vulkan_barrier") return false;
+      const p = q.payload;
+      const stageOk = p.expected_src_stage.includes(ans.srcStage) && p.expected_dst_stage.includes(ans.dstStage);
+      const accessOk = p.expected_src_access.includes(ans.srcAccess) && p.expected_dst_access.includes(ans.dstAccess);
+      const layoutOk = !p.is_image || (!p.expected_old_layout || ans.oldLayout === p.expected_old_layout) && (!p.expected_new_layout || ans.newLayout === p.expected_new_layout);
+      return stageOk && accessOk && layoutOk;
+    }
+    if (q.type === "graph_traverse") {
+      if (ans.kind !== "graph_traverse") return false;
+      const p = q.payload;
+      return ans.order.length === p.expected_order.length && p.expected_order.every((id, i2) => ans.order[i2] === id);
+    }
     return false;
   }
   function summarizeCorrectAnswer(q) {
@@ -3360,6 +3444,14 @@
     }
     if (q.type === "kata") {
       return q.payload.reference.split("\n")[0] || "See reference solution";
+    }
+    if (q.type === "vulkan_barrier") {
+      const p = q.payload;
+      const layout = p.is_image && p.expected_old_layout && p.expected_new_layout ? ` | ${p.expected_old_layout} -> ${p.expected_new_layout}` : "";
+      return `${p.expected_src_stage[0]} (${p.expected_src_access[0]}) -> ${p.expected_dst_stage[0]} (${p.expected_dst_access[0]})${layout}`;
+    }
+    if (q.type === "graph_traverse") {
+      return q.payload.expected_order.join(" -> ");
     }
     return "";
   }
@@ -32037,6 +32129,20 @@ Please report this to https://github.com/markedjs/marked.`;
       const p = q.payload;
       return { kind: "kata", code: p.starter || "" };
     }
+    if (q.type === "vulkan_barrier") {
+      return {
+        kind: "vulkan_barrier",
+        srcStage: "NONE",
+        srcAccess: "NONE",
+        dstStage: "NONE",
+        dstAccess: "NONE",
+        oldLayout: "UNDEFINED",
+        newLayout: "GENERAL"
+      };
+    }
+    if (q.type === "graph_traverse") {
+      return { kind: "graph_traverse", order: [] };
+    }
     return void 0;
   }
   function renderQuestionInteractive(container, q, ans, glossary, opts) {
@@ -32452,6 +32558,113 @@ Please report this to https://github.com/markedjs/marked.`;
           html2 += `<div class="study-hint-box" style="margin-top:6px"><strong>Self-check:</strong><ul>${p.checklist.map((c2) => `<li>${escapeHtml(c2)}</li>`).join("")}</ul></div>`;
         }
       }
+    } else if (q.type === "vulkan_barrier") {
+      const p = q.payload;
+      const state = ans?.kind === "vulkan_barrier" ? ans : {
+        kind: "vulkan_barrier",
+        srcStage: "NONE",
+        srcAccess: "NONE",
+        dstStage: "NONE",
+        dstAccess: "NONE",
+        oldLayout: "UNDEFINED",
+        newLayout: "GENERAL"
+      };
+      const stageOpts = Array.from(
+        /* @__PURE__ */ new Set([
+          "NONE",
+          "TRANSFER",
+          "COMPUTE_SHADER",
+          "VERTEX_INPUT",
+          "VERTEX_SHADER",
+          "EARLY_FRAGMENT_TESTS",
+          "FRAGMENT_SHADER",
+          "LATE_FRAGMENT_TESTS",
+          "COLOR_ATTACHMENT_OUTPUT",
+          "BOTTOM_OF_PIPE",
+          "ALL_COMMANDS",
+          ...p.expected_src_stage,
+          ...p.expected_dst_stage
+        ])
+      );
+      const accessOpts = Array.from(
+        /* @__PURE__ */ new Set([
+          "NONE",
+          "TRANSFER_WRITE",
+          "SHADER_READ",
+          "SHADER_WRITE",
+          "SHADER_SAMPLED_READ",
+          "SHADER_STORAGE_READ",
+          "SHADER_STORAGE_WRITE",
+          "COLOR_ATTACHMENT_WRITE",
+          "DEPTH_STENCIL_ATTACHMENT_WRITE",
+          "MEMORY_READ",
+          "MEMORY_WRITE",
+          ...p.expected_src_access,
+          ...p.expected_dst_access
+        ])
+      );
+      const layoutOpts = Array.from(
+        /* @__PURE__ */ new Set([
+          "UNDEFINED",
+          "TRANSFER_DST_OPTIMAL",
+          "SHADER_READ_ONLY_OPTIMAL",
+          "COLOR_ATTACHMENT_OPTIMAL",
+          "DEPTH_STENCIL_ATTACHMENT_OPTIMAL",
+          "DEPTH_STENCIL_READ_ONLY_OPTIMAL",
+          "PRESENT_SRC_KHR",
+          "GENERAL",
+          ...p.expected_old_layout ? [p.expected_old_layout] : [],
+          ...p.expected_new_layout ? [p.expected_new_layout] : []
+        ])
+      );
+      const selHtml = (field, label, cur, list, ok) => `<label class="study-field"><span>${label}</span><select class="taro-input${opts.showTruth ? ok ? " is-correct" : " is-wrong" : ""}" data-vkb="${field}" ${opts.locked ? "disabled" : ""}>${list.map((v) => `<option value="${escapeHtml(v)}" ${cur === v ? "selected" : ""}>${escapeHtml(v)}</option>`).join("")}</select></label>`;
+      html2 += `<div class="study-form-grid" style="margin-top:8px">
+      ${selHtml("srcStage", "srcStageMask", state.srcStage, stageOpts, p.expected_src_stage.includes(state.srcStage))}
+      ${selHtml("srcAccess", "srcAccessMask", state.srcAccess, accessOpts, p.expected_src_access.includes(state.srcAccess))}
+      ${selHtml("dstStage", "dstStageMask", state.dstStage, stageOpts, p.expected_dst_stage.includes(state.dstStage))}
+      ${selHtml("dstAccess", "dstAccessMask", state.dstAccess, accessOpts, p.expected_dst_access.includes(state.dstAccess))}
+      ${p.is_image ? `${selHtml("oldLayout", "oldLayout", state.oldLayout, layoutOpts, !p.expected_old_layout || state.oldLayout === p.expected_old_layout)}
+             ${selHtml("newLayout", "newLayout", state.newLayout, layoutOpts, !p.expected_new_layout || state.newLayout === p.expected_new_layout)}` : ""}
+    </div>`;
+    } else if (q.type === "graph_traverse") {
+      const p = q.payload;
+      const order = ans?.kind === "graph_traverse" ? ans.order : [];
+      const nodeById = new Map(p.nodes.map((n) => [n.id, n]));
+      const edgesSvg = p.edges.map(([aId, bId, w]) => {
+        const a2 = nodeById.get(aId);
+        const b = nodeById.get(bId);
+        if (!a2 || !b) return "";
+        const mx = (a2.x + b.x) / 2;
+        const my = (a2.y + b.y) / 2 - 4;
+        return `<line x1="${a2.x}" y1="${a2.y}" x2="${b.x}" y2="${b.y}" stroke="var(--taro-border)" stroke-width="2" />${w !== void 0 ? `<text x="${mx}" y="${my}" fill="var(--taro-muted)" font-size="10" text-anchor="middle">${w}</text>` : ""}`;
+      }).join("");
+      const nodesSvg = p.nodes.map((n) => {
+        const pos = order.indexOf(n.id);
+        const picked = pos >= 0;
+        let fill = "var(--taro-surface)";
+        let stroke = "var(--taro-accent)";
+        let textCol = "var(--taro-text)";
+        if (picked) {
+          fill = "#8A52F7";
+          textCol = "#ffffff";
+        }
+        if (opts.showTruth && picked) {
+          fill = p.expected_order[pos] === n.id ? "#1FBB74" : "#FA5130";
+          stroke = fill;
+        }
+        return `<g class="study-graph-node" data-graph-node="${escapeHtml(n.id)}" style="cursor:${opts.locked ? "default" : "pointer"}">
+          <circle cx="${n.x}" cy="${n.y}" r="18" fill="${fill}" stroke="${stroke}" stroke-width="2.5" />
+          <text x="${n.x}" y="${n.y + 4}" fill="${textCol}" font-size="12" font-weight="700" text-anchor="middle">${escapeHtml(n.label || n.id)}</text>
+          ${picked ? `<circle cx="${n.x + 15}" cy="${n.y - 14}" r="8" fill="#FFB700" /><text x="${n.x + 15}" y="${n.y - 11}" fill="#111" font-size="9" font-weight="800" text-anchor="middle">${pos + 1}</text>` : ""}
+        </g>`;
+      }).join("");
+      html2 += `<div class="study-graph-wrap">
+      <svg viewBox="0 0 320 185" class="study-lab-svg">${edgesSvg}${nodesSvg}</svg>
+      <div class="study-graph-bar">
+        <span class="taro-muted" style="font-size:12px">Order (${order.length}/${p.expected_order.length}): <strong>${order.length ? escapeHtml(order.join(" -> ")) : "Click nodes above"}</strong></span>
+        ${!opts.locked && order.length > 0 ? `<button type="button" class="taro-btn" data-graph-clear>Reset</button>` : ""}
+      </div>
+    </div>`;
     }
     container.innerHTML = html2;
     if (opts.locked) return;
@@ -32703,6 +32916,39 @@ Please report this to https://github.com/markedjs/marked.`;
         opts.onChange({ kind: "kata", code: kataTa.value });
       });
     }
+    container.querySelectorAll("[data-vkb]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const cur = ans?.kind === "vulkan_barrier" ? ans : {
+          kind: "vulkan_barrier",
+          srcStage: "NONE",
+          srcAccess: "NONE",
+          dstStage: "NONE",
+          dstAccess: "NONE",
+          oldLayout: "UNDEFINED",
+          newLayout: "GENERAL"
+        };
+        soundEngine.playSelect();
+        opts.onChange({ ...cur, [sel.dataset.vkb || "srcStage"]: sel.value });
+      });
+    });
+    container.querySelectorAll("[data-graph-node]").forEach((g2) => {
+      g2.addEventListener("click", () => {
+        const nodeId = g2.getAttribute("data-graph-node") || "";
+        if (!nodeId) return;
+        const cur = ans?.kind === "graph_traverse" ? [...ans.order] : [];
+        const existingIdx = cur.indexOf(nodeId);
+        if (existingIdx >= 0) {
+          cur.splice(existingIdx, 1);
+        } else {
+          cur.push(nodeId);
+        }
+        soundEngine.playSelect();
+        opts.onChange({ kind: "graph_traverse", order: cur });
+      });
+    });
+    container.querySelector("[data-graph-clear]")?.addEventListener("click", () => {
+      opts.onChange({ kind: "graph_traverse", order: [] });
+    });
   }
   function renderBookmarkAndNoteStrip(itemId, itemType, progressMap, onUpdate, rerender, speakSource) {
     const wrap = document.createElement("div");
@@ -35332,6 +35578,708 @@ void main() {
     paint();
   }
 
+  // plugins/study/src/systemsLabs.ts
+  var MEM_SCENARIOS = [
+    {
+      id: "shared_ptr",
+      title: "C++ std::shared_ptr Control Block & weak_ptr",
+      lang: "cpp",
+      code: [
+        "auto sp1 = std::make_shared<Mesh>(42);",
+        "auto sp2 = sp1;",
+        "std::weak_ptr<Mesh> wp = sp1;",
+        "sp1.reset();",
+        "sp2.reset(); // Mesh destroyed, control block kept for wp",
+        "auto locked = wp.lock(); // nullptr (expired)"
+      ].join("\n"),
+      frames: [
+        {
+          line: 1,
+          note: "make_shared allocates Mesh(42) and its control block together on the heap (strong=1, weak=0).",
+          stack: [{ name: "sp1", val: "ptr -> 0x4000" }],
+          heap: [{ name: "0x4000 Mesh(42)", val: "strong: 1, weak: 0" }]
+        },
+        {
+          line: 2,
+          note: "Copying sp1 increments the atomic strong ref-count to 2. No Mesh copy occurs.",
+          stack: [
+            { name: "sp1", val: "ptr -> 0x4000" },
+            { name: "sp2", val: "ptr -> 0x4000" }
+          ],
+          heap: [{ name: "0x4000 Mesh(42)", val: "strong: 2, weak: 0" }]
+        },
+        {
+          line: 3,
+          note: "weak_ptr observes 0x4000 without extending its lifetime (weak=1, strong still 2).",
+          stack: [
+            { name: "sp1", val: "ptr -> 0x4000" },
+            { name: "sp2", val: "ptr -> 0x4000" },
+            { name: "wp", val: "weak -> 0x4000" }
+          ],
+          heap: [{ name: "0x4000 Mesh(42)", val: "strong: 2, weak: 1" }]
+        },
+        {
+          line: 4,
+          note: "sp1.reset() drops strong count to 1. Mesh stays alive because sp2 still owns it.",
+          stack: [
+            { name: "sp1", val: "nullptr" },
+            { name: "sp2", val: "ptr -> 0x4000" },
+            { name: "wp", val: "weak -> 0x4000" }
+          ],
+          heap: [{ name: "0x4000 Mesh(42)", val: "strong: 1, weak: 1" }]
+        },
+        {
+          line: 5,
+          note: "sp2.reset() drops strong to 0: ~Mesh() runs immediately! Control block remains until wp dies.",
+          stack: [
+            { name: "sp1", val: "nullptr" },
+            { name: "sp2", val: "nullptr" },
+            { name: "wp", val: "weak -> 0x4000 (expired)" }
+          ],
+          heap: [{ name: "0x4000 [~Mesh destroyed]", val: "strong: 0, weak: 1 (ctrl block)", danger: true }]
+        },
+        {
+          line: 6,
+          note: "wp.lock() safely sees strong==0 and returns an empty shared_ptr (nullptr) instead of dangling.",
+          stack: [
+            { name: "wp", val: "expired" },
+            { name: "locked", val: "nullptr (safe)" }
+          ],
+          heap: [{ name: "0x4000 [ctrl block]", val: "strong: 0, weak: 1" }]
+        }
+      ]
+    },
+    {
+      id: "vec_realloc",
+      title: "C++ std::vector Reallocation & Dangling Pointer",
+      lang: "cpp",
+      code: [
+        "std::vector<int> v = {10, 20}; // cap=2",
+        "int* p = &v[0];",
+        "v.push_back(30); // exceeds cap -> reallocates!",
+        "int x = *p; // UNDEFINED BEHAVIOUR (use-after-free)"
+      ].join("\n"),
+      frames: [
+        {
+          line: 1,
+          note: "v holds size=2, capacity=2 on the stack, pointing to a 2-int heap buffer at 0x2000.",
+          stack: [{ name: "v", val: "data=0x2000, size=2, cap=2" }],
+          heap: [{ name: "0x2000 [10, 20]", val: "live buffer (8 B)" }]
+        },
+        {
+          line: 2,
+          note: "p stores the raw address 0x2000 of v[0]. Valid as long as v does not reallocate.",
+          stack: [
+            { name: "v", val: "data=0x2000, size=2, cap=2" },
+            { name: "p", val: "0x2000 -> 10" }
+          ],
+          heap: [{ name: "0x2000 [10, 20]", val: "live buffer (8 B)" }]
+        },
+        {
+          line: 3,
+          note: "push_back(30) allocates a larger buffer at 0x5000, moves elements, and FREES 0x2000!",
+          stack: [
+            { name: "v", val: "data=0x5000, size=3, cap=4" },
+            { name: "p", val: "0x2000 (DANGLING!)", danger: true }
+          ],
+          heap: [
+            { name: "0x2000 [FREED]", val: "invalid memory", danger: true },
+            { name: "0x5000 [10, 20, 30, _]", val: "new buffer (16 B)" }
+          ]
+        },
+        {
+          line: 4,
+          note: "Dereferencing *p reads freed heap memory: Undefined Behaviour. Store indices instead of raw pointers.",
+          stack: [
+            { name: "p", val: "0x2000 (use-after-free!)", danger: true },
+            { name: "x", val: "UB / garbage", danger: true }
+          ],
+          heap: [
+            { name: "0x2000 [FREED]", val: "crash or silent corruption", danger: true },
+            { name: "0x5000 [10, 20, 30, _]", val: "live buffer" }
+          ]
+        }
+      ]
+    },
+    {
+      id: "csharp_boxing",
+      title: "C# Value Struct vs Reference Class & Boxing",
+      lang: "csharp",
+      code: [
+        "Vec2 a = new Vec2(1, 2); // struct (value type)",
+        "Vec2 b = a; b.X = 9;     // independent stack copy",
+        "object boxed = a;        // boxes onto managed heap!",
+        "Mesh m1 = new Mesh();    // class (reference type)",
+        "Mesh m2 = m1; m2.Id = 7; // aliases same heap object"
+      ].join("\n"),
+      frames: [
+        {
+          line: 1,
+          note: "Struct Vec2 lives directly inline on the stack (zero GC allocation).",
+          stack: [{ name: "a (Vec2)", val: "{ X: 1, Y: 2 }" }],
+          heap: []
+        },
+        {
+          line: 2,
+          note: "Assigning struct b = a copies the bytes. Mutating b.X leaves a.X untouched.",
+          stack: [
+            { name: "a (Vec2)", val: "{ X: 1, Y: 2 }" },
+            { name: "b (Vec2)", val: "{ X: 9, Y: 2 }" }
+          ],
+          heap: []
+        },
+        {
+          line: 3,
+          note: "Assigning a struct to object/interface boxes a copy onto the managed GC heap.",
+          stack: [
+            { name: "a (Vec2)", val: "{ X: 1, Y: 2 }" },
+            { name: "boxed (object)", val: "ref -> 0xA100" }
+          ],
+          heap: [{ name: "0xA100 Boxed<Vec2>", val: "GC Gen0: { X: 1, Y: 2 }" }]
+        },
+        {
+          line: 4,
+          note: "Class Mesh allocates on the managed heap; m1 holds a reference.",
+          stack: [{ name: "m1 (Mesh)", val: "ref -> 0xA200" }],
+          heap: [{ name: "0xA200 Mesh", val: "GC Gen0: { Id: 0 }" }]
+        },
+        {
+          line: 5,
+          note: "m2 copies the reference, not the object. Setting m2.Id = 7 mutates m1.Id too.",
+          stack: [
+            { name: "m1 (Mesh)", val: "ref -> 0xA200" },
+            { name: "m2 (Mesh)", val: "ref -> 0xA200" }
+          ],
+          heap: [{ name: "0xA200 Mesh", val: "GC Gen0: { Id: 7 } (shared)" }]
+        }
+      ]
+    }
+  ];
+  function renderMemoryOwnershipLab(mount) {
+    let scId = MEM_SCENARIOS[0].id;
+    let stepIdx = 0;
+    const paint = () => {
+      const sc = MEM_SCENARIOS.find((s) => s.id === scId) || MEM_SCENARIOS[0];
+      const frame = sc.frames[Math.min(stepIdx, sc.frames.length - 1)];
+      const lines = sc.code.split("\n");
+      mount.innerHTML = `
+      <div class="taro-card study-editor-section">
+        <div class="study-editor-head" style="margin-bottom:8px">
+          <div class="study-section-label" style="margin:0">Stack, Heap &amp; Ownership Visualiser</div>
+          <select class="taro-input study-select" data-mem-sc>
+            ${MEM_SCENARIOS.map((s) => `<option value="${s.id}" ${s.id === sc.id ? "selected" : ""}>${escapeHtml(s.title)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="study-stepper-head">
+          <span class="study-badge">Step ${stepIdx + 1} / ${sc.frames.length}</span>
+          <div class="study-btn-group">
+            <button type="button" class="taro-btn" data-mem-prev ${stepIdx === 0 ? "disabled" : ""}>← Prev</button>
+            <button type="button" class="taro-btn taro-btn-primary" data-mem-next ${stepIdx >= sc.frames.length - 1 ? "disabled" : ""}>Next →</button>
+          </div>
+        </div>
+        <div class="study-code-block has-lines"><pre><code class="hljs">${lines.map((line, i2) => {
+        const active = frame.line === i2 + 1;
+        return `<div class="study-code-line${active ? " is-step-active" : ""}"><span class="study-code-ln">${active ? "▶" : i2 + 1}</span><span class="study-code-src">${highlightCode(line, sc.lang)}</span></div>`;
+      }).join("")}</code></pre></div>
+        <div class="study-stepper-note" style="margin-bottom:10px">${escapeHtml(frame.note)}</div>
+        <div class="study-mem-grid">
+          <div class="study-mem-col">
+            <div class="study-section-label">Stack Frame</div>
+            ${frame.stack.length === 0 ? '<div class="taro-muted" style="font-size:12px">Empty</div>' : frame.stack.map((s) => `<div class="study-mem-slot${s.danger ? " is-danger" : ""}"><strong>${escapeHtml(s.name)}</strong><code>${escapeHtml(s.val)}</code></div>`).join("")}
+          </div>
+          <div class="study-mem-col">
+            <div class="study-section-label">Heap / Managed Heap</div>
+            ${frame.heap.length === 0 ? '<div class="taro-muted" style="font-size:12px">No heap allocations</div>' : frame.heap.map((s) => `<div class="study-mem-slot${s.danger ? " is-danger" : ""}"><strong>${escapeHtml(s.name)}</strong><code>${escapeHtml(s.val)}</code></div>`).join("")}
+          </div>
+        </div>
+      </div>
+    `;
+      mount.querySelector("[data-mem-sc]")?.addEventListener("change", (e) => {
+        scId = e.target.value;
+        stepIdx = 0;
+        paint();
+      });
+      mount.querySelector("[data-mem-prev]")?.addEventListener("click", () => {
+        stepIdx = Math.max(0, stepIdx - 1);
+        paint();
+      });
+      mount.querySelector("[data-mem-next]")?.addEventListener("click", () => {
+        stepIdx = Math.min(sc.frames.length - 1, stepIdx + 1);
+        paint();
+      });
+    };
+    paint();
+  }
+  function renderConcurrencyLab(mount) {
+    let mode = "race";
+    let fixed = false;
+    let sharedCounter = 0;
+    let aPc = 0;
+    let bPc = 0;
+    let aReg = 0;
+    let bReg = 0;
+    let lock1Owner = null;
+    let lock2Owner = null;
+    let aBlocked = false;
+    let bBlocked = false;
+    let trace = [];
+    const reset = () => {
+      sharedCounter = 0;
+      aPc = 0;
+      bPc = 0;
+      aReg = 0;
+      bReg = 0;
+      lock1Owner = null;
+      lock2Owner = null;
+      aBlocked = false;
+      bBlocked = false;
+      trace = [];
+    };
+    const stepThread = (who) => {
+      if (mode === "race") {
+        if (fixed) {
+          const pc2 = who === "A" ? aPc : bPc;
+          if (pc2 >= 1) return;
+          sharedCounter += 1;
+          trace.push(`Thread ${who}: atomic.fetch_add(1) -> counter = ${sharedCounter}`);
+          if (who === "A") aPc = 1;
+          else bPc = 1;
+          return;
+        }
+        const pc = who === "A" ? aPc : bPc;
+        if (pc === 0) {
+          if (who === "A") {
+            aReg = sharedCounter;
+            aPc = 1;
+          } else {
+            bReg = sharedCounter;
+            bPc = 1;
+          }
+          trace.push(`Thread ${who}: LOAD reg_${who} = counter (${sharedCounter})`);
+        } else if (pc === 1) {
+          if (who === "A") {
+            aReg += 1;
+            aPc = 2;
+          } else {
+            bReg += 1;
+            bPc = 2;
+          }
+          trace.push(`Thread ${who}: ADD reg_${who} = ${who === "A" ? aReg : bReg}`);
+        } else if (pc === 2) {
+          const v = who === "A" ? aReg : bReg;
+          sharedCounter = v;
+          if (who === "A") aPc = 3;
+          else bPc = 3;
+          trace.push(`Thread ${who}: STORE counter = ${v}`);
+        }
+      } else {
+        if (fixed) {
+          const pc2 = who === "A" ? aPc : bPc;
+          if (pc2 === 0) {
+            if (lock1Owner || lock2Owner) {
+              trace.push(`Thread ${who}: waits for scoped_lock(M1, M2)`);
+              return;
+            }
+            lock1Owner = who;
+            lock2Owner = who;
+            if (who === "A") aPc = 1;
+            else bPc = 1;
+            trace.push(`Thread ${who}: scoped_lock acquired BOTH M1 & M2`);
+          } else if (pc2 === 1) {
+            lock1Owner = null;
+            lock2Owner = null;
+            if (who === "A") aPc = 2;
+            else bPc = 2;
+            trace.push(`Thread ${who}: finished & released M1, M2`);
+          }
+          return;
+        }
+        const pc = who === "A" ? aPc : bPc;
+        if (who === "A") {
+          if (pc === 0) {
+            if (lock1Owner && lock1Owner !== "A") {
+              aBlocked = true;
+              trace.push("Thread A: BLOCKED waiting for M1");
+              return;
+            }
+            lock1Owner = "A";
+            aBlocked = false;
+            aPc = 1;
+            trace.push("Thread A: locked M1");
+          } else if (pc === 1) {
+            if (lock2Owner && lock2Owner !== "A") {
+              aBlocked = true;
+              trace.push("Thread A: BLOCKED waiting for M2");
+              return;
+            }
+            lock2Owner = "A";
+            aBlocked = false;
+            aPc = 2;
+            trace.push("Thread A: locked M2 -> work done!");
+            lock1Owner = null;
+            lock2Owner = null;
+          }
+        } else {
+          if (pc === 0) {
+            if (lock2Owner && lock2Owner !== "B") {
+              bBlocked = true;
+              trace.push("Thread B: BLOCKED waiting for M2");
+              return;
+            }
+            lock2Owner = "B";
+            bBlocked = false;
+            bPc = 1;
+            trace.push("Thread B: locked M2");
+          } else if (pc === 1) {
+            if (lock1Owner && lock1Owner !== "B") {
+              bBlocked = true;
+              trace.push("Thread B: BLOCKED waiting for M1");
+              return;
+            }
+            lock1Owner = "B";
+            bBlocked = false;
+            bPc = 2;
+            trace.push("Thread B: locked M1 -> work done!");
+            lock1Owner = null;
+            lock2Owner = null;
+          }
+        }
+      }
+    };
+    const paint = () => {
+      const raceDone = mode === "race" && (fixed ? aPc >= 1 && bPc >= 1 : aPc >= 3 && bPc >= 3);
+      const lostUpdate = raceDone && sharedCounter < 2;
+      const deadlocked = mode === "deadlock" && !fixed && aBlocked && bBlocked;
+      mount.innerHTML = `
+      <div class="taro-card study-editor-section">
+        <div class="study-editor-head" style="margin-bottom:8px">
+          <div class="study-section-label" style="margin:0">Concurrency &amp; Thread Interleaving Simulator</div>
+          <div class="study-seg-group">
+            <button type="button" class="study-seg-btn${mode === "race" ? " is-active" : ""}" data-c-mode="race">Data Race (counter++)</button>
+            <button type="button" class="study-seg-btn${mode === "deadlock" ? " is-active" : ""}" data-c-mode="deadlock">Deadlock (M1 / M2)</button>
+          </div>
+        </div>
+        <div class="study-btn-group" style="margin-bottom:10px">
+          <button type="button" class="taro-btn${!fixed ? " taro-btn-primary" : ""}" data-c-fix="0">Buggy version</button>
+          <button type="button" class="taro-btn${fixed ? " taro-btn-primary" : ""}" data-c-fix="1">${mode === "race" ? "Fixed (std::atomic)" : "Fixed (std::scoped_lock)"}</button>
+          <button type="button" class="taro-btn" data-c-reset>Reset</button>
+        </div>
+        <div class="study-btn-group" style="margin-bottom:10px">
+          <button type="button" class="taro-btn taro-btn-primary" data-step-a>Step Thread A</button>
+          <button type="button" class="taro-btn taro-btn-primary" data-step-b>Step Thread B</button>
+        </div>
+        ${mode === "race" ? `<div class="study-stat-row">
+                <div class="study-stat-box"><div class="study-stat-num">${sharedCounter}</div><div class="study-stat-label">Shared counter (expected 2)</div></div>
+                <div class="study-stat-box"><div class="study-stat-num">${aReg}</div><div class="study-stat-label">Thread A reg (pc ${aPc})</div></div>
+                <div class="study-stat-box"><div class="study-stat-num">${bReg}</div><div class="study-stat-label">Thread B reg (pc ${bPc})</div></div>
+              </div>` : `<div class="study-stat-row">
+                <div class="study-stat-box"><div class="study-stat-num">${lock1Owner || "Free"}</div><div class="study-stat-label">Mutex M1 owner</div></div>
+                <div class="study-stat-box"><div class="study-stat-num">${lock2Owner || "Free"}</div><div class="study-stat-label">Mutex M2 owner</div></div>
+              </div>`}
+        ${lostUpdate ? `<div class="study-error-box" style="margin-top:10px"><strong>DATA RACE REPRODUCED!</strong> Both threads read 0 before either wrote back, so counter ended at 1 instead of 2.</div>` : ""}
+        ${raceDone && !lostUpdate ? `<div class="study-valid-box" style="margin-top:10px"><strong>Final counter = 2.</strong> ${fixed ? "std::atomic guarantees no lost updates under any interleaving!" : "This interleaving happened to work, try stepping A then B before A stores!"}</div>` : ""}
+        ${deadlocked ? `<div class="study-error-box" style="margin-top:10px"><strong>DEADLOCK!</strong> Thread A holds M1 waiting for M2, while Thread B holds M2 waiting for M1. Switch to std::scoped_lock to fix.</div>` : ""}
+        ${trace.length > 0 ? `<div class="study-stepper-out" style="margin-top:10px"><strong>Execution trace:</strong><ol style="margin:4px 0 0 18px">${trace.map((t) => `<li><code>${escapeHtml(t)}</code></li>`).join("")}</ol></div>` : `<p class="taro-muted" style="margin-top:10px">Click "Step Thread A" and "Step Thread B" in different orders to explore interleavings.</p>`}
+      </div>
+    `;
+      mount.querySelectorAll("[data-c-mode]").forEach((b) => {
+        b.addEventListener("click", () => {
+          mode = b.dataset.cMode === "deadlock" ? "deadlock" : "race";
+          reset();
+          paint();
+        });
+      });
+      mount.querySelectorAll("[data-c-fix]").forEach((b) => {
+        b.addEventListener("click", () => {
+          fixed = b.dataset.cFix === "1";
+          reset();
+          paint();
+        });
+      });
+      mount.querySelector("[data-c-reset]")?.addEventListener("click", () => {
+        reset();
+        paint();
+      });
+      mount.querySelector("[data-step-a]")?.addEventListener("click", () => {
+        stepThread("A");
+        paint();
+      });
+      mount.querySelector("[data-step-b]")?.addEventListener("click", () => {
+        stepThread("B");
+        paint();
+      });
+    };
+    paint();
+  }
+  var HTML_PRESETS = [
+    {
+      id: "card",
+      title: "Flexbox Profile Card",
+      html: `<div class="card">
+  <div class="avatar">C++</div>
+  <div>
+    <h3>Graphics Engine</h3>
+    <p>Vulkan 1.3 · 60 FPS</p>
+  </div>
+</div>`,
+      css: `.card { display: flex; align-items: center; gap: 12px; padding: 14px; border-radius: 12px; border: 1px solid #d4d4d8; font-family: sans-serif; }
+.avatar { width: 44px; height: 44px; border-radius: 10px; background: #8a52f7; color: #fff; display: grid; place-items: center; font-weight: 800; }
+h3 { margin: 0 0 2px; font-size: 15px; }
+p { margin: 0; color: #71717a; font-size: 12px; }`
+    },
+    {
+      id: "grid",
+      title: "CSS Grid Dashboard",
+      html: `<div class="grid">
+  <div class="tile">Draw Calls: 142</div>
+  <div class="tile">Triangles: 1.2M</div>
+  <div class="tile wide">Frame Time: 4.2 ms</div>
+</div>`,
+      css: `.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-family: monospace; }
+.tile { padding: 12px; border-radius: 8px; background: #1e293b; color: #f8fafc; font-weight: 700; }
+.wide { grid-column: span 2; background: #1fbb74; color: #052e16; }`
+    }
+  ];
+  function renderHtmlCssLab(mount) {
+    let presetId = HTML_PRESETS[0].id;
+    let htmlCode = HTML_PRESETS[0].html;
+    let cssCode = HTML_PRESETS[0].css;
+    const updatePreview = () => {
+      const host = mount.querySelector("[data-html-preview]");
+      if (!host) return;
+      const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
+      const safeHtml = typeof window !== "undefined" && typeof purify_default?.sanitize === "function" ? purify_default.sanitize(htmlCode, { FORBID_TAGS: ["script", "iframe", "object", "embed", "form"] }) : escapeHtml(htmlCode);
+      const safeCss = cssCode.replace(/<\/style/gi, "");
+      shadow.innerHTML = `<style>:host{display:block;padding:12px;}${safeCss}</style>${safeHtml}`;
+    };
+    const paint = () => {
+      mount.innerHTML = `
+      <div class="taro-card study-editor-section">
+        <div class="study-editor-head" style="margin-bottom:8px">
+          <div class="study-section-label" style="margin:0">Live HTML &amp; CSS Sandbox (Isolated Shadow DOM)</div>
+          <select class="taro-input study-select" data-hc-preset>
+            ${HTML_PRESETS.map((p) => `<option value="${p.id}" ${p.id === presetId ? "selected" : ""}>${escapeHtml(p.title)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="study-form-grid">
+          <label class="study-field"><span>HTML</span><textarea class="taro-input study-json-area" rows="6" data-hc-html>${escapeHtml(htmlCode)}</textarea></label>
+          <label class="study-field"><span>CSS</span><textarea class="taro-input study-json-area" rows="6" data-hc-css>${escapeHtml(cssCode)}</textarea></label>
+        </div>
+        <div class="study-section-label" style="margin-top:10px">Live Preview</div>
+        <div class="study-html-preview-box" data-html-preview></div>
+      </div>
+    `;
+      updatePreview();
+      mount.querySelector("[data-hc-preset]")?.addEventListener("change", (e) => {
+        presetId = e.target.value;
+        const found = HTML_PRESETS.find((p) => p.id === presetId) || HTML_PRESETS[0];
+        htmlCode = found.html;
+        cssCode = found.css;
+        paint();
+      });
+      mount.querySelector("[data-hc-html]")?.addEventListener("input", (e) => {
+        htmlCode = e.target.value;
+        updatePreview();
+      });
+      mount.querySelector("[data-hc-css]")?.addEventListener("input", (e) => {
+        cssCode = e.target.value;
+        updatePreview();
+      });
+    };
+    paint();
+  }
+  var SQL_TABLES = {
+    students: [
+      { id: 1, name: "Ada", track: "Graphics", gpa: 3.9 },
+      { id: 2, name: "Linus", track: "Systems", gpa: 3.8 },
+      { id: 3, name: "Grace", track: "Compilers", gpa: 4 },
+      { id: 4, name: "John", track: "Graphics", gpa: 3.7 },
+      { id: 5, name: "Barbara", track: "Systems", gpa: 3.95 }
+    ],
+    courses: [
+      { id: 101, code: "CS-GFX", title: "Vulkan & Shaders", credits: 15 },
+      { id: 102, code: "CS-SYS", title: "C++ Memory & OS", credits: 15 },
+      { id: 103, code: "CS-ALG", title: "Algorithms & Graphs", credits: 10 }
+    ],
+    enrollments: [
+      { student_id: 1, course_id: 101, score: 94 },
+      { student_id: 1, course_id: 103, score: 88 },
+      { student_id: 2, course_id: 102, score: 96 },
+      { student_id: 3, course_id: 102, score: 92 },
+      { student_id: 4, course_id: 101, score: 85 },
+      { student_id: 5, course_id: 102, score: 91 }
+    ]
+  };
+  function evalCond(row, expr) {
+    const m = expr.trim().match(/^([a-zA-Z0-9_.]+)\s*(=|!=|<>|>=|<=|>|<|LIKE)\s*(.+)$/i);
+    if (!m) return true;
+    const [, colRaw, opRaw, valRaw] = m;
+    const col = colRaw.includes(".") ? colRaw.split(".").pop() : colRaw;
+    const left = row[colRaw] !== void 0 ? row[colRaw] : row[col];
+    const op2 = opRaw.toUpperCase();
+    const cleanedVal = valRaw.trim().replace(/^['"]|['"]$/g, "");
+    const numVal = Number(cleanedVal);
+    const isNum = !Number.isNaN(numVal) && cleanedVal !== "" && typeof left === "number";
+    if (op2 === "LIKE") {
+      const rx = new RegExp("^" + cleanedVal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*") + "$", "i");
+      return rx.test(String(left ?? ""));
+    }
+    if (op2 === "=") return isNum ? Number(left) === numVal : String(left ?? "").toLowerCase() === cleanedVal.toLowerCase();
+    if (op2 === "!=" || op2 === "<>") return isNum ? Number(left) !== numVal : String(left ?? "").toLowerCase() !== cleanedVal.toLowerCase();
+    if (op2 === ">") return Number(left) > numVal;
+    if (op2 === "<") return Number(left) < numVal;
+    if (op2 === ">=") return Number(left) >= numVal;
+    if (op2 === "<=") return Number(left) <= numVal;
+    return true;
+  }
+  function runMiniSql(rawQuery) {
+    const q = rawQuery.trim().replace(/;+\s*$/, "").replace(/\s+/g, " ");
+    const m = q.match(
+      /^SELECT\s+(.+?)\s+FROM\s+([a-zA-Z_][a-zA-Z0-9_]*)(?:\s+(?:INNER\s+)?JOIN\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+ON\s+([a-zA-Z0-9_.]+)\s*=\s*([a-zA-Z0-9_.]+))?(?:\s+WHERE\s+(.+?))?(?:\s+GROUP\s+BY\s+([a-zA-Z0-9_.]+))?(?:\s+ORDER\s+BY\s+([a-zA-Z0-9_.()]+)(?:\s+(ASC|DESC))?)?(?:\s+LIMIT\s+(\d+))?$/i
+    );
+    if (!m) {
+      return { ok: false, columns: [], rows: [], error: "Supported syntax: SELECT cols FROM table [JOIN t2 ON a=b] [WHERE ...] [GROUP BY col] [ORDER BY col ASC|DESC] [LIMIT n]" };
+    }
+    const [, selectPart, fromTable, joinTable, joinLeft, joinRight, wherePart, groupByCol, orderCol, orderDir, limitStr] = m;
+    const baseRows = SQL_TABLES[fromTable.toLowerCase()];
+    if (!baseRows) {
+      return { ok: false, columns: [], rows: [], error: `Unknown table "${fromTable}". Available: ${Object.keys(SQL_TABLES).join(", ")}.` };
+    }
+    let rows = baseRows.map((r) => ({ ...r }));
+    if (joinTable) {
+      const rightRows = SQL_TABLES[joinTable.toLowerCase()];
+      if (!rightRows) {
+        return { ok: false, columns: [], rows: [], error: `Unknown join table "${joinTable}".` };
+      }
+      const lKey = joinLeft.includes(".") ? joinLeft.split(".").pop() : joinLeft;
+      const rKey = joinRight.includes(".") ? joinRight.split(".").pop() : joinRight;
+      const joined = [];
+      for (const lr of rows) {
+        for (const rr of rightRows) {
+          if (lr[lKey] === rr[rKey]) {
+            joined.push({ ...rr, ...lr });
+          }
+        }
+      }
+      rows = joined;
+    }
+    if (wherePart) {
+      const orParts = wherePart.split(/\s+OR\s+/i);
+      rows = rows.filter(
+        (row) => orParts.some((orClause) => orClause.split(/\s+AND\s+/i).every((andClause) => evalCond(row, andClause)))
+      );
+    }
+    const selectCols = selectPart.split(",").map((s) => s.trim()).filter(Boolean);
+    const hasAgg = selectCols.some((c2) => /^(?:COUNT|SUM|AVG|MIN|MAX)\(/i.test(c2));
+    let projected = [];
+    if (groupByCol || hasAgg) {
+      const groups = /* @__PURE__ */ new Map();
+      for (const r of rows) {
+        const k = groupByCol ? String(r[groupByCol] ?? "") : "__all__";
+        const bucket = groups.get(k) || [];
+        bucket.push(r);
+        groups.set(k, bucket);
+      }
+      for (const [, grp] of groups.entries()) {
+        const outRow = {};
+        for (const colExpr of selectCols) {
+          const aggMatch = colExpr.match(/^(COUNT|SUM|AVG|MIN|MAX)\(([^)]+)\)(?:\s+AS\s+([a-zA-Z0-9_]+))?$/i);
+          if (aggMatch) {
+            const fn2 = aggMatch[1].toUpperCase();
+            const arg = aggMatch[2].trim();
+            const alias = aggMatch[3] || `${fn2.toLowerCase()}_${arg === "*" ? "all" : arg}`;
+            const nums = grp.map((r) => Number(r[arg])).filter((n) => Number.isFinite(n));
+            if (fn2 === "COUNT") outRow[alias] = grp.length;
+            else if (fn2 === "SUM") outRow[alias] = Math.round(nums.reduce((a2, b) => a2 + b, 0) * 100) / 100;
+            else if (fn2 === "AVG") outRow[alias] = nums.length ? Math.round(nums.reduce((a2, b) => a2 + b, 0) / nums.length * 100) / 100 : 0;
+            else if (fn2 === "MIN") outRow[alias] = nums.length ? Math.min(...nums) : 0;
+            else if (fn2 === "MAX") outRow[alias] = nums.length ? Math.max(...nums) : 0;
+          } else {
+            const clean = colExpr.includes(".") ? colExpr.split(".").pop() : colExpr;
+            outRow[clean] = grp[0]?.[clean] ?? "";
+          }
+        }
+        projected.push(outRow);
+      }
+    } else if (selectCols.length === 1 && selectCols[0] === "*") {
+      projected = rows;
+    } else {
+      projected = rows.map((r) => {
+        const outRow = {};
+        for (const colExpr of selectCols) {
+          const aliasM = colExpr.match(/^([a-zA-Z0-9_.]+)(?:\s+AS\s+([a-zA-Z0-9_]+))?$/i);
+          const src = aliasM ? aliasM[1] : colExpr;
+          const clean = src.includes(".") ? src.split(".").pop() : src;
+          const outKey = aliasM?.[2] || clean;
+          outRow[outKey] = r[clean] ?? "";
+        }
+        return outRow;
+      });
+    }
+    if (orderCol) {
+      const cleanOrd = orderCol.includes(".") ? orderCol.split(".").pop() : orderCol;
+      const desc = (orderDir || "ASC").toUpperCase() === "DESC";
+      projected.sort((a2, b) => {
+        const av = a2[cleanOrd];
+        const bv = b[cleanOrd];
+        const cmp = typeof av === "number" && typeof bv === "number" ? av - bv : String(av ?? "").localeCompare(String(bv ?? ""));
+        return desc ? -cmp : cmp;
+      });
+    }
+    if (limitStr) {
+      projected = projected.slice(0, Math.max(0, Number(limitStr)));
+    }
+    const columns = projected.length > 0 ? Object.keys(projected[0]) : selectCols;
+    return { ok: true, columns, rows: projected };
+  }
+  var SQL_PRESETS = [
+    { label: "Graphics students by GPA", sql: "SELECT name, track, gpa FROM students WHERE track = 'Graphics' ORDER BY gpa DESC" },
+    { label: "Average GPA per track", sql: "SELECT track, COUNT(*) AS n, AVG(gpa) AS avg_gpa FROM students GROUP BY track ORDER BY avg_gpa DESC" },
+    { label: "Join students & scores", sql: "SELECT name, course_id, score FROM students JOIN enrollments ON students.id = enrollments.student_id WHERE score >= 90 ORDER BY score DESC" }
+  ];
+  function renderSqlLab(mount) {
+    let sql2 = SQL_PRESETS[0].sql;
+    let result = runMiniSql(sql2);
+    const paint = () => {
+      mount.innerHTML = `
+      <div class="taro-card study-editor-section">
+        <div class="study-section-label">Offline SQL Query Playground</div>
+        <p class="taro-muted" style="font-size:12px">Tables: <code>students(id, name, track, gpa)</code> · <code>courses(id, code, title, credits)</code> · <code>enrollments(student_id, course_id, score)</code></p>
+        <div class="study-btn-group" style="margin:8px 0">
+          ${SQL_PRESETS.map((p, i2) => `<button type="button" class="taro-btn" data-sql-preset="${i2}">${escapeHtml(p.label)}</button>`).join("")}
+        </div>
+        <textarea class="taro-input study-json-area" rows="4" data-sql-inp>${escapeHtml(sql2)}</textarea>
+        <div class="study-row-end" style="margin-top:8px">
+          <button type="button" class="taro-btn taro-btn-primary" data-sql-run>Run query</button>
+        </div>
+        ${result.ok ? `<div class="study-glossary-table-wrap" style="margin-top:10px">
+                <table class="study-glossary-table">
+                  <thead><tr>${result.columns.map((c2) => `<th><code>${escapeHtml(c2)}</code></th>`).join("")}</tr></thead>
+                  <tbody>
+                    ${result.rows.map((r) => `<tr>${result.columns.map((c2) => `<td>${escapeHtml(String(r[c2] ?? ""))}</td>`).join("")}</tr>`).join("")}
+                  </tbody>
+                </table>
+              </div>` : `<div class="study-error-box" style="margin-top:10px">${escapeHtml(result.error || "Query error")}</div>`}
+      </div>
+    `;
+      mount.querySelectorAll("[data-sql-preset]").forEach((b) => {
+        b.addEventListener("click", () => {
+          sql2 = SQL_PRESETS[Number(b.dataset.sqlPreset)]?.sql || sql2;
+          result = runMiniSql(sql2);
+          paint();
+        });
+      });
+      mount.querySelector("[data-sql-inp]")?.addEventListener("input", (e) => {
+        sql2 = e.target.value;
+      });
+      mount.querySelector("[data-sql-run]")?.addEventListener("click", () => {
+        result = runMiniSql(sql2);
+        paint();
+      });
+    };
+    paint();
+  }
+
   // plugins/study/src/codingTools.ts
   var TYPE_SPECS = {
     bool: { cpp: [1, 1], std140: [4, 4], std430: [4, 4] },
@@ -35612,6 +36560,10 @@ void main() {
           <button type="button" class="study-tab${activeLab === "shader" ? " is-active" : ""}" data-lab="shader">GLSL Shader</button>
           <button type="button" class="study-tab${activeLab === "vulkan" ? " is-active" : ""}" data-lab="vulkan">Vulkan Sync</button>
           <button type="button" class="study-tab${activeLab === "cache" ? " is-active" : ""}" data-lab="cache">L1 Cache</button>
+          <button type="button" class="study-tab${activeLab === "memory" ? " is-active" : ""}" data-lab="memory">Stack &amp; Heap</button>
+          <button type="button" class="study-tab${activeLab === "concurrency" ? " is-active" : ""}" data-lab="concurrency">Threads</button>
+          <button type="button" class="study-tab${activeLab === "htmlcss" ? " is-active" : ""}" data-lab="htmlcss">HTML/CSS</button>
+          <button type="button" class="study-tab${activeLab === "sql" ? " is-active" : ""}" data-lab="sql">SQL</button>
           <button type="button" class="study-tab${activeLab === "js" ? " is-active" : ""}" data-lab="js">JS Sandbox</button>
           <button type="button" class="study-tab${activeLab === "ref" ? " is-active" : ""}" data-lab="ref">Reference</button>
         </div>
@@ -35943,6 +36895,14 @@ void main() {
         renderVulkanBarrierLab(body);
       } else if (activeLab === "cache") {
         renderCacheLocalityLab(body);
+      } else if (activeLab === "memory") {
+        renderMemoryOwnershipLab(body);
+      } else if (activeLab === "concurrency") {
+        renderConcurrencyLab(body);
+      } else if (activeLab === "htmlcss") {
+        renderHtmlCssLab(body);
+      } else if (activeLab === "sql") {
+        renderSqlLab(body);
       } else if (activeLab === "ref") {
         renderEngineeringReference(body);
       } else {
@@ -36825,9 +37785,22 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
     let qDraftPairs = "Term A | Definition A\nTerm B | Definition B";
     let qDraftSteps = "Step 1\nStep 2\nStep 3";
     let qDraftBugLine = 1;
+    let qDraftBugLines = [1];
     let qDraftFixedLine = "";
     let qDraftReasons = "";
     let qDraftReasonIdx = 0;
+    let qDraftTraceCols = "i, acc";
+    let qDraftTraceRows = "Iter 1 | 1, 3 | i\nIter 2 | 2, 7 | i\nIter 3 | 3, 13 | i";
+    let qDraftVkSrcStage = "TRANSFER";
+    let qDraftVkSrcAccess = "TRANSFER_WRITE";
+    let qDraftVkDstStage = "FRAGMENT_SHADER";
+    let qDraftVkDstAccess = "SHADER_SAMPLED_READ";
+    let qDraftVkIsImage = true;
+    let qDraftVkOldLayout = "TRANSFER_DST_OPTIMAL";
+    let qDraftVkNewLayout = "SHADER_READ_ONLY_OPTIMAL";
+    let qDraftGraphNodes = "A, B, C, D, E";
+    let qDraftGraphEdges = "A-B, A-C, B-D, C-E";
+    let qDraftGraphOrder = "A, B, C, D, E";
     let qDraftParsonsLines = "int sum(int a, int b) {\n  return a + b;\n}";
     let qDraftParsonsDistractors = "";
     let qDraftBuckets = "Well-defined\nUndefined Behaviour";
@@ -36896,10 +37869,31 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
       if (Array.isArray(p.word_bank)) qDraftWordBank = p.word_bank.join("\n");
       if (Array.isArray(p.pairs)) qDraftPairs = p.pairs.map((pr) => `${pr.left} | ${pr.right}`).join("\n");
       if (Array.isArray(p.steps)) qDraftSteps = p.steps.join("\n");
-      if (typeof p.buggy_line === "number") qDraftBugLine = p.buggy_line;
+      if (typeof p.buggy_line === "number") {
+        qDraftBugLine = p.buggy_line;
+        qDraftBugLines = Array.isArray(p.buggy_lines) && p.buggy_lines.length > 0 ? [...p.buggy_lines] : [p.buggy_line];
+      }
       if (typeof p.fixed_line === "string") qDraftFixedLine = p.fixed_line;
       if (Array.isArray(p.reasons)) qDraftReasons = p.reasons.join("\n");
       if (typeof p.correct_reason_index === "number") qDraftReasonIdx = p.correct_reason_index;
+      if (Array.isArray(p.columns) && Array.isArray(p.rows)) {
+        qDraftTraceCols = p.columns.join(", ");
+        qDraftTraceRows = p.rows.map((r) => `${r.label} | ${p.columns.map((c2) => r.cells?.[c2] ?? "").join(", ")}${Array.isArray(r.given) && r.given.length ? ` | ${r.given.join(", ")}` : ""}`).join("\n");
+      }
+      if (q.type === "vulkan_barrier") {
+        qDraftVkSrcStage = p.expected_src_stage?.[0] || "TRANSFER";
+        qDraftVkSrcAccess = p.expected_src_access?.[0] || "TRANSFER_WRITE";
+        qDraftVkDstStage = p.expected_dst_stage?.[0] || "FRAGMENT_SHADER";
+        qDraftVkDstAccess = p.expected_dst_access?.[0] || "SHADER_SAMPLED_READ";
+        qDraftVkIsImage = Boolean(p.is_image);
+        qDraftVkOldLayout = p.expected_old_layout || "TRANSFER_DST_OPTIMAL";
+        qDraftVkNewLayout = p.expected_new_layout || "SHADER_READ_ONLY_OPTIMAL";
+      }
+      if (q.type === "graph_traverse") {
+        qDraftGraphNodes = (p.nodes || []).map((n) => n.id).join(", ");
+        qDraftGraphEdges = (p.edges || []).map((e) => `${e[0]}-${e[1]}`).join(", ");
+        qDraftGraphOrder = (p.expected_order || []).join(", ");
+      }
       if (Array.isArray(p.lines)) qDraftParsonsLines = p.lines.map((l) => `${"  ".repeat(l.indent || 0)}${l.text}`).join("\n");
       if (Array.isArray(p.distractors)) qDraftParsonsDistractors = p.distractors.join("\n");
       if (Array.isArray(p.buckets)) qDraftBuckets = p.buckets.join("\n");
@@ -37069,6 +38063,62 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
           }
         };
       }
+      if (qDraftType === "trace_table") {
+        const code2 = qDraftCode.replace(/\r\n/g, "\n").trimEnd();
+        const columns = qDraftTraceCols.split(",").map((s) => s.trim()).filter(Boolean);
+        const rows = qDraftTraceRows.split("\n").map((line) => line.trim()).filter(Boolean).map((line, rIdx) => {
+          const parts = line.split("|").map((s) => s.trim());
+          const label = parts[0] || `Step ${rIdx + 1}`;
+          const vals = (parts[1] || "").split(",").map((s) => s.trim());
+          const cells = {};
+          columns.forEach((col, cIdx) => {
+            cells[col] = vals[cIdx] ?? "";
+          });
+          const given = parts[2] ? parts[2].split(",").map((s) => s.trim()).filter((g2) => columns.includes(g2)) : void 0;
+          return { label, cells, ...given && given.length ? { given } : {} };
+        });
+        if (!code2 || columns.length === 0 || rows.length === 0) {
+          return { ok: false, error: "Trace Table needs code, comma-separated columns, and at least 1 row." };
+        }
+        return {
+          ok: true,
+          payload: { prompt, code: code2, code_lang: qDraftCodeLang.trim() || void 0, columns, rows, hint, explanation, ...extras }
+        };
+      }
+      if (qDraftType === "vulkan_barrier") {
+        return {
+          ok: true,
+          payload: {
+            prompt,
+            is_image: qDraftVkIsImage,
+            expected_src_stage: [qDraftVkSrcStage.trim() || "TRANSFER"],
+            expected_src_access: [qDraftVkSrcAccess.trim() || "TRANSFER_WRITE"],
+            expected_dst_stage: [qDraftVkDstStage.trim() || "FRAGMENT_SHADER"],
+            expected_dst_access: [qDraftVkDstAccess.trim() || "SHADER_SAMPLED_READ"],
+            expected_old_layout: qDraftVkIsImage ? qDraftVkOldLayout.trim() || void 0 : void 0,
+            expected_new_layout: qDraftVkIsImage ? qDraftVkNewLayout.trim() || void 0 : void 0,
+            hint,
+            explanation,
+            ...extras
+          }
+        };
+      }
+      if (qDraftType === "graph_traverse") {
+        const nodeIds = qDraftGraphNodes.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+        const nodes = nodeIds.map((id, i2) => {
+          const angle = i2 / Math.max(1, nodeIds.length) * Math.PI * 2 - Math.PI / 2;
+          return { id, x: Math.round(160 + Math.cos(angle) * 105), y: Math.round(92 + Math.sin(angle) * 64) };
+        });
+        const edges = qDraftGraphEdges.split(",").map((s) => s.trim().split("-").map((x) => x.trim())).filter((pair) => pair.length >= 2 && pair[0] && pair[1]).map((pair) => [pair[0], pair[1]]);
+        const expected_order = qDraftGraphOrder.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+        if (nodes.length < 2 || expected_order.length < 2) {
+          return { ok: false, error: "Graph Traversal needs at least 2 nodes and an expected order." };
+        }
+        return {
+          ok: true,
+          payload: { prompt, nodes, edges, expected_order, hint, explanation, ...extras }
+        };
+      }
       if (qDraftType === "true_false") {
         return {
           ok: true,
@@ -37107,7 +38157,9 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
       const code = qDraftCode.replace(/\r\n/g, "\n").trimEnd();
       const lines = code ? code.split("\n").length : 0;
       if (!code) return { ok: false, error: "Spot the Bug questions need a code snippet." };
-      if (qDraftBugLine < 1 || qDraftBugLine > lines) {
+      const validBugLines = qDraftBugLines.filter((n) => n >= 1 && n <= lines).sort((a2, b) => a2 - b);
+      const primaryBugLine = validBugLines[0] || qDraftBugLine;
+      if (primaryBugLine < 1 || primaryBugLine > lines) {
         return { ok: false, error: `Buggy line must be between 1 and ${lines}.` };
       }
       const reasons = qDraftReasons.split("\n").map((s) => s.trim()).filter(Boolean);
@@ -37118,11 +38170,14 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
           prompt,
           code,
           code_lang: qDraftCodeLang.trim() || void 0,
-          buggy_line: qDraftBugLine,
+          buggy_line: primaryBugLine,
+          buggy_lines: validBugLines.length > 1 ? validBugLines : void 0,
+          fixed_line: qDraftFixedLine.trim() || void 0,
           reasons: hasReasons ? reasons : void 0,
           correct_reason_index: hasReasons ? Math.max(0, Math.min(reasons.length - 1, qDraftReasonIdx)) : void 0,
           hint,
-          explanation
+          explanation,
+          ...extras
         }
       };
     };
@@ -37324,12 +38379,15 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
             { id: "predict_output", label: "Predict Output (Code)" },
             { id: "spot_bug", label: "Spot the Bug (Code)" },
             { id: "parsons", label: "Parsons Code (Order + Indent)" },
+            { id: "trace_table", label: "Trace Table (Code Execution)" },
             { id: "classify", label: "Classify into Buckets" },
             { id: "code_review", label: "Code Review (Git Diff)" },
             { id: "complexity", label: "Big-O Complexity" },
             { id: "bit_builder", label: "Bit Builder (Toggle Bits)" },
             { id: "code_cloze", label: "Code Cloze (Inline Code Blanks)" },
-            { id: "kata", label: "Code Kata (Write from Scratch)" }
+            { id: "kata", label: "Code Kata (Write from Scratch)" },
+            { id: "vulkan_barrier", label: "Vulkan Barrier (Sync)" },
+            { id: "graph_traverse", label: "Graph Traversal (SVG)" }
           ];
           body.innerHTML = `
           <div class="study-editor-head" style="margin-bottom:8px">
@@ -37372,7 +38430,7 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
             <span>Prompt</span>
             <textarea class="taro-input" rows="2" data-q-prompt>${escapeHtml(qDraftPrompt)}</textarea>
           </label>
-          ${qDraftType === "mcq" || qDraftType === "multi_mcq" || qDraftType === "predict_output" || qDraftType === "true_false" || qDraftType === "spot_bug" || qDraftType === "short_answer" || qDraftType === "numeric" || qDraftType === "code_review" || qDraftType === "complexity" ? `<div class="study-form-grid" style="margin-top:8px">
+          ${qDraftType === "mcq" || qDraftType === "multi_mcq" || qDraftType === "predict_output" || qDraftType === "true_false" || qDraftType === "spot_bug" || qDraftType === "trace_table" || qDraftType === "short_answer" || qDraftType === "numeric" || qDraftType === "code_review" || qDraftType === "complexity" ? `<div class="study-form-grid" style="margin-top:8px">
                   <label class="study-field">
                     <span>${qDraftType === "code_review" ? "Git diff (+ / - lines, required)" : `Code snippet ${qDraftType === "predict_output" || qDraftType === "spot_bug" ? "(required)" : "(optional)"}`}</span>
                     <textarea class="taro-input study-json-area" rows="4" data-q-code>${escapeHtml(qDraftCode)}</textarea>
@@ -37436,11 +38494,42 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
                  </div>` : ""}
           ${qDraftType === "match_pairs" ? `<label class="study-field" style="margin-top:8px"><span>Pairs (one per line: Left | Right)</span><textarea class="taro-input" rows="4" data-q-pairs>${escapeHtml(qDraftPairs)}</textarea></label>` : ""}
           ${qDraftType === "order_steps" ? `<label class="study-field" style="margin-top:8px"><span>Steps in correct order (one per line)</span><textarea class="taro-input" rows="4" data-q-steps>${escapeHtml(qDraftSteps)}</textarea></label>` : ""}
-          ${qDraftType === "spot_bug" ? `<div class="study-form-grid" style="margin-top:8px">
-                  <label class="study-field"><span>Buggy line number (1-based)</span><input type="number" class="taro-input" min="1" value="${qDraftBugLine}" data-q-bugline /></label>
+          ${qDraftType === "spot_bug" ? `${qDraftCode.trim() ? `<div class="study-field" style="margin-top:8px">
+                        <span>Click line(s) to mark as buggy (selected: ${qDraftBugLines.join(", ") || "none"})</span>
+                        <div class="study-spot-code">
+                          ${qDraftCode.replace(/\r\n/g, "\n").split("\n").map((lnText, lnIdx) => {
+            const ln2 = lnIdx + 1;
+            const sel = qDraftBugLines.includes(ln2);
+            return `<button type="button" class="study-code-line-btn${sel ? " is-selected is-correct" : ""}" data-ed-bugline="${ln2}">
+                                <span class="study-line-no">${ln2}</span>
+                                <code class="study-line-code">${escapeHtml(lnText || " ")}</code>
+                              </button>`;
+          }).join("")}
+                        </div>
+                      </div>` : ""}
+                <div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Fixed line (optional, shown on reveal)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftFixedLine)}" data-q-fixedline /></label>
                   <label class="study-field"><span>Optional reason choices (one per line)</span><textarea class="taro-input" rows="3" data-q-reasons>${escapeHtml(qDraftReasons)}</textarea></label>
                 </div>
                 <label class="study-field" style="margin-top:8px"><span>Correct reason number (1-based, if reasons set)</span><input type="number" class="taro-input" min="1" value="${qDraftReasonIdx + 1}" data-q-ridx /></label>` : ""}
+          ${qDraftType === "trace_table" ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Tracked columns (comma-separated, e.g. i, sum)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftTraceCols)}" data-q-tcols /></label>
+                </div>
+                <label class="study-field" style="margin-top:8px"><span>Rows (one per line: <code>Label | val1, val2 | optional given cols</code>)</span><textarea class="taro-input study-json-area" rows="4" data-q-trows>${escapeHtml(qDraftTraceRows)}</textarea></label>` : ""}
+          ${qDraftType === "vulkan_barrier" ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Expected srcStage</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVkSrcStage)}" data-q-vks /></label>
+                  <label class="study-field"><span>Expected srcAccess</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVkSrcAccess)}" data-q-vksa /></label>
+                  <label class="study-field"><span>Expected dstStage</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVkDstStage)}" data-q-vkd /></label>
+                  <label class="study-field"><span>Expected dstAccess</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVkDstAccess)}" data-q-vkda /></label>
+                  <label class="study-field"><span>Image barrier?</span><select class="taro-input" data-q-vkimg><option value="1" ${qDraftVkIsImage ? "selected" : ""}>Yes (include layouts)</option><option value="0" ${!qDraftVkIsImage ? "selected" : ""}>No (buffer/memory barrier)</option></select></label>
+                  ${qDraftVkIsImage ? `<label class="study-field"><span>oldLayout</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVkOldLayout)}" data-q-vkol /></label>
+                         <label class="study-field"><span>newLayout</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVkNewLayout)}" data-q-vknl /></label>` : ""}
+                </div>` : ""}
+          ${qDraftType === "graph_traverse" ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Nodes (comma-separated, e.g. A, B, C, D, E)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftGraphNodes)}" data-q-gnodes /></label>
+                  <label class="study-field"><span>Edges (e.g. A-B, A-C, B-D)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftGraphEdges)}" data-q-gedges /></label>
+                  <label class="study-field"><span>Expected traversal order (e.g. A, B, C, D, E)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftGraphOrder)}" data-q-gorder /></label>
+                </div>` : ""}
           <div class="study-form-grid" style="margin-top:8px">
             <label class="study-field"><span>Explanation</span><textarea class="taro-input" rows="2" data-q-expl>${escapeHtml(qDraftExplanation)}</textarea></label>
             <label class="study-field"><span>Hint (optional)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftHint)}" data-q-hint /></label>
@@ -37506,8 +38595,57 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
           body.querySelector("[data-q-steps]")?.addEventListener("input", (e) => {
             qDraftSteps = e.target.value;
           });
-          body.querySelector("[data-q-bugline]")?.addEventListener("input", (e) => {
-            qDraftBugLine = Math.max(1, Number(e.target.value) || 1);
+          body.querySelectorAll("[data-ed-bugline]").forEach((b) => {
+            b.addEventListener("click", () => {
+              const ln2 = Number(b.dataset.edBugline);
+              const set = new Set(qDraftBugLines);
+              if (set.has(ln2) && set.size > 1) set.delete(ln2);
+              else if (set.has(ln2)) set.delete(ln2);
+              else set.add(ln2);
+              qDraftBugLines = Array.from(set).sort((a2, b2) => a2 - b2);
+              qDraftBugLine = qDraftBugLines[0] || 1;
+              render3();
+            });
+          });
+          body.querySelector("[data-q-fixedline]")?.addEventListener("input", (e) => {
+            qDraftFixedLine = e.target.value;
+          });
+          body.querySelector("[data-q-tcols]")?.addEventListener("input", (e) => {
+            qDraftTraceCols = e.target.value;
+          });
+          body.querySelector("[data-q-trows]")?.addEventListener("input", (e) => {
+            qDraftTraceRows = e.target.value;
+          });
+          body.querySelector("[data-q-vks]")?.addEventListener("input", (e) => {
+            qDraftVkSrcStage = e.target.value;
+          });
+          body.querySelector("[data-q-vksa]")?.addEventListener("input", (e) => {
+            qDraftVkSrcAccess = e.target.value;
+          });
+          body.querySelector("[data-q-vkd]")?.addEventListener("input", (e) => {
+            qDraftVkDstStage = e.target.value;
+          });
+          body.querySelector("[data-q-vkda]")?.addEventListener("input", (e) => {
+            qDraftVkDstAccess = e.target.value;
+          });
+          body.querySelector("[data-q-vkimg]")?.addEventListener("change", (e) => {
+            qDraftVkIsImage = e.target.value === "1";
+            render3();
+          });
+          body.querySelector("[data-q-vkol]")?.addEventListener("input", (e) => {
+            qDraftVkOldLayout = e.target.value;
+          });
+          body.querySelector("[data-q-vknl]")?.addEventListener("input", (e) => {
+            qDraftVkNewLayout = e.target.value;
+          });
+          body.querySelector("[data-q-gnodes]")?.addEventListener("input", (e) => {
+            qDraftGraphNodes = e.target.value;
+          });
+          body.querySelector("[data-q-gedges]")?.addEventListener("input", (e) => {
+            qDraftGraphEdges = e.target.value;
+          });
+          body.querySelector("[data-q-gorder]")?.addEventListener("input", (e) => {
+            qDraftGraphOrder = e.target.value;
           });
           body.querySelector("[data-q-reasons]")?.addEventListener("input", (e) => {
             qDraftReasons = e.target.value;
@@ -37617,7 +38755,7 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
         } else {
           body.innerHTML = `
           <div class="study-editor-head" style="margin-bottom:8px">
-            <span class="taro-muted">All 15 interactive question types supported.</span>
+            <span class="taro-muted">All 20 interactive question types supported.</span>
             <div class="study-btn-group">
               <button type="button" class="taro-btn${bulkQuestionsMode ? " taro-btn-primary" : ""}" data-toggle-bulk-q>${bulkQuestionsMode ? "Standard list" : "Bulk difficulty & mastery"}</button>
               <button type="button" class="taro-btn" data-add-q>+ Add question</button>
