@@ -934,11 +934,14 @@ export function renderLessonEditorView(
   draft.glossary = draft.glossary || [];
   draft.linked_items = draft.linked_items || [];
   let workspaceItems: Array<{ id: string; title: string; kind: string }> = [];
-  let tab: 'notes' | 'flashcards' | 'questions' | 'glossary' = 'notes';
-  let previewNotes = false;
+  let tab: 'notes' | 'flashcards' | 'questions' | 'glossary' | 'details' = 'notes';
+  let notesView: 'write' | 'split' | 'preview' = 'split';
   let bulkQuestionsMode = false;
   let previewQuestion = false;
-  let editingQIdx: number | null = null;
+  let showAdvancedQ = false;
+  let qSearch = '';
+  let fcSearch = '';
+  let editingQIdx: number | null = draft.questions.length > 0 ? 0 : null;
   let qDraftType: QuestionType = 'mcq';
   let qDraftDifficulty: QuestionDifficulty = 'medium';
   let qDraftMasteryReps = '';
@@ -1421,27 +1424,40 @@ export function renderLessonEditorView(
 
   const render = () => {
     container.innerHTML = `
-      <div class="study-editor-shell">
-        <div class="study-editor-head">
-          <h2>Edit Lesson</h2>
+      <div class="study-editor-shell study-lesson-ed-shell">
+        <div class="study-editor-head study-lesson-ed-topbar">
+          <div class="study-lesson-ed-title-wrap">
+            <span class="study-badge">Lesson</span>
+            <input type="text" class="taro-input study-lesson-ed-title-inp" value="${escapeHtml(draft.title)}" placeholder="Lesson title" data-les-title />
+          </div>
           <div class="study-btn-group">
             <button type="button" class="taro-btn" data-close>Cancel</button>
             <button type="button" class="taro-btn taro-btn-primary" data-save-lesson>Save lesson</button>
           </div>
         </div>
 
-        <div class="taro-card study-editor-section">
-          <div class="study-form-grid">
-            <label class="study-field">
-              <span>Lesson title</span>
-              <input type="text" class="taro-input" value="${escapeHtml(draft.title)}" data-les-title />
-            </label>
-            <label class="study-field">
-              <span>Subtitle (optional)</span>
-              <input type="text" class="taro-input" value="${escapeHtml(draft.subtitle || '')}" data-les-sub />
-            </label>
-          </div>
-          <label class="study-field" style="margin-top:8px">
+        <div class="study-tabs">
+          <button type="button" class="study-tab${tab === 'notes' ? ' is-active' : ''}" data-ed-tab="notes">Cheat sheet</button>
+          <button type="button" class="study-tab${tab === 'questions' ? ' is-active' : ''}" data-ed-tab="questions">Questions (${draft.questions.length})</button>
+          <button type="button" class="study-tab${tab === 'flashcards' ? ' is-active' : ''}" data-ed-tab="flashcards">Flashcards (${draft.flashcards.length})</button>
+          <button type="button" class="study-tab${tab === 'glossary' ? ' is-active' : ''}" data-ed-tab="glossary">Glossary (${draft.glossary?.length || 0})</button>
+          <button type="button" class="study-tab${tab === 'details' ? ' is-active' : ''}" data-ed-tab="details">Details &amp; Links</button>
+        </div>
+
+        <div class="taro-card study-editor-section study-ed-body-card" data-tab-body></div>
+      </div>
+    `;
+
+    const body = container.querySelector<HTMLElement>('[data-tab-body]')!;
+
+    if (tab === 'details') {
+      body.innerHTML = `
+        <div class="study-form-grid">
+          <label class="study-field">
+            <span>Subtitle (optional)</span>
+            <input type="text" class="taro-input" placeholder="Short summary shown under the lesson title" value="${escapeHtml(draft.subtitle || '')}" data-les-sub />
+          </label>
+          <label class="study-field">
             <span>Lesson mastery speed (optional override)</span>
             <select class="taro-input" data-les-mastery-reps>
               <option value="" ${!draft.mastery_reps ? 'selected' : ''}>Use module default</option>
@@ -1453,78 +1469,108 @@ export function renderLessonEditorView(
                 .join('')}
             </select>
           </label>
+        </div>
+        ${
+          workspaceItems.length > 0
+            ? `<div class="study-field" style="margin-top:12px">
+                <span>Linked workspace items (Notes, Drive PDFs, Boards)</span>
+                <div class="study-linked-row">
+                  ${(draft.linked_items || [])
+                    .map(
+                      (li, liIdx) =>
+                        `<span class="study-pill">${escapeHtml(li.title)} <button type="button" class="study-ghost-btn" data-rm-link="${liIdx}">×</button></span>`
+                    )
+                    .join('')}
+                </div>
+                <select class="taro-input" data-add-link style="margin-top:6px">
+                  <option value="">+ Link a Note, Drive, or Board...</option>
+                  ${workspaceItems
+                    .filter((wi) => !(draft.linked_items || []).some((li) => li.itemId === wi.id))
+                    .map((wi) => `<option value="${escapeHtml(wi.id)}">${escapeHtml(wi.title)} (${escapeHtml(wi.kind)})</option>`)
+                    .join('')}
+                </select>
+              </div>`
+            : `<p class="taro-muted" style="margin-top:12px">No other workspace items available to link yet.</p>`
+        }
+      `;
+      body.querySelector<HTMLInputElement>('[data-les-sub]')?.addEventListener('input', (e) => {
+        draft.subtitle = (e.target as HTMLInputElement).value.trim() || undefined;
+      });
+      body.querySelector<HTMLSelectElement>('[data-les-mastery-reps]')?.addEventListener('change', (e) => {
+        const val = (e.target as HTMLSelectElement).value;
+        draft.mastery_reps = val ? Math.max(1, Math.min(6, Math.round(Number(val)))) : undefined;
+      });
+      body.querySelector<HTMLSelectElement>('[data-add-link]')?.addEventListener('change', (e) => {
+        const id = (e.target as HTMLSelectElement).value;
+        const found = workspaceItems.find((w) => w.id === id);
+        if (found) {
+          draft.linked_items = [...(draft.linked_items || []), { itemId: found.id, title: found.title, kind: found.kind }];
+          render();
+        }
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-rm-link]').forEach((b) => {
+        b.addEventListener('click', () => {
+          draft.linked_items = (draft.linked_items || []).filter((_, i) => i !== Number(b.dataset.rmLink));
+          render();
+        });
+      });
+    } else if (tab === 'notes') {
+      body.innerHTML = `
+        <div class="study-editor-head" style="margin-bottom:8px">
+          <span class="taro-muted" style="font-size:12px">Markdown, code blocks (<code>cpp {2,4-5}</code>, <code>tabs</code>, <code>stepper</code>), <code>$LaTeX$</code>, and <code>[[term|info]]</code> tooltips.</span>
+          <div class="study-seg-group">
+            <button type="button" class="study-seg-btn${notesView === 'write' ? ' is-active' : ''}" data-notes-view="write">Write</button>
+            <button type="button" class="study-seg-btn${notesView === 'split' ? ' is-active' : ''}" data-notes-view="split">Split</button>
+            <button type="button" class="study-seg-btn${notesView === 'preview' ? ' is-active' : ''}" data-notes-view="preview">Preview</button>
+          </div>
+        </div>
+        <div class="study-notes-split is-${notesView}">
           ${
-            workspaceItems.length > 0
-              ? `<div class="study-field" style="margin-top:8px">
-                  <span>Linked workspace items (Notes, Drive PDFs, Boards)</span>
-                  <div class="study-linked-row">
-                    ${(draft.linked_items || [])
-                      .map(
-                        (li, liIdx) =>
-                          `<span class="study-pill">${escapeHtml(li.title)} <button type="button" class="study-ghost-btn" data-rm-link="${liIdx}">×</button></span>`
-                      )
-                      .join('')}
-                  </div>
-                  <select class="taro-input" data-add-link style="margin-top:4px">
-                    <option value="">+ Link a Note, Drive, or Board...</option>
-                    ${workspaceItems
-                      .filter((wi) => !(draft.linked_items || []).some((li) => li.itemId === wi.id))
-                      .map((wi) => `<option value="${escapeHtml(wi.id)}">${escapeHtml(wi.title)} (${escapeHtml(wi.kind)})</option>`)
-                      .join('')}
-                  </select>
-                </div>`
+            notesView !== 'preview'
+              ? `<textarea class="taro-input study-json-area study-notes-ta" rows="16" placeholder="## Core Idea&#10;- Key point..." data-notes-md>${escapeHtml(draft.summary_md || '')}</textarea>`
+              : ''
+          }
+          ${
+            notesView !== 'write'
+              ? `<div class="study-notes-preview-pane study-prose" data-notes-live>${renderRichHtml(draft.summary_md || '*Nothing written yet.*', { inline: false, glossary: draft.glossary })}</div>`
               : ''
           }
         </div>
-
-        <div class="study-tabs">
-          <button type="button" class="study-tab${tab === 'notes' ? ' is-active' : ''}" data-ed-tab="notes">Cheat sheet</button>
-          <button type="button" class="study-tab${tab === 'flashcards' ? ' is-active' : ''}" data-ed-tab="flashcards">Flashcards (${draft.flashcards.length})</button>
-          <button type="button" class="study-tab${tab === 'questions' ? ' is-active' : ''}" data-ed-tab="questions">Questions (${draft.questions.length})</button>
-          <button type="button" class="study-tab${tab === 'glossary' ? ' is-active' : ''}" data-ed-tab="glossary">Glossary (${draft.glossary?.length || 0})</button>
-        </div>
-
-        <div class="taro-card study-editor-section" data-tab-body></div>
-      </div>
-    `;
-
-    const body = container.querySelector<HTMLElement>('[data-tab-body]')!;
-
-    if (tab === 'notes') {
-      body.innerHTML = `
-        <div class="study-editor-head" style="margin-bottom:8px">
-          <span class="taro-muted">Supports Markdown, code blocks, $LaTeX$, and [[term|info|syntax]] tooltips.</span>
-          <button type="button" class="taro-btn" data-toggle-prev>${previewNotes ? 'Edit Markdown' : 'Preview'}</button>
-        </div>
-        ${
-          previewNotes
-            ? `<div class="study-prose">${renderRichHtml(draft.summary_md || '*Nothing written yet.*', { inline: false, glossary: draft.glossary })}</div>`
-            : `<textarea class="taro-input study-json-area" rows="12" placeholder="## Core Idea&#10;- Key point..." data-notes-md>${escapeHtml(draft.summary_md || '')}</textarea>`
-        }
       `;
-      body.querySelector('[data-toggle-prev]')?.addEventListener('click', () => {
-        previewNotes = !previewNotes;
-        render();
+      body.querySelectorAll<HTMLButtonElement>('[data-notes-view]').forEach((b) => {
+        b.addEventListener('click', () => {
+          notesView = b.dataset.notesView as typeof notesView;
+          render();
+        });
       });
       body.querySelector<HTMLTextAreaElement>('[data-notes-md]')?.addEventListener('input', (e) => {
         draft.summary_md = (e.target as HTMLTextAreaElement).value;
+        const live = body.querySelector<HTMLElement>('[data-notes-live]');
+        if (live) {
+          live.innerHTML = renderRichHtml(draft.summary_md || '*Nothing written yet.*', { inline: false, glossary: draft.glossary });
+        }
       });
     } else if (tab === 'flashcards') {
+      const fcQuery = fcSearch.trim().toLowerCase();
+      const visibleCards = draft.flashcards
+        .map((fc, i) => ({ fc, i }))
+        .filter(({ fc }) => !fcQuery || `${fc.front} ${fc.back} ${fc.hint || ''}`.toLowerCase().includes(fcQuery));
       body.innerHTML = `
-        <div class="study-editor-head" style="margin-bottom:8px">
-          <span class="taro-muted">Front and back support Markdown, code, and maths.</span>
-          <button type="button" class="taro-btn" data-add-card>+ Add flashcard</button>
+        <div class="study-editor-head" style="margin-bottom:10px">
+          <input type="search" class="taro-input study-search-input" placeholder="Filter flashcards..." value="${escapeHtml(fcSearch)}" data-fc-search />
+          <button type="button" class="taro-btn taro-btn-primary" data-add-card>+ Add flashcard</button>
         </div>
         <div class="study-manage-list">
-          ${draft.flashcards
+          ${visibleCards
             .map(
-              (fc, i) => `<div class="study-card-edit-row">
+              ({ fc, i }) => `<div class="study-card-edit-row">
                 <div class="study-form-grid">
                   <label class="study-field"><span>Front #${i + 1}</span><textarea class="taro-input" rows="2" data-fc-front="${i}">${escapeHtml(fc.front)}</textarea></label>
                   <label class="study-field"><span>Back #${i + 1}</span><textarea class="taro-input" rows="2" data-fc-back="${i}">${escapeHtml(fc.back)}</textarea></label>
                 </div>
                 <div class="study-manage-row" style="margin-top:6px">
                   <input type="text" class="taro-input" placeholder="Optional hint" value="${escapeHtml(fc.hint || '')}" data-fc-hint="${i}" />
+                  <button type="button" class="taro-btn" data-fc-dup="${i}" title="Duplicate card">Copy</button>
                   <button type="button" class="taro-btn study-danger-btn" data-fc-del="${i}">Remove</button>
                 </div>
               </div>`
@@ -1532,6 +1578,12 @@ export function renderLessonEditorView(
             .join('')}
         </div>
       `;
+      body.querySelector<HTMLInputElement>('[data-fc-search]')?.addEventListener('input', (e) => {
+        fcSearch = (e.target as HTMLInputElement).value;
+        render();
+        const inp = body.querySelector<HTMLInputElement>('[data-fc-search]');
+        if (inp) { inp.focus(); inp.setSelectionRange(fcSearch.length, fcSearch.length); }
+      });
       body.querySelector('[data-add-card]')?.addEventListener('click', () => {
         const fc: StudyFlashcard = {
           id: makeId('fc'),
@@ -1544,6 +1596,19 @@ export function renderLessonEditorView(
         };
         draft.flashcards.push(fc);
         render();
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-fc-dup]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const idx = Number(el.dataset.fcDup);
+          const src = draft.flashcards[idx];
+          if (!src) return;
+          draft.flashcards.splice(idx + 1, 0, {
+            ...src,
+            id: makeId('fc'),
+            slug: `${src.slug}-copy-${draft.flashcards.length + 1}`,
+          });
+          render();
+        });
       });
       body.querySelectorAll<HTMLTextAreaElement>('[data-fc-front]').forEach((el) => {
         el.addEventListener('input', () => {
@@ -1612,7 +1677,61 @@ export function renderLessonEditorView(
         });
       });
     } else if (tab === 'questions') {
-      if (editingQIdx !== null) {
+      if (bulkQuestionsMode) {
+        body.innerHTML = `
+          <div class="study-editor-head" style="margin-bottom:8px">
+            <span class="taro-muted">Quickly tune difficulty and mastery reps across all questions.</span>
+            <div class="study-btn-group">
+              <button type="button" class="taro-btn taro-btn-primary" data-toggle-bulk-q>Back to split editor</button>
+            </div>
+          </div>
+          <div class="study-manage-list">
+            ${draft.questions
+              .map(
+                (q, i) => `<div class="study-manage-row">
+                  <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type)}</span>
+                  <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 80))}</span>
+                  <select class="taro-input study-move-unit-select" data-bulk-diff="${i}">
+                    <option value="easy" ${q.difficulty === 'easy' ? 'selected' : ''}>Easy</option>
+                    <option value="medium" ${q.difficulty === 'medium' ? 'selected' : ''}>Medium</option>
+                    <option value="hard" ${q.difficulty === 'hard' ? 'selected' : ''}>Hard</option>
+                  </select>
+                  <select class="taro-input study-move-unit-select" data-bulk-mreps="${i}">
+                    <option value="" ${!q.mastery_reps ? 'selected' : ''}>Auto reps</option>
+                    ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${q.mastery_reps === n ? 'selected' : ''}>${n}x</option>`).join('')}
+                  </select>
+                </div>`
+              )
+              .join('')}
+          </div>
+        `;
+        body.querySelector('[data-toggle-bulk-q]')?.addEventListener('click', () => {
+          bulkQuestionsMode = false;
+          render();
+        });
+        body.querySelectorAll<HTMLSelectElement>('[data-bulk-diff]').forEach((sel) => {
+          sel.addEventListener('change', () => {
+            const idx = Number(sel.dataset.bulkDiff);
+            if (draft.questions[idx]) draft.questions[idx].difficulty = sel.value as QuestionDifficulty;
+          });
+        });
+        body.querySelectorAll<HTMLSelectElement>('[data-bulk-mreps]').forEach((sel) => {
+          sel.addEventListener('change', () => {
+            const idx = Number(sel.dataset.bulkMreps);
+            if (draft.questions[idx]) {
+              draft.questions[idx].mastery_reps = sel.value ? Number(sel.value) : undefined;
+            }
+          });
+        });
+      } else {
+        if (editingQIdx === null && draft.questions.length > 0) {
+          editingQIdx = 0;
+          loadQuestionIntoForm(draft.questions[0]);
+        }
+        const ql = qSearch.trim().toLowerCase();
+        const visibleQs = draft.questions
+          .map((q, i) => ({ q, i }))
+          .filter(({ q }) => !ql || `${q.type} ${q.difficulty} ${q.payload.prompt}`.toLowerCase().includes(ql));
         const coreTypes: Array<{ id: QuestionType; label: string }> = [
           { id: 'mcq', label: 'Multiple Choice' },
           { id: 'multi_mcq', label: 'Multi-Select (All that apply)' },
@@ -1638,11 +1757,70 @@ export function renderLessonEditorView(
           { id: 'graph_traverse', label: 'Graph Traversal (SVG)' },
         ];
         body.innerHTML = `
+          <div class="study-q-split">
+            <aside class="study-q-sidebar">
+              <div class="study-btn-group">
+                <button type="button" class="taro-btn taro-btn-primary" data-add-q style="flex:1">+ New</button>
+                <button type="button" class="taro-btn" data-toggle-bulk-q ${draft.questions.length === 0 ? 'disabled' : ''}>Bulk</button>
+              </div>
+              <input type="search" class="taro-input" placeholder="Filter questions..." value="${escapeHtml(qSearch)}" data-q-search />
+              <div class="study-q-sidebar-list">
+                ${
+                  visibleQs.length === 0
+                    ? `<div class="taro-muted" style="font-size:12px;padding:8px 0">No questions yet. Click + New.</div>`
+                    : visibleQs
+                        .map(
+                          ({ q, i }) => `<button type="button" class="study-q-nav-item${editingQIdx === i ? ' is-active' : ''}" data-q-edit="${i}">
+                            <div class="study-q-nav-top">
+                              <span class="study-badge">#${i + 1}</span>
+                              <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type)}</span>
+                              <span class="study-badge ${q.difficulty === 'easy' ? 'is-good' : q.difficulty === 'hard' ? 'is-warn' : ''}">${escapeHtml(q.difficulty)}</span>
+                            </div>
+                            <div class="study-q-nav-prompt">${escapeHtml(q.payload.prompt.slice(0, 90))}</div>
+                          </button>`
+                        )
+                        .join('')
+                }
+              </div>
+            </aside>
+            <div class="study-q-detail-pane" data-q-detail></div>
+          </div>
+        `;
+
+        body.querySelector<HTMLInputElement>('[data-q-search]')?.addEventListener('input', (e) => {
+          qSearch = (e.target as HTMLInputElement).value;
+          render();
+          const inp = body.querySelector<HTMLInputElement>('[data-q-search]');
+          if (inp) { inp.focus(); inp.setSelectionRange(qSearch.length, qSearch.length); }
+        });
+        body.querySelector('[data-toggle-bulk-q]')?.addEventListener('click', () => {
+          bulkQuestionsMode = true;
+          render();
+        });
+        body.querySelector('[data-add-q]')?.addEventListener('click', () => {
+          loadQuestionIntoForm(null);
+          render();
+        });
+        body.querySelectorAll<HTMLButtonElement>('[data-q-edit]').forEach((b) => {
+          b.addEventListener('click', () => {
+            const i = Number(b.dataset.qEdit);
+            editingQIdx = i;
+            loadQuestionIntoForm(draft.questions[i]);
+            render();
+          });
+        });
+
+        const detail = body.querySelector<HTMLElement>('[data-q-detail]')!;
+        if (editingQIdx === null) {
+          detail.innerHTML = `<div class="taro-muted" style="text-align:center;padding:36px 12px">Select a question on the left or click <strong>+ New</strong> to create one.</div>`;
+        } else {
+        detail.innerHTML = `
           <div class="study-editor-head" style="margin-bottom:8px">
-            <strong>${editingQIdx === -1 ? 'New question' : `Edit question #${editingQIdx + 1}`}</strong>
+            <strong>${editingQIdx === -1 ? 'New question' : `Question #${editingQIdx + 1}`}</strong>
             <div class="study-btn-group">
               <button type="button" class="taro-btn" data-q-preview>${previewQuestion ? 'Hide preview' : 'Preview'}</button>
-              <button type="button" class="taro-btn" data-q-cancel>Back to list</button>
+              ${editingQIdx >= 0 ? `<button type="button" class="taro-btn" data-q-dup>Duplicate</button>` : ''}
+              ${editingQIdx >= 0 ? `<button type="button" class="taro-btn study-danger-btn" data-q-del-cur>Delete</button>` : ''}
             </div>
           </div>
           ${
@@ -1882,23 +2060,42 @@ export function renderLessonEditorView(
             <label class="study-field"><span>Explanation</span><textarea class="taro-input" rows="2" data-q-expl>${escapeHtml(qDraftExplanation)}</textarea></label>
             <label class="study-field"><span>Hint (optional)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftHint)}" data-q-hint /></label>
           </div>
-          <label class="study-field" style="margin-top:8px"><span>Worked solution steps (optional, one per line)</span><textarea class="taro-input" rows="2" data-q-sol-steps>${escapeHtml(qDraftSolutionSteps)}</textarea></label>
+          <div style="margin-top:8px">
+            <button type="button" class="study-ghost-btn" data-toggle-adv-q>${showAdvancedQ ? 'Hide worked steps ▲' : 'Add worked solution steps ▼'}</button>
+            ${
+              showAdvancedQ
+                ? `<label class="study-field" style="margin-top:6px"><span>Worked solution steps (optional, one per line)</span><textarea class="taro-input" rows="3" data-q-sol-steps>${escapeHtml(qDraftSolutionSteps)}</textarea></label>`
+                : ''
+            }
+          </div>
           <div class="study-row-end" style="margin-top:12px">
-            <button type="button" class="taro-btn" data-q-cancel-2>Cancel</button>
-            <button type="button" class="taro-btn taro-btn-primary" data-q-save>Save question</button>
+            <button type="button" class="taro-btn taro-btn-primary" data-q-save>${editingQIdx === -1 ? 'Add question' : 'Apply changes'}</button>
           </div>
         `;
 
-        body.querySelector('[data-q-preview]')?.addEventListener('click', () => {
+        detail.querySelector('[data-toggle-adv-q]')?.addEventListener('click', () => {
+          showAdvancedQ = !showAdvancedQ;
+          render();
+        });
+        detail.querySelector('[data-q-dup]')?.addEventListener('click', () => {
+          if (editingQIdx === null || editingQIdx < 0 || !draft.questions[editingQIdx]) return;
+          const copy = JSON.parse(JSON.stringify(draft.questions[editingQIdx])) as StudyQuestion;
+          copy.id = makeId('q');
+          copy.slug = `${copy.slug}-copy-${draft.questions.length + 1}`;
+          draft.questions.splice(editingQIdx + 1, 0, copy);
+          editingQIdx += 1;
+          loadQuestionIntoForm(copy);
+          render();
+        });
+        detail.querySelector('[data-q-del-cur]')?.addEventListener('click', () => {
+          if (editingQIdx === null || editingQIdx < 0) return;
+          draft.questions.splice(editingQIdx, 1);
+          editingQIdx = draft.questions.length > 0 ? Math.min(editingQIdx, draft.questions.length - 1) : null;
+          if (editingQIdx !== null) loadQuestionIntoForm(draft.questions[editingQIdx]);
+          render();
+        });
+        detail.querySelector('[data-q-preview]')?.addEventListener('click', () => {
           previewQuestion = !previewQuestion;
-          render();
-        });
-        body.querySelector('[data-q-cancel]')?.addEventListener('click', () => {
-          editingQIdx = null;
-          render();
-        });
-        body.querySelector('[data-q-cancel-2]')?.addEventListener('click', () => {
-          editingQIdx = null;
           render();
         });
         body.querySelector<HTMLSelectElement>('[data-q-type]')?.addEventListener('change', (e) => {
@@ -2069,6 +2266,8 @@ export function renderLessonEditorView(
               position: draft.questions.length,
               payload: built.payload,
             });
+            editingQIdx = draft.questions.length - 1;
+            loadQuestionIntoForm(draft.questions[editingQIdx]);
           } else if (editingQIdx !== null && draft.questions[editingQIdx]) {
             const prev = draft.questions[editingQIdx];
             draft.questions[editingQIdx] = {
@@ -2079,83 +2278,10 @@ export function renderLessonEditorView(
               payload: built.payload,
             };
           }
-          editingQIdx = null;
+          await taro.ui.toast('Question updated', 'success');
           render();
         });
-      } else {
-        body.innerHTML = `
-          <div class="study-editor-head" style="margin-bottom:8px">
-            <span class="taro-muted">All 20 interactive question types supported.</span>
-            <div class="study-btn-group">
-              <button type="button" class="taro-btn${bulkQuestionsMode ? ' taro-btn-primary' : ''}" data-toggle-bulk-q>${bulkQuestionsMode ? 'Standard list' : 'Bulk difficulty & mastery'}</button>
-              <button type="button" class="taro-btn" data-add-q>+ Add question</button>
-            </div>
-          </div>
-          <div class="study-manage-list">
-            ${draft.questions
-              .map(
-                (q, i) =>
-                  bulkQuestionsMode
-                    ? `<div class="study-manage-row">
-                        <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type)}</span>
-                        <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 75))}</span>
-                        <select class="taro-input study-move-unit-select" data-bulk-diff="${i}">
-                          <option value="easy" ${q.difficulty === 'easy' ? 'selected' : ''}>Easy</option>
-                          <option value="medium" ${q.difficulty === 'medium' ? 'selected' : ''}>Medium</option>
-                          <option value="hard" ${q.difficulty === 'hard' ? 'selected' : ''}>Hard</option>
-                        </select>
-                        <select class="taro-input study-move-unit-select" data-bulk-mreps="${i}">
-                          <option value="" ${!q.mastery_reps ? 'selected' : ''}>Auto reps</option>
-                          ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${q.mastery_reps === n ? 'selected' : ''}>${n}x</option>`).join('')}
-                        </select>
-                      </div>`
-                    : `<div class="study-manage-row">
-                        <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type.replace('_', ' '))}</span>
-                        <span class="study-badge ${q.difficulty === 'easy' ? 'is-good' : q.difficulty === 'hard' ? 'is-warn' : ''}">${escapeHtml(q.difficulty)}${q.mastery_reps ? ` · ${q.mastery_reps}x` : ''}</span>
-                        <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 100))}</span>
-                        <button type="button" class="taro-btn" data-q-edit="${i}">Edit</button>
-                        <button type="button" class="taro-btn study-danger-btn" data-q-del="${i}">Remove</button>
-                      </div>`
-              )
-              .join('')}
-          </div>
-        `;
-        body.querySelector('[data-toggle-bulk-q]')?.addEventListener('click', () => {
-          bulkQuestionsMode = !bulkQuestionsMode;
-          render();
-        });
-        body.querySelectorAll<HTMLSelectElement>('[data-bulk-diff]').forEach((sel) => {
-          sel.addEventListener('change', () => {
-            const idx = Number(sel.dataset.bulkDiff);
-            if (draft.questions[idx]) draft.questions[idx].difficulty = sel.value as QuestionDifficulty;
-          });
-        });
-        body.querySelectorAll<HTMLSelectElement>('[data-bulk-mreps]').forEach((sel) => {
-          sel.addEventListener('change', () => {
-            const idx = Number(sel.dataset.bulkMreps);
-            if (draft.questions[idx]) {
-              draft.questions[idx].mastery_reps = sel.value ? Number(sel.value) : undefined;
-            }
-          });
-        });
-        body.querySelector('[data-add-q]')?.addEventListener('click', () => {
-          loadQuestionIntoForm(null);
-          render();
-        });
-        body.querySelectorAll<HTMLButtonElement>('[data-q-edit]').forEach((b) => {
-          b.addEventListener('click', () => {
-            const i = Number(b.dataset.qEdit);
-            editingQIdx = i;
-            loadQuestionIntoForm(draft.questions[i]);
-            render();
-          });
-        });
-        body.querySelectorAll<HTMLButtonElement>('[data-q-del]').forEach((b) => {
-          b.addEventListener('click', () => {
-            draft.questions.splice(Number(b.dataset.qDel), 1);
-            render();
-          });
-        });
+        }
       }
     }
 
@@ -2168,31 +2294,12 @@ export function renderLessonEditorView(
     container.querySelector<HTMLInputElement>('[data-les-title]')?.addEventListener('input', (e) => {
       draft.title = (e.target as HTMLInputElement).value;
     });
-    container.querySelector<HTMLInputElement>('[data-les-sub]')?.addEventListener('input', (e) => {
-      draft.subtitle = (e.target as HTMLInputElement).value.trim() || undefined;
-    });
-    container.querySelector<HTMLSelectElement>('[data-les-mastery-reps]')?.addEventListener('change', (e) => {
-      const val = (e.target as HTMLSelectElement).value;
-      draft.mastery_reps = val ? Math.max(1, Math.min(6, Math.round(Number(val)))) : undefined;
-    });
-    container.querySelector<HTMLSelectElement>('[data-add-link]')?.addEventListener('change', (e) => {
-      const id = (e.target as HTMLSelectElement).value;
-      const found = workspaceItems.find((w) => w.id === id);
-      if (found) {
-        draft.linked_items = [...(draft.linked_items || []), { itemId: found.id, title: found.title, kind: found.kind }];
-        render();
-      }
-    });
-    container.querySelectorAll<HTMLButtonElement>('[data-rm-link]').forEach((b) => {
-      b.addEventListener('click', () => {
-        draft.linked_items = (draft.linked_items || []).filter((_, i) => i !== Number(b.dataset.rmLink));
-        render();
-      });
-    });
     container.querySelectorAll<HTMLButtonElement>('[data-ed-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         tab = btn.dataset.edTab as typeof tab;
-        editingQIdx = null;
+        if (tab === 'questions' && editingQIdx !== null && editingQIdx >= 0 && draft.questions[editingQIdx]) {
+          loadQuestionIntoForm(draft.questions[editingQIdx]);
+        }
         render();
       });
     });

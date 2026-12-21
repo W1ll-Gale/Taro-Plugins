@@ -38410,10 +38410,13 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
     draft.linked_items = draft.linked_items || [];
     let workspaceItems = [];
     let tab = "notes";
-    let previewNotes = false;
+    let notesView = "split";
     let bulkQuestionsMode = false;
     let previewQuestion = false;
-    let editingQIdx = null;
+    let showAdvancedQ = false;
+    let qSearch = "";
+    let fcSearch = "";
+    let editingQIdx = draft.questions.length > 0 ? 0 : null;
     let qDraftType = "mcq";
     let qDraftDifficulty = "medium";
     let qDraftMasteryReps = "";
@@ -38852,96 +38855,142 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
     };
     const render3 = () => {
       container.innerHTML = `
-      <div class="study-editor-shell">
-        <div class="study-editor-head">
-          <h2>Edit Lesson</h2>
+      <div class="study-editor-shell study-lesson-ed-shell">
+        <div class="study-editor-head study-lesson-ed-topbar">
+          <div class="study-lesson-ed-title-wrap">
+            <span class="study-badge">Lesson</span>
+            <input type="text" class="taro-input study-lesson-ed-title-inp" value="${escapeHtml(draft.title)}" placeholder="Lesson title" data-les-title />
+          </div>
           <div class="study-btn-group">
             <button type="button" class="taro-btn" data-close>Cancel</button>
             <button type="button" class="taro-btn taro-btn-primary" data-save-lesson>Save lesson</button>
           </div>
         </div>
 
-        <div class="taro-card study-editor-section">
-          <div class="study-form-grid">
-            <label class="study-field">
-              <span>Lesson title</span>
-              <input type="text" class="taro-input" value="${escapeHtml(draft.title)}" data-les-title />
-            </label>
-            <label class="study-field">
-              <span>Subtitle (optional)</span>
-              <input type="text" class="taro-input" value="${escapeHtml(draft.subtitle || "")}" data-les-sub />
-            </label>
-          </div>
-          <label class="study-field" style="margin-top:8px">
+        <div class="study-tabs">
+          <button type="button" class="study-tab${tab === "notes" ? " is-active" : ""}" data-ed-tab="notes">Cheat sheet</button>
+          <button type="button" class="study-tab${tab === "questions" ? " is-active" : ""}" data-ed-tab="questions">Questions (${draft.questions.length})</button>
+          <button type="button" class="study-tab${tab === "flashcards" ? " is-active" : ""}" data-ed-tab="flashcards">Flashcards (${draft.flashcards.length})</button>
+          <button type="button" class="study-tab${tab === "glossary" ? " is-active" : ""}" data-ed-tab="glossary">Glossary (${draft.glossary?.length || 0})</button>
+          <button type="button" class="study-tab${tab === "details" ? " is-active" : ""}" data-ed-tab="details">Details &amp; Links</button>
+        </div>
+
+        <div class="taro-card study-editor-section study-ed-body-card" data-tab-body></div>
+      </div>
+    `;
+      const body = container.querySelector("[data-tab-body]");
+      if (tab === "details") {
+        body.innerHTML = `
+        <div class="study-form-grid">
+          <label class="study-field">
+            <span>Subtitle (optional)</span>
+            <input type="text" class="taro-input" placeholder="Short summary shown under the lesson title" value="${escapeHtml(draft.subtitle || "")}" data-les-sub />
+          </label>
+          <label class="study-field">
             <span>Lesson mastery speed (optional override)</span>
             <select class="taro-input" data-les-mastery-reps>
               <option value="" ${!draft.mastery_reps ? "selected" : ""}>Use module default</option>
               ${[1, 2, 3, 4, 5, 6].map(
-        (n) => `<option value="${n}" ${draft.mastery_reps === n ? "selected" : ""}>${n} clean correct answer${n === 1 ? "" : "s"} to master</option>`
-      ).join("")}
+          (n) => `<option value="${n}" ${draft.mastery_reps === n ? "selected" : ""}>${n} clean correct answer${n === 1 ? "" : "s"} to master</option>`
+        ).join("")}
             </select>
           </label>
-          ${workspaceItems.length > 0 ? `<div class="study-field" style="margin-top:8px">
-                  <span>Linked workspace items (Notes, Drive PDFs, Boards)</span>
-                  <div class="study-linked-row">
-                    ${(draft.linked_items || []).map(
-        (li, liIdx) => `<span class="study-pill">${escapeHtml(li.title)} <button type="button" class="study-ghost-btn" data-rm-link="${liIdx}">×</button></span>`
-      ).join("")}
-                  </div>
-                  <select class="taro-input" data-add-link style="margin-top:4px">
-                    <option value="">+ Link a Note, Drive, or Board...</option>
-                    ${workspaceItems.filter((wi) => !(draft.linked_items || []).some((li) => li.itemId === wi.id)).map((wi) => `<option value="${escapeHtml(wi.id)}">${escapeHtml(wi.title)} (${escapeHtml(wi.kind)})</option>`).join("")}
-                  </select>
-                </div>` : ""}
         </div>
-
-        <div class="study-tabs">
-          <button type="button" class="study-tab${tab === "notes" ? " is-active" : ""}" data-ed-tab="notes">Cheat sheet</button>
-          <button type="button" class="study-tab${tab === "flashcards" ? " is-active" : ""}" data-ed-tab="flashcards">Flashcards (${draft.flashcards.length})</button>
-          <button type="button" class="study-tab${tab === "questions" ? " is-active" : ""}" data-ed-tab="questions">Questions (${draft.questions.length})</button>
-          <button type="button" class="study-tab${tab === "glossary" ? " is-active" : ""}" data-ed-tab="glossary">Glossary (${draft.glossary?.length || 0})</button>
-        </div>
-
-        <div class="taro-card study-editor-section" data-tab-body></div>
-      </div>
-    `;
-      const body = container.querySelector("[data-tab-body]");
-      if (tab === "notes") {
+        ${workspaceItems.length > 0 ? `<div class="study-field" style="margin-top:12px">
+                <span>Linked workspace items (Notes, Drive PDFs, Boards)</span>
+                <div class="study-linked-row">
+                  ${(draft.linked_items || []).map(
+          (li, liIdx) => `<span class="study-pill">${escapeHtml(li.title)} <button type="button" class="study-ghost-btn" data-rm-link="${liIdx}">×</button></span>`
+        ).join("")}
+                </div>
+                <select class="taro-input" data-add-link style="margin-top:6px">
+                  <option value="">+ Link a Note, Drive, or Board...</option>
+                  ${workspaceItems.filter((wi) => !(draft.linked_items || []).some((li) => li.itemId === wi.id)).map((wi) => `<option value="${escapeHtml(wi.id)}">${escapeHtml(wi.title)} (${escapeHtml(wi.kind)})</option>`).join("")}
+                </select>
+              </div>` : `<p class="taro-muted" style="margin-top:12px">No other workspace items available to link yet.</p>`}
+      `;
+        body.querySelector("[data-les-sub]")?.addEventListener("input", (e) => {
+          draft.subtitle = e.target.value.trim() || void 0;
+        });
+        body.querySelector("[data-les-mastery-reps]")?.addEventListener("change", (e) => {
+          const val = e.target.value;
+          draft.mastery_reps = val ? Math.max(1, Math.min(6, Math.round(Number(val)))) : void 0;
+        });
+        body.querySelector("[data-add-link]")?.addEventListener("change", (e) => {
+          const id = e.target.value;
+          const found = workspaceItems.find((w) => w.id === id);
+          if (found) {
+            draft.linked_items = [...draft.linked_items || [], { itemId: found.id, title: found.title, kind: found.kind }];
+            render3();
+          }
+        });
+        body.querySelectorAll("[data-rm-link]").forEach((b) => {
+          b.addEventListener("click", () => {
+            draft.linked_items = (draft.linked_items || []).filter((_2, i2) => i2 !== Number(b.dataset.rmLink));
+            render3();
+          });
+        });
+      } else if (tab === "notes") {
         body.innerHTML = `
         <div class="study-editor-head" style="margin-bottom:8px">
-          <span class="taro-muted">Supports Markdown, code blocks, $LaTeX$, and [[term|info|syntax]] tooltips.</span>
-          <button type="button" class="taro-btn" data-toggle-prev>${previewNotes ? "Edit Markdown" : "Preview"}</button>
+          <span class="taro-muted" style="font-size:12px">Markdown, code blocks (<code>cpp {2,4-5}</code>, <code>tabs</code>, <code>stepper</code>), <code>$LaTeX$</code>, and <code>[[term|info]]</code> tooltips.</span>
+          <div class="study-seg-group">
+            <button type="button" class="study-seg-btn${notesView === "write" ? " is-active" : ""}" data-notes-view="write">Write</button>
+            <button type="button" class="study-seg-btn${notesView === "split" ? " is-active" : ""}" data-notes-view="split">Split</button>
+            <button type="button" class="study-seg-btn${notesView === "preview" ? " is-active" : ""}" data-notes-view="preview">Preview</button>
+          </div>
         </div>
-        ${previewNotes ? `<div class="study-prose">${renderRichHtml(draft.summary_md || "*Nothing written yet.*", { inline: false, glossary: draft.glossary })}</div>` : `<textarea class="taro-input study-json-area" rows="12" placeholder="## Core Idea&#10;- Key point..." data-notes-md>${escapeHtml(draft.summary_md || "")}</textarea>`}
+        <div class="study-notes-split is-${notesView}">
+          ${notesView !== "preview" ? `<textarea class="taro-input study-json-area study-notes-ta" rows="16" placeholder="## Core Idea&#10;- Key point..." data-notes-md>${escapeHtml(draft.summary_md || "")}</textarea>` : ""}
+          ${notesView !== "write" ? `<div class="study-notes-preview-pane study-prose" data-notes-live>${renderRichHtml(draft.summary_md || "*Nothing written yet.*", { inline: false, glossary: draft.glossary })}</div>` : ""}
+        </div>
       `;
-        body.querySelector("[data-toggle-prev]")?.addEventListener("click", () => {
-          previewNotes = !previewNotes;
-          render3();
+        body.querySelectorAll("[data-notes-view]").forEach((b) => {
+          b.addEventListener("click", () => {
+            notesView = b.dataset.notesView;
+            render3();
+          });
         });
         body.querySelector("[data-notes-md]")?.addEventListener("input", (e) => {
           draft.summary_md = e.target.value;
+          const live = body.querySelector("[data-notes-live]");
+          if (live) {
+            live.innerHTML = renderRichHtml(draft.summary_md || "*Nothing written yet.*", { inline: false, glossary: draft.glossary });
+          }
         });
       } else if (tab === "flashcards") {
+        const fcQuery = fcSearch.trim().toLowerCase();
+        const visibleCards = draft.flashcards.map((fc, i2) => ({ fc, i: i2 })).filter(({ fc }) => !fcQuery || `${fc.front} ${fc.back} ${fc.hint || ""}`.toLowerCase().includes(fcQuery));
         body.innerHTML = `
-        <div class="study-editor-head" style="margin-bottom:8px">
-          <span class="taro-muted">Front and back support Markdown, code, and maths.</span>
-          <button type="button" class="taro-btn" data-add-card>+ Add flashcard</button>
+        <div class="study-editor-head" style="margin-bottom:10px">
+          <input type="search" class="taro-input study-search-input" placeholder="Filter flashcards..." value="${escapeHtml(fcSearch)}" data-fc-search />
+          <button type="button" class="taro-btn taro-btn-primary" data-add-card>+ Add flashcard</button>
         </div>
         <div class="study-manage-list">
-          ${draft.flashcards.map(
-          (fc, i2) => `<div class="study-card-edit-row">
+          ${visibleCards.map(
+          ({ fc, i: i2 }) => `<div class="study-card-edit-row">
                 <div class="study-form-grid">
                   <label class="study-field"><span>Front #${i2 + 1}</span><textarea class="taro-input" rows="2" data-fc-front="${i2}">${escapeHtml(fc.front)}</textarea></label>
                   <label class="study-field"><span>Back #${i2 + 1}</span><textarea class="taro-input" rows="2" data-fc-back="${i2}">${escapeHtml(fc.back)}</textarea></label>
                 </div>
                 <div class="study-manage-row" style="margin-top:6px">
                   <input type="text" class="taro-input" placeholder="Optional hint" value="${escapeHtml(fc.hint || "")}" data-fc-hint="${i2}" />
+                  <button type="button" class="taro-btn" data-fc-dup="${i2}" title="Duplicate card">Copy</button>
                   <button type="button" class="taro-btn study-danger-btn" data-fc-del="${i2}">Remove</button>
                 </div>
               </div>`
         ).join("")}
         </div>
       `;
+        body.querySelector("[data-fc-search]")?.addEventListener("input", (e) => {
+          fcSearch = e.target.value;
+          render3();
+          const inp = body.querySelector("[data-fc-search]");
+          if (inp) {
+            inp.focus();
+            inp.setSelectionRange(fcSearch.length, fcSearch.length);
+          }
+        });
         body.querySelector("[data-add-card]")?.addEventListener("click", () => {
           const fc = {
             id: makeId("fc"),
@@ -38954,6 +39003,19 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
           };
           draft.flashcards.push(fc);
           render3();
+        });
+        body.querySelectorAll("[data-fc-dup]").forEach((el) => {
+          el.addEventListener("click", () => {
+            const idx = Number(el.dataset.fcDup);
+            const src = draft.flashcards[idx];
+            if (!src) return;
+            draft.flashcards.splice(idx + 1, 0, {
+              ...src,
+              id: makeId("fc"),
+              slug: `${src.slug}-copy-${draft.flashcards.length + 1}`
+            });
+            render3();
+          });
         });
         body.querySelectorAll("[data-fc-front]").forEach((el) => {
           el.addEventListener("input", () => {
@@ -39020,7 +39082,57 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
           });
         });
       } else if (tab === "questions") {
-        if (editingQIdx !== null) {
+        if (bulkQuestionsMode) {
+          body.innerHTML = `
+          <div class="study-editor-head" style="margin-bottom:8px">
+            <span class="taro-muted">Quickly tune difficulty and mastery reps across all questions.</span>
+            <div class="study-btn-group">
+              <button type="button" class="taro-btn taro-btn-primary" data-toggle-bulk-q>Back to split editor</button>
+            </div>
+          </div>
+          <div class="study-manage-list">
+            ${draft.questions.map(
+            (q, i2) => `<div class="study-manage-row">
+                  <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type)}</span>
+                  <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 80))}</span>
+                  <select class="taro-input study-move-unit-select" data-bulk-diff="${i2}">
+                    <option value="easy" ${q.difficulty === "easy" ? "selected" : ""}>Easy</option>
+                    <option value="medium" ${q.difficulty === "medium" ? "selected" : ""}>Medium</option>
+                    <option value="hard" ${q.difficulty === "hard" ? "selected" : ""}>Hard</option>
+                  </select>
+                  <select class="taro-input study-move-unit-select" data-bulk-mreps="${i2}">
+                    <option value="" ${!q.mastery_reps ? "selected" : ""}>Auto reps</option>
+                    ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${q.mastery_reps === n ? "selected" : ""}>${n}x</option>`).join("")}
+                  </select>
+                </div>`
+          ).join("")}
+          </div>
+        `;
+          body.querySelector("[data-toggle-bulk-q]")?.addEventListener("click", () => {
+            bulkQuestionsMode = false;
+            render3();
+          });
+          body.querySelectorAll("[data-bulk-diff]").forEach((sel) => {
+            sel.addEventListener("change", () => {
+              const idx = Number(sel.dataset.bulkDiff);
+              if (draft.questions[idx]) draft.questions[idx].difficulty = sel.value;
+            });
+          });
+          body.querySelectorAll("[data-bulk-mreps]").forEach((sel) => {
+            sel.addEventListener("change", () => {
+              const idx = Number(sel.dataset.bulkMreps);
+              if (draft.questions[idx]) {
+                draft.questions[idx].mastery_reps = sel.value ? Number(sel.value) : void 0;
+              }
+            });
+          });
+        } else {
+          if (editingQIdx === null && draft.questions.length > 0) {
+            editingQIdx = 0;
+            loadQuestionIntoForm(draft.questions[0]);
+          }
+          const ql = qSearch.trim().toLowerCase();
+          const visibleQs = draft.questions.map((q, i2) => ({ q, i: i2 })).filter(({ q }) => !ql || `${q.type} ${q.difficulty} ${q.payload.prompt}`.toLowerCase().includes(ql));
           const coreTypes = [
             { id: "mcq", label: "Multiple Choice" },
             { id: "multi_mcq", label: "Multi-Select (All that apply)" },
@@ -39046,11 +39158,65 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
             { id: "graph_traverse", label: "Graph Traversal (SVG)" }
           ];
           body.innerHTML = `
+          <div class="study-q-split">
+            <aside class="study-q-sidebar">
+              <div class="study-btn-group">
+                <button type="button" class="taro-btn taro-btn-primary" data-add-q style="flex:1">+ New</button>
+                <button type="button" class="taro-btn" data-toggle-bulk-q ${draft.questions.length === 0 ? "disabled" : ""}>Bulk</button>
+              </div>
+              <input type="search" class="taro-input" placeholder="Filter questions..." value="${escapeHtml(qSearch)}" data-q-search />
+              <div class="study-q-sidebar-list">
+                ${visibleQs.length === 0 ? `<div class="taro-muted" style="font-size:12px;padding:8px 0">No questions yet. Click + New.</div>` : visibleQs.map(
+            ({ q, i: i2 }) => `<button type="button" class="study-q-nav-item${editingQIdx === i2 ? " is-active" : ""}" data-q-edit="${i2}">
+                            <div class="study-q-nav-top">
+                              <span class="study-badge">#${i2 + 1}</span>
+                              <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type)}</span>
+                              <span class="study-badge ${q.difficulty === "easy" ? "is-good" : q.difficulty === "hard" ? "is-warn" : ""}">${escapeHtml(q.difficulty)}</span>
+                            </div>
+                            <div class="study-q-nav-prompt">${escapeHtml(q.payload.prompt.slice(0, 90))}</div>
+                          </button>`
+          ).join("")}
+              </div>
+            </aside>
+            <div class="study-q-detail-pane" data-q-detail></div>
+          </div>
+        `;
+          body.querySelector("[data-q-search]")?.addEventListener("input", (e) => {
+            qSearch = e.target.value;
+            render3();
+            const inp = body.querySelector("[data-q-search]");
+            if (inp) {
+              inp.focus();
+              inp.setSelectionRange(qSearch.length, qSearch.length);
+            }
+          });
+          body.querySelector("[data-toggle-bulk-q]")?.addEventListener("click", () => {
+            bulkQuestionsMode = true;
+            render3();
+          });
+          body.querySelector("[data-add-q]")?.addEventListener("click", () => {
+            loadQuestionIntoForm(null);
+            render3();
+          });
+          body.querySelectorAll("[data-q-edit]").forEach((b) => {
+            b.addEventListener("click", () => {
+              const i2 = Number(b.dataset.qEdit);
+              editingQIdx = i2;
+              loadQuestionIntoForm(draft.questions[i2]);
+              render3();
+            });
+          });
+          const detail = body.querySelector("[data-q-detail]");
+          if (editingQIdx === null) {
+            detail.innerHTML = `<div class="taro-muted" style="text-align:center;padding:36px 12px">Select a question on the left or click <strong>+ New</strong> to create one.</div>`;
+          } else {
+            detail.innerHTML = `
           <div class="study-editor-head" style="margin-bottom:8px">
-            <strong>${editingQIdx === -1 ? "New question" : `Edit question #${editingQIdx + 1}`}</strong>
+            <strong>${editingQIdx === -1 ? "New question" : `Question #${editingQIdx + 1}`}</strong>
             <div class="study-btn-group">
               <button type="button" class="taro-btn" data-q-preview>${previewQuestion ? "Hide preview" : "Preview"}</button>
-              <button type="button" class="taro-btn" data-q-cancel>Back to list</button>
+              ${editingQIdx >= 0 ? `<button type="button" class="taro-btn" data-q-dup>Duplicate</button>` : ""}
+              ${editingQIdx >= 0 ? `<button type="button" class="taro-btn study-danger-btn" data-q-del-cur>Delete</button>` : ""}
             </div>
           </div>
           ${previewQuestion ? `<div class="study-valid-box" style="margin-bottom:10px">
@@ -39082,8 +39248,8 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
               <select class="taro-input" data-q-mreps>
                 <option value="" ${qDraftMasteryReps === "" ? "selected" : ""}>Auto (from difficulty &amp; pace)</option>
                 ${[1, 2, 3, 4, 5, 6].map(
-            (n) => `<option value="${n}" ${qDraftMasteryReps === String(n) ? "selected" : ""}>${n} clean answer${n === 1 ? "" : "s"}</option>`
-          ).join("")}
+              (n) => `<option value="${n}" ${qDraftMasteryReps === String(n) ? "selected" : ""}>${n} clean answer${n === 1 ? "" : "s"}</option>`
+            ).join("")}
               </select>
             </label>
           </div>
@@ -39159,13 +39325,13 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
                         <span>Click line(s) to mark as buggy (selected: ${qDraftBugLines.join(", ") || "none"})</span>
                         <div class="study-spot-code">
                           ${qDraftCode.replace(/\r\n/g, "\n").split("\n").map((lnText, lnIdx) => {
-            const ln2 = lnIdx + 1;
-            const sel = qDraftBugLines.includes(ln2);
-            return `<button type="button" class="study-code-line-btn${sel ? " is-selected is-correct" : ""}" data-ed-bugline="${ln2}">
+              const ln2 = lnIdx + 1;
+              const sel = qDraftBugLines.includes(ln2);
+              return `<button type="button" class="study-code-line-btn${sel ? " is-selected is-correct" : ""}" data-ed-bugline="${ln2}">
                                 <span class="study-line-no">${ln2}</span>
                                 <code class="study-line-code">${escapeHtml(lnText || " ")}</code>
                               </button>`;
-          }).join("")}
+            }).join("")}
                         </div>
                       </div>` : ""}
                 <div class="study-form-grid" style="margin-top:8px">
@@ -39195,293 +39361,242 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
             <label class="study-field"><span>Explanation</span><textarea class="taro-input" rows="2" data-q-expl>${escapeHtml(qDraftExplanation)}</textarea></label>
             <label class="study-field"><span>Hint (optional)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftHint)}" data-q-hint /></label>
           </div>
-          <label class="study-field" style="margin-top:8px"><span>Worked solution steps (optional, one per line)</span><textarea class="taro-input" rows="2" data-q-sol-steps>${escapeHtml(qDraftSolutionSteps)}</textarea></label>
+          <div style="margin-top:8px">
+            <button type="button" class="study-ghost-btn" data-toggle-adv-q>${showAdvancedQ ? "Hide worked steps ▲" : "Add worked solution steps ▼"}</button>
+            ${showAdvancedQ ? `<label class="study-field" style="margin-top:6px"><span>Worked solution steps (optional, one per line)</span><textarea class="taro-input" rows="3" data-q-sol-steps>${escapeHtml(qDraftSolutionSteps)}</textarea></label>` : ""}
+          </div>
           <div class="study-row-end" style="margin-top:12px">
-            <button type="button" class="taro-btn" data-q-cancel-2>Cancel</button>
-            <button type="button" class="taro-btn taro-btn-primary" data-q-save>Save question</button>
+            <button type="button" class="taro-btn taro-btn-primary" data-q-save>${editingQIdx === -1 ? "Add question" : "Apply changes"}</button>
           </div>
         `;
-          body.querySelector("[data-q-preview]")?.addEventListener("click", () => {
-            previewQuestion = !previewQuestion;
-            render3();
-          });
-          body.querySelector("[data-q-cancel]")?.addEventListener("click", () => {
-            editingQIdx = null;
-            render3();
-          });
-          body.querySelector("[data-q-cancel-2]")?.addEventListener("click", () => {
-            editingQIdx = null;
-            render3();
-          });
-          body.querySelector("[data-q-type]")?.addEventListener("change", (e) => {
-            qDraftType = e.target.value;
-            render3();
-          });
-          body.querySelector("[data-q-diff]")?.addEventListener("change", (e) => {
-            qDraftDifficulty = e.target.value;
-          });
-          body.querySelector("[data-q-mreps]")?.addEventListener("change", (e) => {
-            qDraftMasteryReps = e.target.value;
-          });
-          body.querySelector("[data-q-prompt]")?.addEventListener("input", (e) => {
-            qDraftPrompt = e.target.value;
-          });
-          body.querySelector("[data-q-code]")?.addEventListener("input", (e) => {
-            qDraftCode = e.target.value;
-          });
-          body.querySelector("[data-q-lang]")?.addEventListener("input", (e) => {
-            qDraftCodeLang = e.target.value;
-          });
-          body.querySelector("[data-q-opts]")?.addEventListener("input", (e) => {
-            qDraftOptionsText = e.target.value;
-          });
-          body.querySelector("[data-q-cidx]")?.addEventListener("input", (e) => {
-            qDraftCorrectIdx = Math.max(0, Number(e.target.value) - 1);
-          });
-          body.querySelector("[data-q-bool]")?.addEventListener("change", (e) => {
-            qDraftBool = e.target.value === "true";
-          });
-          body.querySelector("[data-q-tmpl]")?.addEventListener("input", (e) => {
-            qDraftTemplate = e.target.value;
-          });
-          body.querySelector("[data-q-blanks]")?.addEventListener("input", (e) => {
-            qDraftBlanks = e.target.value;
-          });
-          body.querySelector("[data-q-bank]")?.addEventListener("input", (e) => {
-            qDraftWordBank = e.target.value;
-          });
-          body.querySelector("[data-q-pairs]")?.addEventListener("input", (e) => {
-            qDraftPairs = e.target.value;
-          });
-          body.querySelector("[data-q-steps]")?.addEventListener("input", (e) => {
-            qDraftSteps = e.target.value;
-          });
-          body.querySelectorAll("[data-ed-bugline]").forEach((b) => {
-            b.addEventListener("click", () => {
-              const ln2 = Number(b.dataset.edBugline);
-              const set = new Set(qDraftBugLines);
-              if (set.has(ln2) && set.size > 1) set.delete(ln2);
-              else if (set.has(ln2)) set.delete(ln2);
-              else set.add(ln2);
-              qDraftBugLines = Array.from(set).sort((a2, b2) => a2 - b2);
-              qDraftBugLine = qDraftBugLines[0] || 1;
+            detail.querySelector("[data-toggle-adv-q]")?.addEventListener("click", () => {
+              showAdvancedQ = !showAdvancedQ;
               render3();
             });
-          });
-          body.querySelector("[data-q-fixedline]")?.addEventListener("input", (e) => {
-            qDraftFixedLine = e.target.value;
-          });
-          body.querySelector("[data-q-tcols]")?.addEventListener("input", (e) => {
-            qDraftTraceCols = e.target.value;
-          });
-          body.querySelector("[data-q-trows]")?.addEventListener("input", (e) => {
-            qDraftTraceRows = e.target.value;
-          });
-          body.querySelector("[data-q-vks]")?.addEventListener("input", (e) => {
-            qDraftVkSrcStage = e.target.value;
-          });
-          body.querySelector("[data-q-vksa]")?.addEventListener("input", (e) => {
-            qDraftVkSrcAccess = e.target.value;
-          });
-          body.querySelector("[data-q-vkd]")?.addEventListener("input", (e) => {
-            qDraftVkDstStage = e.target.value;
-          });
-          body.querySelector("[data-q-vkda]")?.addEventListener("input", (e) => {
-            qDraftVkDstAccess = e.target.value;
-          });
-          body.querySelector("[data-q-vkimg]")?.addEventListener("change", (e) => {
-            qDraftVkIsImage = e.target.value === "1";
-            render3();
-          });
-          body.querySelector("[data-q-vkol]")?.addEventListener("input", (e) => {
-            qDraftVkOldLayout = e.target.value;
-          });
-          body.querySelector("[data-q-vknl]")?.addEventListener("input", (e) => {
-            qDraftVkNewLayout = e.target.value;
-          });
-          body.querySelector("[data-q-gnodes]")?.addEventListener("input", (e) => {
-            qDraftGraphNodes = e.target.value;
-          });
-          body.querySelector("[data-q-gedges]")?.addEventListener("input", (e) => {
-            qDraftGraphEdges = e.target.value;
-          });
-          body.querySelector("[data-q-gorder]")?.addEventListener("input", (e) => {
-            qDraftGraphOrder = e.target.value;
-          });
-          body.querySelector("[data-q-reasons]")?.addEventListener("input", (e) => {
-            qDraftReasons = e.target.value;
-          });
-          body.querySelector("[data-q-ridx]")?.addEventListener("input", (e) => {
-            qDraftReasonIdx = Math.max(0, Number(e.target.value) - 1);
-          });
-          body.querySelector("[data-q-expl]")?.addEventListener("input", (e) => {
-            qDraftExplanation = e.target.value;
-          });
-          body.querySelector("[data-q-hint]")?.addEventListener("input", (e) => {
-            qDraftHint = e.target.value;
-          });
-          body.querySelector("[data-q-sol-steps]")?.addEventListener("input", (e) => {
-            qDraftSolutionSteps = e.target.value;
-          });
-          body.querySelector("[data-q-cindices]")?.addEventListener("input", (e) => {
-            qDraftCorrectIndices = e.target.value;
-          });
-          body.querySelector("[data-q-short-ans]")?.addEventListener("input", (e) => {
-            qDraftShortAnswers = e.target.value;
-          });
-          body.querySelector("[data-q-num-exp]")?.addEventListener("input", (e) => {
-            qDraftNumericExpected = e.target.value;
-          });
-          body.querySelector("[data-q-num-tol]")?.addEventListener("input", (e) => {
-            qDraftNumericTol = e.target.value;
-          });
-          body.querySelector("[data-q-num-unit]")?.addEventListener("input", (e) => {
-            qDraftNumericUnit = e.target.value;
-          });
-          body.querySelector("[data-q-parsons]")?.addEventListener("input", (e) => {
-            qDraftParsonsLines = e.target.value;
-          });
-          body.querySelector("[data-q-parsons-dist]")?.addEventListener("input", (e) => {
-            qDraftParsonsDistractors = e.target.value;
-          });
-          body.querySelector("[data-q-buckets]")?.addEventListener("input", (e) => {
-            qDraftBuckets = e.target.value;
-          });
-          body.querySelector("[data-q-citems]")?.addEventListener("input", (e) => {
-            qDraftClassifyItems = e.target.value;
-          });
-          body.querySelector("[data-q-tworst]")?.addEventListener("input", (e) => {
-            qDraftTimeWorst = e.target.value;
-          });
-          body.querySelector("[data-q-space]")?.addEventListener("input", (e) => {
-            qDraftSpace = e.target.value;
-          });
-          body.querySelector("[data-q-bb-width]")?.addEventListener("change", (e) => {
-            const v = Number(e.target.value);
-            qDraftBitWidth = v === 32 ? 32 : v === 16 ? 16 : 8;
-          });
-          body.querySelector("[data-q-bb-exp]")?.addEventListener("input", (e) => {
-            qDraftBitExpected = e.target.value;
-          });
-          body.querySelector("[data-q-bb-lbls]")?.addEventListener("input", (e) => {
-            qDraftBitLabels = e.target.value;
-          });
-          body.querySelector("[data-q-cc-tmpl]")?.addEventListener("input", (e) => {
-            qDraftCodeClozeTmpl = e.target.value;
-          });
-          body.querySelector("[data-q-cc-blanks]")?.addEventListener("input", (e) => {
-            qDraftCodeClozeBlanks = e.target.value;
-          });
-          body.querySelector("[data-q-cc-bank]")?.addEventListener("input", (e) => {
-            qDraftCodeClozeBank = e.target.value;
-          });
-          body.querySelector("[data-q-kata-start]")?.addEventListener("input", (e) => {
-            qDraftKataStarter = e.target.value;
-          });
-          body.querySelector("[data-q-kata-ref]")?.addEventListener("input", (e) => {
-            qDraftKataRef = e.target.value;
-          });
-          body.querySelector("[data-q-save]")?.addEventListener("click", async () => {
-            const built = buildQuestionFromForm();
-            if (!built.ok) {
-              await taro.ui.toast(built.error, "error");
-              return;
-            }
-            const parsedQMReps = qDraftMasteryReps ? Math.max(1, Math.min(6, Math.round(Number(qDraftMasteryReps)))) : void 0;
-            if (editingQIdx === -1) {
-              draft.questions.push({
-                id: makeId("q"),
-                lesson_id: draft.id,
-                slug: `${draft.slug}-q-${draft.questions.length + 1}`,
-                type: qDraftType,
-                difficulty: qDraftDifficulty,
-                mastery_reps: parsedQMReps,
-                tags: [],
-                position: draft.questions.length,
-                payload: built.payload
+            detail.querySelector("[data-q-dup]")?.addEventListener("click", () => {
+              if (editingQIdx === null || editingQIdx < 0 || !draft.questions[editingQIdx]) return;
+              const copy = JSON.parse(JSON.stringify(draft.questions[editingQIdx]));
+              copy.id = makeId("q");
+              copy.slug = `${copy.slug}-copy-${draft.questions.length + 1}`;
+              draft.questions.splice(editingQIdx + 1, 0, copy);
+              editingQIdx += 1;
+              loadQuestionIntoForm(copy);
+              render3();
+            });
+            detail.querySelector("[data-q-del-cur]")?.addEventListener("click", () => {
+              if (editingQIdx === null || editingQIdx < 0) return;
+              draft.questions.splice(editingQIdx, 1);
+              editingQIdx = draft.questions.length > 0 ? Math.min(editingQIdx, draft.questions.length - 1) : null;
+              if (editingQIdx !== null) loadQuestionIntoForm(draft.questions[editingQIdx]);
+              render3();
+            });
+            detail.querySelector("[data-q-preview]")?.addEventListener("click", () => {
+              previewQuestion = !previewQuestion;
+              render3();
+            });
+            body.querySelector("[data-q-type]")?.addEventListener("change", (e) => {
+              qDraftType = e.target.value;
+              render3();
+            });
+            body.querySelector("[data-q-diff]")?.addEventListener("change", (e) => {
+              qDraftDifficulty = e.target.value;
+            });
+            body.querySelector("[data-q-mreps]")?.addEventListener("change", (e) => {
+              qDraftMasteryReps = e.target.value;
+            });
+            body.querySelector("[data-q-prompt]")?.addEventListener("input", (e) => {
+              qDraftPrompt = e.target.value;
+            });
+            body.querySelector("[data-q-code]")?.addEventListener("input", (e) => {
+              qDraftCode = e.target.value;
+            });
+            body.querySelector("[data-q-lang]")?.addEventListener("input", (e) => {
+              qDraftCodeLang = e.target.value;
+            });
+            body.querySelector("[data-q-opts]")?.addEventListener("input", (e) => {
+              qDraftOptionsText = e.target.value;
+            });
+            body.querySelector("[data-q-cidx]")?.addEventListener("input", (e) => {
+              qDraftCorrectIdx = Math.max(0, Number(e.target.value) - 1);
+            });
+            body.querySelector("[data-q-bool]")?.addEventListener("change", (e) => {
+              qDraftBool = e.target.value === "true";
+            });
+            body.querySelector("[data-q-tmpl]")?.addEventListener("input", (e) => {
+              qDraftTemplate = e.target.value;
+            });
+            body.querySelector("[data-q-blanks]")?.addEventListener("input", (e) => {
+              qDraftBlanks = e.target.value;
+            });
+            body.querySelector("[data-q-bank]")?.addEventListener("input", (e) => {
+              qDraftWordBank = e.target.value;
+            });
+            body.querySelector("[data-q-pairs]")?.addEventListener("input", (e) => {
+              qDraftPairs = e.target.value;
+            });
+            body.querySelector("[data-q-steps]")?.addEventListener("input", (e) => {
+              qDraftSteps = e.target.value;
+            });
+            body.querySelectorAll("[data-ed-bugline]").forEach((b) => {
+              b.addEventListener("click", () => {
+                const ln2 = Number(b.dataset.edBugline);
+                const set = new Set(qDraftBugLines);
+                if (set.has(ln2) && set.size > 1) set.delete(ln2);
+                else if (set.has(ln2)) set.delete(ln2);
+                else set.add(ln2);
+                qDraftBugLines = Array.from(set).sort((a2, b2) => a2 - b2);
+                qDraftBugLine = qDraftBugLines[0] || 1;
+                render3();
               });
-            } else if (editingQIdx !== null && draft.questions[editingQIdx]) {
-              const prev = draft.questions[editingQIdx];
-              draft.questions[editingQIdx] = {
-                ...prev,
-                type: qDraftType,
-                difficulty: qDraftDifficulty,
-                mastery_reps: parsedQMReps,
-                payload: built.payload
-              };
-            }
-            editingQIdx = null;
-            render3();
-          });
-        } else {
-          body.innerHTML = `
-          <div class="study-editor-head" style="margin-bottom:8px">
-            <span class="taro-muted">All 20 interactive question types supported.</span>
-            <div class="study-btn-group">
-              <button type="button" class="taro-btn${bulkQuestionsMode ? " taro-btn-primary" : ""}" data-toggle-bulk-q>${bulkQuestionsMode ? "Standard list" : "Bulk difficulty & mastery"}</button>
-              <button type="button" class="taro-btn" data-add-q>+ Add question</button>
-            </div>
-          </div>
-          <div class="study-manage-list">
-            ${draft.questions.map(
-            (q, i2) => bulkQuestionsMode ? `<div class="study-manage-row">
-                        <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type)}</span>
-                        <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 75))}</span>
-                        <select class="taro-input study-move-unit-select" data-bulk-diff="${i2}">
-                          <option value="easy" ${q.difficulty === "easy" ? "selected" : ""}>Easy</option>
-                          <option value="medium" ${q.difficulty === "medium" ? "selected" : ""}>Medium</option>
-                          <option value="hard" ${q.difficulty === "hard" ? "selected" : ""}>Hard</option>
-                        </select>
-                        <select class="taro-input study-move-unit-select" data-bulk-mreps="${i2}">
-                          <option value="" ${!q.mastery_reps ? "selected" : ""}>Auto reps</option>
-                          ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${q.mastery_reps === n ? "selected" : ""}>${n}x</option>`).join("")}
-                        </select>
-                      </div>` : `<div class="study-manage-row">
-                        <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type.replace("_", " "))}</span>
-                        <span class="study-badge ${q.difficulty === "easy" ? "is-good" : q.difficulty === "hard" ? "is-warn" : ""}">${escapeHtml(q.difficulty)}${q.mastery_reps ? ` · ${q.mastery_reps}x` : ""}</span>
-                        <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 100))}</span>
-                        <button type="button" class="taro-btn" data-q-edit="${i2}">Edit</button>
-                        <button type="button" class="taro-btn study-danger-btn" data-q-del="${i2}">Remove</button>
-                      </div>`
-          ).join("")}
-          </div>
-        `;
-          body.querySelector("[data-toggle-bulk-q]")?.addEventListener("click", () => {
-            bulkQuestionsMode = !bulkQuestionsMode;
-            render3();
-          });
-          body.querySelectorAll("[data-bulk-diff]").forEach((sel) => {
-            sel.addEventListener("change", () => {
-              const idx = Number(sel.dataset.bulkDiff);
-              if (draft.questions[idx]) draft.questions[idx].difficulty = sel.value;
             });
-          });
-          body.querySelectorAll("[data-bulk-mreps]").forEach((sel) => {
-            sel.addEventListener("change", () => {
-              const idx = Number(sel.dataset.bulkMreps);
-              if (draft.questions[idx]) {
-                draft.questions[idx].mastery_reps = sel.value ? Number(sel.value) : void 0;
+            body.querySelector("[data-q-fixedline]")?.addEventListener("input", (e) => {
+              qDraftFixedLine = e.target.value;
+            });
+            body.querySelector("[data-q-tcols]")?.addEventListener("input", (e) => {
+              qDraftTraceCols = e.target.value;
+            });
+            body.querySelector("[data-q-trows]")?.addEventListener("input", (e) => {
+              qDraftTraceRows = e.target.value;
+            });
+            body.querySelector("[data-q-vks]")?.addEventListener("input", (e) => {
+              qDraftVkSrcStage = e.target.value;
+            });
+            body.querySelector("[data-q-vksa]")?.addEventListener("input", (e) => {
+              qDraftVkSrcAccess = e.target.value;
+            });
+            body.querySelector("[data-q-vkd]")?.addEventListener("input", (e) => {
+              qDraftVkDstStage = e.target.value;
+            });
+            body.querySelector("[data-q-vkda]")?.addEventListener("input", (e) => {
+              qDraftVkDstAccess = e.target.value;
+            });
+            body.querySelector("[data-q-vkimg]")?.addEventListener("change", (e) => {
+              qDraftVkIsImage = e.target.value === "1";
+              render3();
+            });
+            body.querySelector("[data-q-vkol]")?.addEventListener("input", (e) => {
+              qDraftVkOldLayout = e.target.value;
+            });
+            body.querySelector("[data-q-vknl]")?.addEventListener("input", (e) => {
+              qDraftVkNewLayout = e.target.value;
+            });
+            body.querySelector("[data-q-gnodes]")?.addEventListener("input", (e) => {
+              qDraftGraphNodes = e.target.value;
+            });
+            body.querySelector("[data-q-gedges]")?.addEventListener("input", (e) => {
+              qDraftGraphEdges = e.target.value;
+            });
+            body.querySelector("[data-q-gorder]")?.addEventListener("input", (e) => {
+              qDraftGraphOrder = e.target.value;
+            });
+            body.querySelector("[data-q-reasons]")?.addEventListener("input", (e) => {
+              qDraftReasons = e.target.value;
+            });
+            body.querySelector("[data-q-ridx]")?.addEventListener("input", (e) => {
+              qDraftReasonIdx = Math.max(0, Number(e.target.value) - 1);
+            });
+            body.querySelector("[data-q-expl]")?.addEventListener("input", (e) => {
+              qDraftExplanation = e.target.value;
+            });
+            body.querySelector("[data-q-hint]")?.addEventListener("input", (e) => {
+              qDraftHint = e.target.value;
+            });
+            body.querySelector("[data-q-sol-steps]")?.addEventListener("input", (e) => {
+              qDraftSolutionSteps = e.target.value;
+            });
+            body.querySelector("[data-q-cindices]")?.addEventListener("input", (e) => {
+              qDraftCorrectIndices = e.target.value;
+            });
+            body.querySelector("[data-q-short-ans]")?.addEventListener("input", (e) => {
+              qDraftShortAnswers = e.target.value;
+            });
+            body.querySelector("[data-q-num-exp]")?.addEventListener("input", (e) => {
+              qDraftNumericExpected = e.target.value;
+            });
+            body.querySelector("[data-q-num-tol]")?.addEventListener("input", (e) => {
+              qDraftNumericTol = e.target.value;
+            });
+            body.querySelector("[data-q-num-unit]")?.addEventListener("input", (e) => {
+              qDraftNumericUnit = e.target.value;
+            });
+            body.querySelector("[data-q-parsons]")?.addEventListener("input", (e) => {
+              qDraftParsonsLines = e.target.value;
+            });
+            body.querySelector("[data-q-parsons-dist]")?.addEventListener("input", (e) => {
+              qDraftParsonsDistractors = e.target.value;
+            });
+            body.querySelector("[data-q-buckets]")?.addEventListener("input", (e) => {
+              qDraftBuckets = e.target.value;
+            });
+            body.querySelector("[data-q-citems]")?.addEventListener("input", (e) => {
+              qDraftClassifyItems = e.target.value;
+            });
+            body.querySelector("[data-q-tworst]")?.addEventListener("input", (e) => {
+              qDraftTimeWorst = e.target.value;
+            });
+            body.querySelector("[data-q-space]")?.addEventListener("input", (e) => {
+              qDraftSpace = e.target.value;
+            });
+            body.querySelector("[data-q-bb-width]")?.addEventListener("change", (e) => {
+              const v = Number(e.target.value);
+              qDraftBitWidth = v === 32 ? 32 : v === 16 ? 16 : 8;
+            });
+            body.querySelector("[data-q-bb-exp]")?.addEventListener("input", (e) => {
+              qDraftBitExpected = e.target.value;
+            });
+            body.querySelector("[data-q-bb-lbls]")?.addEventListener("input", (e) => {
+              qDraftBitLabels = e.target.value;
+            });
+            body.querySelector("[data-q-cc-tmpl]")?.addEventListener("input", (e) => {
+              qDraftCodeClozeTmpl = e.target.value;
+            });
+            body.querySelector("[data-q-cc-blanks]")?.addEventListener("input", (e) => {
+              qDraftCodeClozeBlanks = e.target.value;
+            });
+            body.querySelector("[data-q-cc-bank]")?.addEventListener("input", (e) => {
+              qDraftCodeClozeBank = e.target.value;
+            });
+            body.querySelector("[data-q-kata-start]")?.addEventListener("input", (e) => {
+              qDraftKataStarter = e.target.value;
+            });
+            body.querySelector("[data-q-kata-ref]")?.addEventListener("input", (e) => {
+              qDraftKataRef = e.target.value;
+            });
+            body.querySelector("[data-q-save]")?.addEventListener("click", async () => {
+              const built = buildQuestionFromForm();
+              if (!built.ok) {
+                await taro.ui.toast(built.error, "error");
+                return;
               }
-            });
-          });
-          body.querySelector("[data-add-q]")?.addEventListener("click", () => {
-            loadQuestionIntoForm(null);
-            render3();
-          });
-          body.querySelectorAll("[data-q-edit]").forEach((b) => {
-            b.addEventListener("click", () => {
-              const i2 = Number(b.dataset.qEdit);
-              editingQIdx = i2;
-              loadQuestionIntoForm(draft.questions[i2]);
+              const parsedQMReps = qDraftMasteryReps ? Math.max(1, Math.min(6, Math.round(Number(qDraftMasteryReps)))) : void 0;
+              if (editingQIdx === -1) {
+                draft.questions.push({
+                  id: makeId("q"),
+                  lesson_id: draft.id,
+                  slug: `${draft.slug}-q-${draft.questions.length + 1}`,
+                  type: qDraftType,
+                  difficulty: qDraftDifficulty,
+                  mastery_reps: parsedQMReps,
+                  tags: [],
+                  position: draft.questions.length,
+                  payload: built.payload
+                });
+                editingQIdx = draft.questions.length - 1;
+                loadQuestionIntoForm(draft.questions[editingQIdx]);
+              } else if (editingQIdx !== null && draft.questions[editingQIdx]) {
+                const prev = draft.questions[editingQIdx];
+                draft.questions[editingQIdx] = {
+                  ...prev,
+                  type: qDraftType,
+                  difficulty: qDraftDifficulty,
+                  mastery_reps: parsedQMReps,
+                  payload: built.payload
+                };
+              }
+              await taro.ui.toast("Question updated", "success");
               render3();
             });
-          });
-          body.querySelectorAll("[data-q-del]").forEach((b) => {
-            b.addEventListener("click", () => {
-              draft.questions.splice(Number(b.dataset.qDel), 1);
-              render3();
-            });
-          });
+          }
         }
       }
       container.querySelector("[data-close]")?.addEventListener("click", onClose);
@@ -39493,31 +39608,12 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
       container.querySelector("[data-les-title]")?.addEventListener("input", (e) => {
         draft.title = e.target.value;
       });
-      container.querySelector("[data-les-sub]")?.addEventListener("input", (e) => {
-        draft.subtitle = e.target.value.trim() || void 0;
-      });
-      container.querySelector("[data-les-mastery-reps]")?.addEventListener("change", (e) => {
-        const val = e.target.value;
-        draft.mastery_reps = val ? Math.max(1, Math.min(6, Math.round(Number(val)))) : void 0;
-      });
-      container.querySelector("[data-add-link]")?.addEventListener("change", (e) => {
-        const id = e.target.value;
-        const found = workspaceItems.find((w) => w.id === id);
-        if (found) {
-          draft.linked_items = [...draft.linked_items || [], { itemId: found.id, title: found.title, kind: found.kind }];
-          render3();
-        }
-      });
-      container.querySelectorAll("[data-rm-link]").forEach((b) => {
-        b.addEventListener("click", () => {
-          draft.linked_items = (draft.linked_items || []).filter((_2, i2) => i2 !== Number(b.dataset.rmLink));
-          render3();
-        });
-      });
       container.querySelectorAll("[data-ed-tab]").forEach((btn) => {
         btn.addEventListener("click", () => {
           tab = btn.dataset.edTab;
-          editingQIdx = null;
+          if (tab === "questions" && editingQIdx !== null && editingQIdx >= 0 && draft.questions[editingQIdx]) {
+            loadQuestionIntoForm(draft.questions[editingQIdx]);
+          }
           render3();
         });
       });
