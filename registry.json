@@ -48,7 +48,7 @@
     {
       "id": "org.taro.study",
       "name": "Study",
-      "version": "2.4.0",
+      "version": "2.4.1",
       "description": "Offline, encrypted study modules for any subject with FSRS-lite retention, 23 question types, interactive 3D/2D/shader visuals, Match Race, Mastery Tests, optional labs, and AI import.",
       "author": "Taro Contributors",
       "icon": "🎓",

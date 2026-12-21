@@ -529,6 +529,7 @@ export function normalizeManifest(raw) {
         description: cleanStr(k.description, 160) || 'Custom plugin item.',
         ...(k.icon ? { icon: cleanStr(k.icon, 16) } : {}),
         embeddable: k.embeddable !== false,
+        ...(typeof k.aiGuide === 'string' && k.aiGuide.trim() ? { aiGuide: k.aiGuide.trim().slice(0, 16_000) } : {}),
       });
     }
   }
@@ -682,6 +683,7 @@ export function normalizeManifest(raw) {
     ...(schedules.length ? { schedules } : {}),
     ...(sproutTools.length ? { sproutTools } : {}),
     ...(r.hasCustomSettings === true ? { hasCustomSettings: true } : {}),
+    ...(typeof r.aiGuide === 'string' && r.aiGuide.trim() ? { aiGuide: r.aiGuide.trim().slice(0, 16_000) } : {}),
   };
 }
 

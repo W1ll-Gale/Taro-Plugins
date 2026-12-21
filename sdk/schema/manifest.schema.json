@@ -122,7 +122,8 @@
           "label": { "type": "string", "minLength": 1, "maxLength": 48 },
           "description": { "type": "string", "minLength": 1, "maxLength": 160 },
           "icon": { "type": "string", "maxLength": 16 },
-          "embeddable": { "type": "boolean", "default": true }
+          "embeddable": { "type": "boolean", "default": true },
+          "aiGuide": { "type": "string", "maxLength": 16000, "description": "Optional schema and authoring instructions exposed to Taro CLI / MCP." }
         }
       }
     },
@@ -216,6 +217,7 @@
         }
       }
     },
-    "hasCustomSettings": { "type": "boolean" }
+    "hasCustomSettings": { "type": "boolean" },
+    "aiGuide": { "type": "string", "maxLength": 16000, "description": "Optional plugin-level authoring guide exposed to Taro CLI / MCP." }
   }
 }
