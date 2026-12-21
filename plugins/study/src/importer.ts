@@ -1,8 +1,11 @@
 import type {
+  BitBuilderPayload,
   ClassifyPayload,
   ClozePayload,
+  CodeClozePayload,
   CodeReviewPayload,
   ComplexityPayload,
+  KataPayload,
   MasteryPace,
   MatchPairsPayload,
   McqPayload,
@@ -621,8 +624,86 @@ function validateAndNormalizeQuestion(
     return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
   }
 
+  if (type === 'bit_builder') {
+    const prompt = String(src.prompt || 'Toggle the bits to match the target pattern:').trim();
+    const rawBits = Number(src.bits);
+    const bits: 8 | 16 | 32 = rawBits === 32 ? 32 : rawBits === 16 ? 16 : 8;
+    const expected = Number(src.expected);
+    if (!prompt || !Number.isFinite(expected)) {
+      errors.push(`${label} (bit_builder): needs "prompt" and numeric "expected".`);
+      return null;
+    }
+    const labels = Array.isArray(src.labels)
+      ? src.labels.map((l: any) => String(l ?? '').trim()).slice(0, bits)
+      : undefined;
+    const payload: BitBuilderPayload = {
+      prompt,
+      bits,
+      expected: expected >>> 0,
+      initial: typeof src.initial === 'number' && Number.isFinite(src.initial) ? src.initial >>> 0 : 0,
+      labels: labels && labels.length > 0 ? labels : undefined,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
+  if (type === 'code_cloze') {
+    const prompt = String(src.prompt || 'Fill in the missing code tokens:').trim();
+    let template = String(src.template || '').replace(/\r\n/g, '\n').trimEnd();
+    const blanks = Array.isArray(src.blanks)
+      ? src.blanks.map((b: any) => String(b ?? '').trim()).filter(Boolean)
+      : [];
+    if (!template || blanks.length === 0) {
+      errors.push(`${label} (code_cloze): needs "template" and non-empty "blanks".`);
+      return null;
+    }
+    let bc = 0;
+    if (!template.includes('{{0}}') && template.includes('___')) {
+      template = template.replace(/___+/g, () => `{{${bc++}}}`);
+    }
+    const word_bank = Array.isArray(src.word_bank)
+      ? src.word_bank.map((w: any) => String(w ?? '').trim()).filter(Boolean)
+      : undefined;
+    const payload: CodeClozePayload = {
+      prompt,
+      code_lang: src.code_lang ? String(src.code_lang) : undefined,
+      template,
+      blanks,
+      word_bank: word_bank && word_bank.length > 0 ? word_bank : undefined,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
+  if (type === 'kata') {
+    const prompt = String(src.prompt || 'Write the solution from scratch, then compare against the reference:').trim();
+    const reference = String(src.reference || '').replace(/\r\n/g, '\n').trimEnd();
+    if (!prompt || !reference) {
+      errors.push(`${label} (kata): needs "prompt" and "reference".`);
+      return null;
+    }
+    const checklist = Array.isArray(src.checklist)
+      ? src.checklist.map((c: any) => String(c ?? '').trim()).filter(Boolean)
+      : undefined;
+    const payload: KataPayload = {
+      prompt,
+      code_lang: src.code_lang ? String(src.code_lang) : undefined,
+      starter: src.starter ? String(src.starter).replace(/\r\n/g, '\n') : undefined,
+      reference,
+      checklist: checklist && checklist.length > 0 ? checklist : undefined,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
   errors.push(
-    `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, or complexity.`
+    `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, complexity, bit_builder, code_cloze, or kata.`
   );
   return null;
 }

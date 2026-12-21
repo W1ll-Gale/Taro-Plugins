@@ -1,11 +1,14 @@
 import type { TaroPluginSdk } from '../../../sdk/index';
 import type {
+  BitBuilderPayload,
   ClassifyPayload,
   ClozePayload,
+  CodeClozePayload,
   CodeReviewPayload,
   ComplexityPayload,
   EnrichedFlashcard,
   EnrichedQuestion,
+  KataPayload,
   MatchPairsPayload,
   McqPayload,
   MultiMcqPayload,
@@ -151,6 +154,18 @@ function createInitialAnswer(q: EnrichedQuestion): ExamAnswer | undefined {
   }
   if (q.type === 'complexity') {
     return { kind: 'complexity', time_worst: '', space: '', time_best: '', time_avg: '' };
+  }
+  if (q.type === 'bit_builder') {
+    const p = q.payload as BitBuilderPayload;
+    return { kind: 'bit_builder', value: (p.initial || 0) >>> 0 };
+  }
+  if (q.type === 'code_cloze') {
+    const p = q.payload as CodeClozePayload;
+    return { kind: 'code_cloze', values: p.blanks.map(() => '') };
+  }
+  if (q.type === 'kata') {
+    const p = q.payload as KataPayload;
+    return { kind: 'kata', code: p.starter || '' };
   }
   return undefined;
 }
@@ -599,6 +614,55 @@ function renderQuestionInteractive(
     if (p.time_avg) html += renderRow('time_avg', 'Average-case time', p.time_avg);
     html += renderRow('time_worst', 'Worst-case time', p.time_worst);
     html += renderRow('space', 'Auxiliary space', p.space);
+  } else if (q.type === 'bit_builder') {
+    const p = q.payload as BitBuilderPayload;
+    const val = (ans?.kind === 'bit_builder' ? ans.value : p.initial || 0) >>> 0;
+    const bin = val.toString(2).padStart(p.bits, '0').slice(-p.bits);
+    const expBin = (p.expected >>> 0).toString(2).padStart(p.bits, '0').slice(-p.bits);
+    html += `<div class="study-bit-grid" style="grid-template-columns:repeat(${Math.min(16, p.bits)}, minmax(0, 1fr))">`;
+    for (let i = 0; i < p.bits; i++) {
+      const bitPos = p.bits - 1 - i;
+      const isOn = bin[i] === '1';
+      const lbl = p.labels?.[i];
+      let cls = `study-bit-cell${isOn ? ' is-on is-exp' : ''}`;
+      if (opts.showTruth) {
+        cls += bin[i] === expBin[i] ? ' is-correct' : ' is-wrong';
+      }
+      html += `<button type="button" class="${cls}" data-bb-flip="${bitPos}" ${opts.locked ? 'disabled' : ''} title="Bit ${bitPos}${lbl ? `: ${lbl}` : ''}">
+        <div>${bin[i]}</div>
+        ${lbl ? `<div style="font-size:9px;opacity:0.8">${escapeHtml(lbl.slice(0, 5))}</div>` : ''}
+      </button>`;
+    }
+    html += `</div>`;
+    const mask = p.bits === 32 ? 0xffffffff : (1 << p.bits) - 1;
+    const masked = (val & mask) >>> 0;
+    html += `<div class="taro-muted" style="font-size:12px;margin-top:6px">Current: <code>0b${bin}</code> · <code>0x${masked.toString(16).toUpperCase().padStart(p.bits / 4, '0')}</code> · Decimal <strong>${masked}</strong></div>`;
+  } else if (q.type === 'code_cloze') {
+    const p = q.payload as CodeClozePayload;
+    const vals = ans?.kind === 'code_cloze' ? ans.values : p.blanks.map(() => '');
+    const renderedCode = escapeHtml(p.template).replace(/\{\{(\d+)\}\}/g, (_, nStr) => {
+      const i = Number(nStr);
+      const cur = vals[i] || '';
+      const ok = cur.trim() === (p.blanks[i] || '').trim();
+      const cls = opts.showTruth ? (ok ? ' is-correct' : ' is-wrong') : '';
+      return `<input type="text" class="taro-input study-inline-code-inp${cls}" value="${escapeHtml(cur)}" placeholder="..." data-ccloze-idx="${i}" ${opts.locked ? 'disabled' : ''} />`;
+    });
+    html += `<div class="study-code-block"><pre><code class="hljs">${renderedCode}</code></pre></div>`;
+    if (p.word_bank && p.word_bank.length > 0 && !opts.locked) {
+      html += `<div class="study-word-bank">${p.word_bank
+        .map((w) => `<button type="button" class="study-chip-btn" data-ccloze-chip="${escapeHtml(w)}">${escapeHtml(w)}</button>`)
+        .join('')}</div>`;
+    }
+  } else if (q.type === 'kata') {
+    const p = q.payload as KataPayload;
+    const code = ans?.kind === 'kata' ? ans.code : p.starter || '';
+    html += `<textarea class="taro-input study-json-area" rows="8" placeholder="Write your solution from scratch (Tab inserts 2 spaces)..." data-kata-code ${opts.locked ? 'disabled' : ''}>${escapeHtml(code)}</textarea>`;
+    if (opts.showTruth) {
+      html += `<div class="study-code-block" style="margin-top:8px"><div class="study-code-head"><span class="study-code-lang-pill">Reference Solution (${escapeHtml(p.code_lang || 'code')})</span></div><pre><code class="hljs">${highlightCode(p.reference, p.code_lang)}</code></pre></div>`;
+      if (p.checklist && p.checklist.length > 0) {
+        html += `<div class="study-hint-box" style="margin-top:6px"><strong>Self-check:</strong><ul>${p.checklist.map((c) => `<li>${escapeHtml(c)}</li>`).join('')}</ul></div>`;
+      }
+    }
   }
 
   container.innerHTML = html;
@@ -835,6 +899,53 @@ function renderQuestionInteractive(
       opts.onChange({ ...cur, [field]: val });
     });
   });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-bb-flip]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const bitPos = Number(btn.dataset.bbFlip);
+      const cur = ans?.kind === 'bit_builder' ? ans.value : ((q.payload as BitBuilderPayload).initial || 0);
+      soundEngine.playSelect();
+      opts.onChange({ kind: 'bit_builder', value: (cur ^ (1 << bitPos)) >>> 0 });
+    });
+  });
+
+  container.querySelectorAll<HTMLInputElement>('[data-ccloze-idx]').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const p = q.payload as CodeClozePayload;
+      const cur = ans?.kind === 'code_cloze' ? [...ans.values] : p.blanks.map(() => '');
+      cur[Number(inp.dataset.cclozeIdx)] = inp.value;
+      opts.onChange({ kind: 'code_cloze', values: cur });
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-ccloze-chip]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = q.payload as CodeClozePayload;
+      const cur = ans?.kind === 'code_cloze' ? [...ans.values] : p.blanks.map(() => '');
+      const empty = cur.findIndex((v) => !v.trim());
+      if (empty === -1) return;
+      cur[empty] = btn.dataset.cclozeChip || '';
+      soundEngine.playSelect();
+      opts.onChange({ kind: 'code_cloze', values: cur });
+    });
+  });
+
+  const kataTa = container.querySelector<HTMLTextAreaElement>('[data-kata-code]');
+  if (kataTa) {
+    kataTa.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Tab') {
+        ev.preventDefault();
+        const start = kataTa.selectionStart;
+        const end = kataTa.selectionEnd;
+        kataTa.value = kataTa.value.slice(0, start) + '  ' + kataTa.value.slice(end);
+        kataTa.selectionStart = kataTa.selectionEnd = start + 2;
+        opts.onChange({ kind: 'kata', code: kataTa.value });
+      }
+    });
+    kataTa.addEventListener('input', () => {
+      opts.onChange({ kind: 'kata', code: kataTa.value });
+    });
+  }
 }
 
 function renderBookmarkAndNoteStrip(
@@ -1651,8 +1762,8 @@ export function renderQuestSession(
                           : ''
                       }
                       ${
-                        !isCorrect && q.type === 'short_answer' && !wasUnsure
-                          ? `<button type="button" class="study-ghost-btn" data-override-ok>I was right</button>`
+                        !isCorrect && (q.type === 'short_answer' || q.type === 'kata') && !wasUnsure
+                          ? `<button type="button" class="study-ghost-btn" data-override-ok>${q.type === 'kata' ? 'My solution matches' : 'I was right'}</button>`
                           : ''
                       }
                       <button type="button" class="study-ghost-btn" data-undo-check title="Undo (Ctrl+Z)">Undo</button>
@@ -2795,4 +2906,158 @@ export function renderFeynmanSession(
 
   render();
   return () => {};
+}
+
+
+/**
+ * Quizlet-style Match Race: clear a grid of term/definition tiles as fast as possible.
+ * Mismatches shake and add a +1.0s penalty. Tracks personal best time.
+ */
+export function renderMatchRaceSession(
+  root: HTMLElement,
+  opts: {
+    title: string;
+    pairs: Array<{ id: string; front: string; back: string }>;
+    bestTimeMs?: number | null;
+    onComplete: (elapsedMs: number, xpEarned: number) => Promise<void>;
+    onClose: () => void;
+  }
+): () => void {
+  const { title, bestTimeMs, onComplete, onClose } = opts;
+  const pickedPairs = shuffle(opts.pairs).slice(0, 6);
+  type Tile = { tileId: string; pairId: string; side: 'a' | 'b'; text: string };
+  let tiles: Tile[] = shuffle([
+    ...pickedPairs.map((p, i) => ({ tileId: `a_${i}`, pairId: p.id, side: 'a' as const, text: p.front.slice(0, 95) })),
+    ...pickedPairs.map((p, i) => ({ tileId: `b_${i}`, pairId: p.id, side: 'b' as const, text: p.back.slice(0, 110) })),
+  ]);
+
+  let selectedId: string | null = null;
+  let wrongIds = new Set<string>();
+  const matchedPairIds = new Set<string>();
+  let penaltyMs = 0;
+  let mistakes = 0;
+  const startMs = performance.now();
+  let finalMs = 0;
+  let finished = false;
+
+  const timerId = window.setInterval(() => {
+    if (finished) return;
+    const el = root.querySelector<HTMLElement>('[data-race-timer]');
+    if (el) {
+      const sec = ((performance.now() - startMs + penaltyMs) / 1000).toFixed(1);
+      el.textContent = `${sec}s`;
+    }
+  }, 100);
+
+  const stopTimer = () => window.clearInterval(timerId);
+
+  const render = () => {
+    if (finished) {
+      const sec = (finalMs / 1000).toFixed(1);
+      const isNewBest = !bestTimeMs || finalMs < bestTimeMs;
+      root.innerHTML = `
+        <div class="study-session-shell">
+          <div class="study-complete-card taro-card animate-pop-in">
+            ${isNewBest ? `<div class="study-celebration-pill is-mastery">New personal best!</div>` : ''}
+            <div class="study-complete-kicker">Match Race cleared</div>
+            <h2 class="study-complete-title">${escapeHtml(title)}</h2>
+            <div class="study-stat-row">
+              <div class="study-stat-box"><div class="study-stat-num">${sec}s</div><div class="study-stat-label">Final time</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${mistakes}</div><div class="study-stat-label">Mistakes (+${mistakes}s)</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${bestTimeMs ? `${(Math.min(bestTimeMs, finalMs) / 1000).toFixed(1)}s` : `${sec}s`}</div><div class="study-stat-label">Best time</div></div>
+            </div>
+            <div class="study-row-end" style="margin-top:14px">
+              <button type="button" class="taro-btn taro-btn-primary" data-race-done>Back to module</button>
+            </div>
+          </div>
+        </div>
+      `;
+      root.querySelector('[data-race-done]')?.addEventListener('click', onClose);
+      return;
+    }
+
+    const elapsedSec = ((performance.now() - startMs + penaltyMs) / 1000).toFixed(1);
+    root.innerHTML = `
+      <div class="study-session-shell">
+        <div class="study-session-topbar">
+          <button type="button" class="taro-btn" data-exit>Close</button>
+          <span class="taro-muted" style="font-size:12px;font-weight:700">Match all ${pickedPairs.length} pairs · +1s per miss</span>
+          <div class="study-session-counters">
+            ${bestTimeMs ? `<span class="study-pill">Best: ${(bestTimeMs / 1000).toFixed(1)}s</span>` : ''}
+            <span class="study-pill is-mastery-pill" data-race-timer>${elapsedSec}s</span>
+          </div>
+        </div>
+        <div class="study-race-grid">
+          ${tiles
+            .map((t) => {
+              const matched = matchedPairIds.has(t.pairId);
+              const selected = selectedId === t.tileId;
+              const wrong = wrongIds.has(t.tileId);
+              return `<button type="button" class="study-race-tile${matched ? ' is-matched' : ''}${selected ? ' is-selected' : ''}${wrong ? ' is-wrong' : ''}" data-race-tile="${t.tileId}" ${matched ? 'disabled' : ''}>
+                ${escapeHtml(t.text)}
+              </button>`;
+            })
+            .join('')}
+        </div>
+      </div>
+    `;
+
+    root.querySelector('[data-exit]')?.addEventListener('click', () => {
+      stopTimer();
+      onClose();
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-race-tile]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const tid = btn.dataset.raceTile || '';
+        const tile = tiles.find((x) => x.tileId === tid);
+        if (!tile || matchedPairIds.has(tile.pairId)) return;
+        if (selectedId === tid) {
+          selectedId = null;
+          render();
+          return;
+        }
+        if (!selectedId) {
+          selectedId = tid;
+          soundEngine.playSelect();
+          render();
+          return;
+        }
+        const first = tiles.find((x) => x.tileId === selectedId);
+        if (!first) {
+          selectedId = tid;
+          render();
+          return;
+        }
+        if (first.pairId === tile.pairId && first.side !== tile.side) {
+          matchedPairIds.add(tile.pairId);
+          selectedId = null;
+          soundEngine.playCorrect(matchedPairIds.size);
+          if (matchedPairIds.size >= pickedPairs.length) {
+            finished = true;
+            stopTimer();
+            finalMs = Math.round(performance.now() - startMs + penaltyMs);
+            const xp = Math.max(15, 35 - mistakes * 3);
+            soundEngine.playSessionComplete(mistakes === 0);
+            celebrate.session(mistakes === 0);
+            await onComplete(finalMs, xp);
+          }
+          render();
+        } else {
+          mistakes += 1;
+          penaltyMs += 1000;
+          wrongIds = new Set([first.tileId, tile.tileId]);
+          selectedId = null;
+          soundEngine.playWrong();
+          render();
+          window.setTimeout(() => {
+            wrongIds = new Set();
+            if (!finished) render();
+          }, 420);
+        }
+      });
+    });
+  };
+
+  render();
+  return stopTimer;
 }

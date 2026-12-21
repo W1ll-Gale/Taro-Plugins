@@ -1,4 +1,11 @@
 import { escapeHtml } from './rich';
+import {
+  renderCacheLocalityLab,
+  renderEngineeringReference,
+  renderShaderPlayground,
+  renderVulkanBarrierLab,
+  stopShaderPlaygroundLoop,
+} from './engineeringLabs';
 
 export type LayoutRule = 'cpp' | 'std140' | 'std430';
 
@@ -307,7 +314,7 @@ function projectCubeSvg(yawDeg: number, pitchDeg: number, fovDeg: number, api: '
  * Interactive Coding & Graphics Programming Labs (100% offline).
  */
 export function renderCodingLabsView(container: HTMLElement): void {
-  let activeLab: 'bits' | 'layout' | 'graphics' | 'js' = 'bits';
+  let activeLab: 'bits' | 'layout' | 'graphics' | 'shader' | 'vulkan' | 'cache' | 'js' | 'ref' = 'bits';
 
   // Bit inspector state
   let bits32 = floatToBits32(3.1415927);
@@ -339,15 +346,21 @@ export function renderCodingLabsView(container: HTMLElement): void {
   let activeChallengeId = JS_CHALLENGES[0].id;
   let jsCode = JS_CHALLENGES[0].starter;
   let jsResults: Array<{ label: string; ok: boolean; detail: string }> | null = null;
+  let jsLogs: string[] = [];
 
   const render = () => {
+    stopShaderPlaygroundLoop();
     container.innerHTML = `
       <div class="study-labs-shell">
         <div class="study-tabs" style="margin-bottom:12px">
           <button type="button" class="study-tab${activeLab === 'bits' ? ' is-active' : ''}" data-lab="bits">Bits &amp; IEEE 754</button>
           <button type="button" class="study-tab${activeLab === 'layout' ? ' is-active' : ''}" data-lab="layout">Memory &amp; std140</button>
-          <button type="button" class="study-tab${activeLab === 'graphics' ? ' is-active' : ''}" data-lab="graphics">3D Graphics &amp; Pipeline</button>
-          <button type="button" class="study-tab${activeLab === 'js' ? ' is-active' : ''}" data-lab="js">JS Code Sandbox</button>
+          <button type="button" class="study-tab${activeLab === 'graphics' ? ' is-active' : ''}" data-lab="graphics">3D &amp; Pipeline</button>
+          <button type="button" class="study-tab${activeLab === 'shader' ? ' is-active' : ''}" data-lab="shader">GLSL Shader</button>
+          <button type="button" class="study-tab${activeLab === 'vulkan' ? ' is-active' : ''}" data-lab="vulkan">Vulkan Sync</button>
+          <button type="button" class="study-tab${activeLab === 'cache' ? ' is-active' : ''}" data-lab="cache">L1 Cache</button>
+          <button type="button" class="study-tab${activeLab === 'js' ? ' is-active' : ''}" data-lab="js">JS Sandbox</button>
+          <button type="button" class="study-tab${activeLab === 'ref' ? ' is-active' : ''}" data-lab="ref">Reference</button>
         </div>
         <div data-lab-body></div>
       </div>
@@ -694,6 +707,14 @@ export function renderCodingLabsView(container: HTMLElement): void {
           render();
         });
       });
+    } else if (activeLab === 'shader') {
+      renderShaderPlayground(body);
+    } else if (activeLab === 'vulkan') {
+      renderVulkanBarrierLab(body);
+    } else if (activeLab === 'cache') {
+      renderCacheLocalityLab(body);
+    } else if (activeLab === 'ref') {
+      renderEngineeringReference(body);
     } else {
       const challenge = JS_CHALLENGES.find((c) => c.id === activeChallengeId) || JS_CHALLENGES[0];
       body.innerHTML = `
@@ -709,6 +730,11 @@ export function renderCodingLabsView(container: HTMLElement): void {
             <button type="button" class="taro-btn" data-js-reset>Reset</button>
             <button type="button" class="taro-btn taro-btn-primary" data-js-run>Run tests</button>
           </div>
+          ${
+            jsLogs.length > 0
+              ? `<div class="study-stepper-out" style="margin-top:8px"><strong>console.log:</strong><pre style="margin:4px 0 0">${escapeHtml(jsLogs.join('\n'))}</pre></div>`
+              : ''
+          }
           ${
             jsResults
               ? `<div class="study-manage-list" style="margin-top:10px">
@@ -732,6 +758,7 @@ export function renderCodingLabsView(container: HTMLElement): void {
         const found = JS_CHALLENGES.find((c) => c.id === activeChallengeId) || JS_CHALLENGES[0];
         jsCode = found.starter;
         jsResults = null;
+        jsLogs = [];
         render();
       });
       body.querySelector<HTMLTextAreaElement>('[data-js-code]')?.addEventListener('input', (e) => {
@@ -740,12 +767,19 @@ export function renderCodingLabsView(container: HTMLElement): void {
       body.querySelector('[data-js-reset]')?.addEventListener('click', () => {
         jsCode = challenge.starter;
         jsResults = null;
+        jsLogs = [];
         render();
       });
       body.querySelector('[data-js-run]')?.addEventListener('click', () => {
+        jsLogs = [];
+        const mockConsole = {
+          log: (...args: unknown[]) => {
+            if (jsLogs.length < 25) jsLogs.push(args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' '));
+          },
+        };
         try {
           // eslint-disable-next-line no-new-func
-          const fn = new Function(`${jsCode}\nreturn typeof solve === 'function' ? solve : null;`)();
+          const fn = new Function('console', `${jsCode}\nreturn typeof solve === 'function' ? solve : null;`)(mockConsole);
           if (typeof fn !== 'function') {
             jsResults = [{ label: 'Entry point', ok: false, detail: 'Define function solve(...).' }];
           } else {

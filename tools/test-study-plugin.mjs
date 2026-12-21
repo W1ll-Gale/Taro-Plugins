@@ -26,6 +26,7 @@ async function loadTsBundle() {
     export * from ${JSON.stringify(path.join(studySrc, 'rich.ts'))};
     export * from ${JSON.stringify(path.join(studySrc, 'store.ts'))};
     export * from ${JSON.stringify(path.join(studySrc, 'codingTools.ts'))};
+    export * from ${JSON.stringify(path.join(studySrc, 'engineeringLabs.ts'))};
     export { initStudyPlugin } from ${JSON.stringify(path.join(studySrc, 'index.ts'))};
     `,
     'utf8'
@@ -601,6 +602,50 @@ try {
   assert.equal(analyticsAfter.byType.trace_table.correct, 1);
   assert.equal(analyticsAfter.examHistory.length, 1);
   console.log('  ok  v2.0 question types, FSRS-lite retention, exam plan, std140/IEEE 754 labs, rich steppers/tabs, Markdown->Cards, and analytics');
+
+  // 14. v2.1: bit_builder, code_cloze, kata, Anki 14-day forecast & maturity, Vulkan barrier validator, L1 cache AoS/SoA
+  const qBit = { ...baseMeta, id: 'b1', slug: 'b1', type: 'bit_builder', payload: { prompt: 'Set bits', bits: 8, expected: 0b00001101, explanation: '13' } };
+  assert.equal(mod.gradeQuestion(qBit, { kind: 'bit_builder', value: 13 }), true);
+  assert.equal(mod.gradeQuestion(qBit, { kind: 'bit_builder', value: 12 }), false);
+
+  const qCCloze = { ...baseMeta, id: 'cc1', slug: 'cc1', type: 'code_cloze', payload: { prompt: 'Fill', template: 'auto p = {{0}}<int>(5);', blanks: ['std::make_unique'], explanation: 'ok' } };
+  assert.equal(mod.gradeQuestion(qCCloze, { kind: 'code_cloze', values: ['std::make_unique'] }), true);
+
+  const qKata = { ...baseMeta, id: 'k1', slug: 'k1', type: 'kata', payload: { prompt: 'Write', reference: 'return a + b;', explanation: 'ok' } };
+  assert.equal(mod.gradeQuestion(qKata, { kind: 'kata', code: 'return a+b;' }), true);
+
+  const forecast = mod.computeReviewForecast(merged2, { [testLesson.questions[0].id]: pGood1 }, 14, now);
+  assert.equal(forecast.length, 14);
+  assert.equal(forecast[1].due, 1, '1-day interval item should appear in tomorrow bucket');
+  const maturity = mod.computeMaturityBreakdown(merged2, { [testLesson.questions[0].id]: oldCrowned });
+  assert.equal(maturity.mature, 1);
+
+  const vkOk = mod.validateVulkanBarrier('upload_to_sample', {
+    srcStage: 'TRANSFER',
+    srcAccess: 'TRANSFER_WRITE',
+    dstStage: 'FRAGMENT_SHADER',
+    dstAccess: 'SHADER_SAMPLED_READ',
+    oldLayout: 'TRANSFER_DST_OPTIMAL',
+    newLayout: 'SHADER_READ_ONLY_OPTIMAL',
+  });
+  assert.equal(vkOk.ok, true);
+  assert.equal(vkOk.optimal, true);
+
+  const vkBad = mod.validateVulkanBarrier('upload_to_sample', {
+    srcStage: 'NONE',
+    srcAccess: 'NONE',
+    dstStage: 'FRAGMENT_SHADER',
+    dstAccess: 'NONE',
+    oldLayout: 'UNDEFINED',
+    newLayout: 'GENERAL',
+  });
+  assert.equal(vkBad.ok, false);
+
+  const cacheSim = mod.simulateCacheAccess(64, 64, 12, 64);
+  assert.equal(cacheSim.aosCacheLines, 64);
+  assert.equal(cacheSim.soaCacheLines, 12);
+  assert.ok(cacheSim.bandwidthRatio > 5);
+  console.log('  ok  v2.1 bit_builder, code_cloze, kata, 14-day forecast, maturity breakdown, Vulkan barrier simulator, and L1 cache AoS/SoA');
 
   console.log('All Study plugin tests passed!');
 } finally {

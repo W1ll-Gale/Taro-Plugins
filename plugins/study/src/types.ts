@@ -13,7 +13,10 @@ export type QuestionType =
   | 'trace_table'
   | 'classify'
   | 'code_review'
-  | 'complexity';
+  | 'complexity'
+  | 'bit_builder'
+  | 'code_cloze'
+  | 'kata';
 
 export type QuestionDifficulty = 'easy' | 'medium' | 'hard';
 export type MasteryPace = 'fast' | 'balanced' | 'thorough';
@@ -174,6 +177,34 @@ export interface ComplexityPayload extends BaseQuestionPayload {
   choices?: string[];
 }
 
+export interface BitBuilderPayload extends BaseQuestionPayload {
+  /** Bit width: 8, 16, or 32 (default 8). */
+  bits: 8 | 16 | 32;
+  /** Expected unsigned integer bit pattern (e.g. 0b10100101). */
+  expected: number;
+  /** Optional starting bit pattern (default 0). */
+  initial?: number;
+  /** Optional per-bit labels from MSB (index 0) to LSB (index bits-1). */
+  labels?: string[];
+}
+
+export interface CodeClozePayload extends BaseQuestionPayload {
+  code_lang?: string;
+  /** Code template with {{0}}, {{1}}, ... inline blanks. */
+  template: string;
+  blanks: string[];
+  /** Optional token bank; if omitted, learners type into inline inputs. */
+  word_bank?: string[];
+}
+
+export interface KataPayload extends BaseQuestionPayload {
+  code_lang?: string;
+  starter?: string;
+  reference: string;
+  /** Optional key checklist points the learner should verify against their solution. */
+  checklist?: string[];
+}
+
 export type StudyQuestionPayload =
   | McqPayload
   | MultiMcqPayload
@@ -189,7 +220,10 @@ export type StudyQuestionPayload =
   | TraceTablePayload
   | ClassifyPayload
   | CodeReviewPayload
-  | ComplexityPayload;
+  | ComplexityPayload
+  | BitBuilderPayload
+  | CodeClozePayload
+  | KataPayload;
 
 export interface StudyGlossaryTerm {
   term: string;

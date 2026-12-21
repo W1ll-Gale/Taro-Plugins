@@ -1063,3 +1063,96 @@ export function computeWeeklyRecap(
 
   return { days, xp, prevXp, reviewed, activeDays, bestDay: best, nowStrong };
 }
+
+
+export interface ReviewForecastDay {
+  date: string;
+  label: string;
+  due: number;
+}
+
+/**
+ * Anki-style 14-day review forecast showing upcoming due load per day.
+ */
+export function computeReviewForecast(
+  mod: StudyModule,
+  progressMap: Record<string, StudyProgress>,
+  days = 14,
+  now = new Date()
+): ReviewForecastDay[] {
+  const startDay = new Date(now);
+  startDay.setHours(0, 0, 0, 0);
+  const startMs = startDay.getTime();
+  const counts = new Array<number>(days).fill(0);
+  const todayStr = getTodayLocalDateStr(now);
+
+  const ids: string[] = [];
+  for (const u of mod.units || []) {
+    for (const l of u.lessons || []) {
+      for (const q of l.questions || []) ids.push(q.id);
+      for (const c of l.flashcards || []) ids.push(c.id);
+    }
+  }
+
+  for (const id of ids) {
+    const p = progressMap[id];
+    if (!p || p.times_seen === 0 || isItemSuspendedOrBuried(p, todayStr)) continue;
+    if (!p.next_review_at) {
+      counts[0] += 1;
+      continue;
+    }
+    const diffDays = Math.floor((new Date(p.next_review_at).getTime() - startMs) / 86_400_000);
+    if (diffDays <= 0) counts[0] += 1;
+    else if (diffDays < days) counts[diffDays] += 1;
+  }
+
+  const out: ReviewForecastDay[] = [];
+  for (let i = 0; i < days; i++) {
+    const d = new Date(startDay);
+    d.setDate(startDay.getDate() + i);
+    const date = getTodayLocalDateStr(d);
+    const label = i === 0 ? 'Today' : i === 1 ? 'Tmrw' : `${d.getDate()}/${d.getMonth() + 1}`;
+    out.push({ date, label, due: counts[i] });
+  }
+  return out;
+}
+
+export interface MaturityBreakdown {
+  total: number;
+  unseen: number;
+  learning: number;
+  young: number;
+  mature: number;
+  suspended: number;
+}
+
+/**
+ * Anki-style card & question maturity distribution.
+ */
+export function computeMaturityBreakdown(
+  mod: StudyModule,
+  progressMap: Record<string, StudyProgress>
+): MaturityBreakdown {
+  const out: MaturityBreakdown = { total: 0, unseen: 0, learning: 0, young: 0, mature: 0, suspended: 0 };
+  for (const u of mod.units || []) {
+    for (const l of u.lessons || []) {
+      const ids = [...l.questions.map((q) => q.id), ...l.flashcards.map((c) => c.id)];
+      for (const id of ids) {
+        out.total += 1;
+        const p = progressMap[id];
+        if (p?.suspended) {
+          out.suspended += 1;
+        } else if (!p || p.times_seen === 0) {
+          out.unseen += 1;
+        } else if (p.mastery_score >= 90 || (p.interval_days || 0) >= 21) {
+          out.mature += 1;
+        } else if (p.mastery_score >= 50 || (p.interval_days || 0) >= 4) {
+          out.young += 1;
+        } else {
+          out.learning += 1;
+        }
+      }
+    }
+  }
+  return out;
+}

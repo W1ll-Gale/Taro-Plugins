@@ -973,6 +973,14 @@ export function renderLessonEditorView(
   let qDraftClassifyItems = 'Unsigned overflow | 1\nNull dereference | 2';
   let qDraftTimeWorst = 'O(log n)';
   let qDraftSpace = 'O(1)';
+  let qDraftBitWidth: 8 | 16 | 32 = 8;
+  let qDraftBitExpected = '13';
+  let qDraftBitLabels = '';
+  let qDraftCodeClozeTmpl = 'auto ptr = {{0}}<int>(42);';
+  let qDraftCodeClozeBlanks = 'std::make_unique';
+  let qDraftCodeClozeBank = 'std::make_unique\nstd::move\nnew';
+  let qDraftKataStarter = 'int binary_search(const std::vector<int>& a, int target) {\n  // ...\n}';
+  let qDraftKataRef = 'int binary_search(const std::vector<int>& a, int target) {\n  int lo = 0, hi = (int)a.size() - 1;\n  while (lo <= hi) {\n    int mid = lo + (hi - lo) / 2;\n    if (a[mid] == target) return mid;\n    if (a[mid] < target) lo = mid + 1;\n    else hi = mid - 1;\n  }\n  return -1;\n}';
 
   void taro.workspace
     .listItems()
@@ -1041,6 +1049,14 @@ export function renderLessonEditorView(
     if (Array.isArray(p.items)) qDraftClassifyItems = p.items.map((it: any) => `${it.text} | ${(it.bucket || 0) + 1}`).join('\n');
     if (typeof p.time_worst === 'string') qDraftTimeWorst = p.time_worst;
     if (typeof p.space === 'string') qDraftSpace = p.space;
+    if (p.bits === 8 || p.bits === 16 || p.bits === 32) qDraftBitWidth = p.bits;
+    if (typeof p.expected === 'number' && q.type === 'bit_builder') qDraftBitExpected = String(p.expected);
+    if (Array.isArray(p.labels)) qDraftBitLabels = p.labels.join(', ');
+    if (typeof p.template === 'string' && q.type === 'code_cloze') qDraftCodeClozeTmpl = p.template;
+    if (Array.isArray(p.blanks) && q.type === 'code_cloze') qDraftCodeClozeBlanks = p.blanks.join('\n');
+    if (Array.isArray(p.word_bank) && q.type === 'code_cloze') qDraftCodeClozeBank = p.word_bank.join('\n');
+    if (typeof p.starter === 'string') qDraftKataStarter = p.starter;
+    if (typeof p.reference === 'string') qDraftKataRef = p.reference;
   };
 
   const buildQuestionFromForm = (): { ok: true; payload: StudyQuestionPayload } | { ok: false; error: string } => {
@@ -1159,6 +1175,56 @@ export function renderLessonEditorView(
           code_lang: qDraftCodeLang.trim() || undefined,
           time_worst: qDraftTimeWorst.trim(),
           space: qDraftSpace.trim(),
+          hint,
+          explanation,
+          ...extras,
+        },
+      };
+    }
+    if (qDraftType === 'bit_builder') {
+      const exp = Number(qDraftBitExpected);
+      if (!Number.isFinite(exp)) return { ok: false, error: 'Expected bit value must be a valid integer (e.g. 13 or 0x0D).' };
+      const labels = qDraftBitLabels.split(',').map((s) => s.trim()).filter(Boolean);
+      return {
+        ok: true,
+        payload: {
+          prompt,
+          bits: qDraftBitWidth,
+          expected: exp >>> 0,
+          labels: labels.length > 0 ? labels : undefined,
+          hint,
+          explanation,
+          ...extras,
+        },
+      };
+    }
+    if (qDraftType === 'code_cloze') {
+      const blanks = qDraftCodeClozeBlanks.split('\n').map((s) => s.trim()).filter(Boolean);
+      if (!qDraftCodeClozeTmpl.trim() || blanks.length === 0) return { ok: false, error: 'Code Cloze needs a template and at least 1 blank.' };
+      const bank = qDraftCodeClozeBank.split('\n').map((s) => s.trim()).filter(Boolean);
+      return {
+        ok: true,
+        payload: {
+          prompt,
+          code_lang: qDraftCodeLang.trim() || undefined,
+          template: qDraftCodeClozeTmpl,
+          blanks,
+          word_bank: bank.length > 0 ? bank : undefined,
+          hint,
+          explanation,
+          ...extras,
+        },
+      };
+    }
+    if (qDraftType === 'kata') {
+      if (!qDraftKataRef.trim()) return { ok: false, error: 'Code Kata needs a reference solution.' };
+      return {
+        ok: true,
+        payload: {
+          prompt,
+          code_lang: qDraftCodeLang.trim() || undefined,
+          starter: qDraftKataStarter.trim() ? qDraftKataStarter : undefined,
+          reference: qDraftKataRef,
           hint,
           explanation,
           ...extras,
@@ -1455,6 +1521,9 @@ export function renderLessonEditorView(
           { id: 'classify', label: 'Classify into Buckets' },
           { id: 'code_review', label: 'Code Review (Git Diff)' },
           { id: 'complexity', label: 'Big-O Complexity' },
+          { id: 'bit_builder', label: 'Bit Builder (Toggle Bits)' },
+          { id: 'code_cloze', label: 'Code Cloze (Inline Code Blanks)' },
+          { id: 'kata', label: 'Code Kata (Write from Scratch)' },
         ];
         body.innerHTML = `
           <div class="study-editor-head" style="margin-bottom:8px">
@@ -1569,6 +1638,32 @@ export function renderLessonEditorView(
               ? `<div class="study-form-grid" style="margin-top:8px">
                   <label class="study-field"><span>Worst-case time (e.g. O(n log n))</span><input type="text" class="taro-input" value="${escapeHtml(qDraftTimeWorst)}" data-q-tworst /></label>
                   <label class="study-field"><span>Auxiliary space (e.g. O(1))</span><input type="text" class="taro-input" value="${escapeHtml(qDraftSpace)}" data-q-space /></label>
+                </div>`
+              : ''
+          }
+          ${
+            qDraftType === 'bit_builder'
+              ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Bit width</span><select class="taro-input" data-q-bb-width><option value="8" ${qDraftBitWidth === 8 ? 'selected' : ''}>8-bit</option><option value="16" ${qDraftBitWidth === 16 ? 'selected' : ''}>16-bit</option><option value="32" ${qDraftBitWidth === 32 ? 'selected' : ''}>32-bit</option></select></label>
+                  <label class="study-field"><span>Expected integer (dec or 0x hex)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftBitExpected)}" data-q-bb-exp /></label>
+                  <label class="study-field"><span>Optional bit labels (comma-separated, MSB first)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftBitLabels)}" data-q-bb-lbls /></label>
+                </div>`
+              : ''
+          }
+          ${
+            qDraftType === 'code_cloze'
+              ? `<label class="study-field" style="margin-top:8px"><span>Code template (use {{0}}, {{1}} for blanks)</span><textarea class="taro-input study-json-area" rows="4" data-q-cc-tmpl>${escapeHtml(qDraftCodeClozeTmpl)}</textarea></label>
+                 <div class="study-form-grid" style="margin-top:8px">
+                   <label class="study-field"><span>Blank answers (one per line)</span><textarea class="taro-input" rows="3" data-q-cc-blanks>${escapeHtml(qDraftCodeClozeBlanks)}</textarea></label>
+                   <label class="study-field"><span>Optional token bank (one per line)</span><textarea class="taro-input" rows="3" data-q-cc-bank>${escapeHtml(qDraftCodeClozeBank)}</textarea></label>
+                 </div>`
+              : ''
+          }
+          ${
+            qDraftType === 'kata'
+              ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Starter code (optional)</span><textarea class="taro-input study-json-area" rows="5" data-q-kata-start>${escapeHtml(qDraftKataStarter)}</textarea></label>
+                  <label class="study-field"><span>Reference solution (required)</span><textarea class="taro-input study-json-area" rows="5" data-q-kata-ref>${escapeHtml(qDraftKataRef)}</textarea></label>
                 </div>`
               : ''
           }
@@ -1727,6 +1822,31 @@ export function renderLessonEditorView(
         });
         body.querySelector<HTMLInputElement>('[data-q-space]')?.addEventListener('input', (e) => {
           qDraftSpace = (e.target as HTMLInputElement).value;
+        });
+        body.querySelector<HTMLSelectElement>('[data-q-bb-width]')?.addEventListener('change', (e) => {
+          const v = Number((e.target as HTMLSelectElement).value);
+          qDraftBitWidth = v === 32 ? 32 : v === 16 ? 16 : 8;
+        });
+        body.querySelector<HTMLInputElement>('[data-q-bb-exp]')?.addEventListener('input', (e) => {
+          qDraftBitExpected = (e.target as HTMLInputElement).value;
+        });
+        body.querySelector<HTMLInputElement>('[data-q-bb-lbls]')?.addEventListener('input', (e) => {
+          qDraftBitLabels = (e.target as HTMLInputElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-cc-tmpl]')?.addEventListener('input', (e) => {
+          qDraftCodeClozeTmpl = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-cc-blanks]')?.addEventListener('input', (e) => {
+          qDraftCodeClozeBlanks = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-cc-bank]')?.addEventListener('input', (e) => {
+          qDraftCodeClozeBank = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-kata-start]')?.addEventListener('input', (e) => {
+          qDraftKataStarter = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-kata-ref]')?.addEventListener('input', (e) => {
+          qDraftKataRef = (e.target as HTMLTextAreaElement).value;
         });
         body.querySelector('[data-q-save]')?.addEventListener('click', async () => {
           const built = buildQuestionFromForm();

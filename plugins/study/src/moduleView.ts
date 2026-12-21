@@ -35,6 +35,8 @@ import {
   collectModuleTags,
   computeExamPlan,
   computeLevelFromXp,
+  computeMaturityBreakdown,
+  computeReviewForecast,
   computeWeeklyRecap,
   countModuleTotals,
   createEmptyProgress,
@@ -70,6 +72,7 @@ import {
   LessonNotesEntry,
   renderFeynmanSession,
   renderFlashcardSession,
+  renderMatchRaceSession,
   renderMockExamSession,
   renderQuestSession,
 } from './sessionViews';
@@ -106,6 +109,12 @@ type SubView =
       unitId?: string;
       unitIds?: string[];
       lessonId?: string;
+    }
+  | {
+      kind: 'match_race';
+      title: string;
+      unitIds?: string[];
+      tag?: string;
     }
   | {
       kind: 'flashcards';
@@ -567,8 +576,44 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
             }))
             .sort((a, b) => a.pct - b.pct)
             .slice(0, 8);
-          if (typeRows.length === 0 && tagRows.length === 0 && analytics.examHistory.length === 0) return '';
           return `<div class="taro-card study-overview-card">
+            <div class="study-section-label">Anki-Style Maturity &amp; 14-Day Review Forecast</div>
+            ${(() => {
+              const mat = computeMaturityBreakdown(mod, progressMap);
+              const forecast = computeReviewForecast(mod, progressMap, 14);
+              const maxDue = Math.max(1, ...forecast.map((d) => d.due));
+              const pct = (n: number) => (mat.total > 0 ? Math.round((n / mat.total) * 100) : 0);
+              return `
+                <div class="study-maturity-bar" title="Mature ${mat.mature} · Young ${mat.young} · Learning ${mat.learning} · Unseen ${mat.unseen}">
+                  <div style="width:${pct(mat.mature)}%;background:#1FBB74"></div>
+                  <div style="width:${pct(mat.young)}%;background:#2E97F5"></div>
+                  <div style="width:${pct(mat.learning)}%;background:#FFB700"></div>
+                  <div style="width:${pct(mat.unseen)}%;background:var(--taro-border)"></div>
+                </div>
+                <div class="study-pill-row" style="margin:6px 0 12px">
+                  <span class="study-badge is-good">Mature: ${mat.mature}</span>
+                  <span class="study-badge">Young: ${mat.young}</span>
+                  <span class="study-badge is-warn">Learning: ${mat.learning}</span>
+                  <span class="study-badge">Unseen: ${mat.unseen}</span>
+                  ${mat.suspended > 0 ? `<span class="study-badge">Suspended: ${mat.suspended}</span>` : ''}
+                </div>
+                <div class="study-forecast-bars">
+                  ${forecast
+                    .map((d) => {
+                      const h = d.due > 0 ? Math.max(14, Math.round((d.due / maxDue) * 100)) : 4;
+                      return `<div class="study-forecast-col" title="${escapeHtml(d.date)}: ${d.due} due">
+                        <div class="study-forecast-bar-wrap"><div class="study-forecast-bar${d.due > 0 ? ' has-due' : ''}" style="height:${h}%"></div></div>
+                        <span class="study-forecast-lbl">${escapeHtml(d.label)}</span>
+                      </div>`;
+                    })
+                    .join('')}
+                </div>
+              `;
+            })()}
+          </div>
+          ${
+            typeRows.length > 0 || tagRows.length > 0 || analytics.examHistory.length > 0
+              ? `<div class="taro-card study-overview-card">
             <div class="study-section-label">Accuracy Breakdown (Weakest First)</div>
             ${
               typeRows.length > 0
@@ -618,7 +663,9 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
                   </div>`
                 : ''
             }
-          </div>`;
+          </div>`
+              : ''
+          }`;
         })()}
 
         <div class="taro-card study-overview-card">
@@ -1000,6 +1047,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           <button type="button" class="taro-btn study-btn-pop" data-launch-cards="all" ${flashcards.length === 0 ? 'disabled' : ''}>Flashcards</button>
           <button type="button" class="taro-btn study-btn-pop" data-launch-exam ${questions.length === 0 ? 'disabled' : ''}>Mock Exam</button>
           <button type="button" class="taro-btn study-btn-pop" data-launch-blitz ${questions.length === 0 ? 'disabled' : ''} title="90-second rapid-fire drill">Blitz 90s</button>
+          <button type="button" class="taro-btn study-btn-pop" data-launch-match-race ${flashcards.length < 3 && glossary.length < 3 ? 'disabled' : ''} title="Quizlet-style timed tile matching race">Match Race</button>
           ${mod.units.length > 1 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-interleaved ${questions.length === 0 ? 'disabled' : ''} title="Alternate across different units each question">Mix &amp; Switch</button>` : ''}
           <button type="button" class="taro-btn study-btn-pop" data-launch-feynman title="Explain topics in your own words, then check against notes">Feynman</button>
           ${dueQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="due">Review Due</button>` : ''}
@@ -1471,6 +1519,15 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       };
       render();
     });
+    mount.querySelector('[data-launch-match-race]')?.addEventListener('click', () => {
+      subView = {
+        kind: 'match_race',
+        title: `${scopeLabel()}: Match Race`,
+        unitIds: selectedUnitList.length > 0 ? selectedUnitList : undefined,
+        tag: launcherTag || undefined,
+      };
+      render();
+    });
     mount.querySelectorAll<HTMLButtonElement>('[data-unit-boss]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const u = mod.units.find((x) => x.id === btn.dataset.unitBoss);
@@ -1754,6 +1811,46 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         initialUnitId: subView.unitId,
         initialLessonId: subView.lessonId,
         onBack: closeSubView,
+      });
+      return;
+    }
+    if (subView.kind === 'match_race') {
+      const sv = subView;
+      const { flashcards } = collectModuleItems(mod, {
+        unitIds: sv.unitIds,
+        tag: sv.tag,
+      });
+      const pairs =
+        flashcards.length >= 3
+          ? flashcards.map((c) => ({ id: c.id, front: c.front, back: c.back }))
+          : glossary.map((g, i) => ({ id: `g_${i}`, front: g.term, back: g.info }));
+      if (pairs.length < 3) {
+        void taro.ui.toast('Add at least 3 flashcards or glossary terms to play Match Race', 'info');
+        closeSubView();
+        return;
+      }
+      const bestKey = `race_best_${itemId}`;
+      void taro.storage.user.get<number>(bestKey).then((bestMs) => {
+        if (subView.kind !== 'match_race') return;
+        cleanupSubView = renderMatchRaceSession(root, {
+          title: sv.title,
+          pairs,
+          bestTimeMs: typeof bestMs === 'number' ? bestMs : null,
+          onComplete: async (elapsedMs, xpEarned) => {
+            if (!bestMs || elapsedMs < bestMs) {
+              await taro.storage.user.set(bestKey, elapsedMs);
+            }
+            await recordReview({
+              progressUpdates: {},
+              xpEarned,
+              answeredCount: Math.min(6, pairs.length),
+              correctCount: Math.min(6, pairs.length),
+              sessionCompleted: true,
+              maxCombo: Math.min(6, pairs.length),
+            });
+          },
+          onClose: closeSubView,
+        });
       });
       return;
     }

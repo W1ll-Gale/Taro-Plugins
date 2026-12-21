@@ -2049,8 +2049,75 @@
       };
       return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
     }
+    if (type === "bit_builder") {
+      const prompt = String(src.prompt || "Toggle the bits to match the target pattern:").trim();
+      const rawBits = Number(src.bits);
+      const bits = rawBits === 32 ? 32 : rawBits === 16 ? 16 : 8;
+      const expected = Number(src.expected);
+      if (!prompt || !Number.isFinite(expected)) {
+        errors.push(`${label} (bit_builder): needs "prompt" and numeric "expected".`);
+        return null;
+      }
+      const labels = Array.isArray(src.labels) ? src.labels.map((l) => String(l ?? "").trim()).slice(0, bits) : void 0;
+      const payload = {
+        prompt,
+        bits,
+        expected: expected >>> 0,
+        initial: typeof src.initial === "number" && Number.isFinite(src.initial) ? src.initial >>> 0 : 0,
+        labels: labels && labels.length > 0 ? labels : void 0,
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
+    if (type === "code_cloze") {
+      const prompt = String(src.prompt || "Fill in the missing code tokens:").trim();
+      let template = String(src.template || "").replace(/\r\n/g, "\n").trimEnd();
+      const blanks = Array.isArray(src.blanks) ? src.blanks.map((b) => String(b ?? "").trim()).filter(Boolean) : [];
+      if (!template || blanks.length === 0) {
+        errors.push(`${label} (code_cloze): needs "template" and non-empty "blanks".`);
+        return null;
+      }
+      let bc = 0;
+      if (!template.includes("{{0}}") && template.includes("___")) {
+        template = template.replace(/___+/g, () => `{{${bc++}}}`);
+      }
+      const word_bank = Array.isArray(src.word_bank) ? src.word_bank.map((w) => String(w ?? "").trim()).filter(Boolean) : void 0;
+      const payload = {
+        prompt,
+        code_lang: src.code_lang ? String(src.code_lang) : void 0,
+        template,
+        blanks,
+        word_bank: word_bank && word_bank.length > 0 ? word_bank : void 0,
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
+    if (type === "kata") {
+      const prompt = String(src.prompt || "Write the solution from scratch, then compare against the reference:").trim();
+      const reference = String(src.reference || "").replace(/\r\n/g, "\n").trimEnd();
+      if (!prompt || !reference) {
+        errors.push(`${label} (kata): needs "prompt" and "reference".`);
+        return null;
+      }
+      const checklist = Array.isArray(src.checklist) ? src.checklist.map((c2) => String(c2 ?? "").trim()).filter(Boolean) : void 0;
+      const payload = {
+        prompt,
+        code_lang: src.code_lang ? String(src.code_lang) : void 0,
+        starter: src.starter ? String(src.starter).replace(/\r\n/g, "\n") : void 0,
+        reference,
+        checklist: checklist && checklist.length > 0 ? checklist : void 0,
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
     errors.push(
-      `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, or complexity.`
+      `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, complexity, bit_builder, code_cloze, or kata.`
     );
     return null;
   }
@@ -3011,7 +3078,10 @@
     trace_table: "Trace Table",
     classify: "Classify",
     code_review: "Code Review",
-    complexity: "Big-O Complexity"
+    complexity: "Big-O Complexity",
+    bit_builder: "Bit Builder",
+    code_cloze: "Code Cloze",
+    kata: "Code Kata"
   };
   function shuffle(arr) {
     const copy = [...arr];
@@ -3088,6 +3158,16 @@
       if (p.time_best && !ans.time_best) return false;
       if (p.time_avg && !ans.time_avg) return false;
       return true;
+    }
+    if (ans.kind === "bit_builder") {
+      return true;
+    }
+    if (ans.kind === "code_cloze") {
+      const p = q.payload;
+      return ans.values.length === p.blanks.length && ans.values.every((v) => v.trim().length > 0);
+    }
+    if (ans.kind === "kata") {
+      return ans.code.trim().length > 0;
     }
     return false;
   }
@@ -3203,6 +3283,25 @@
       if (p.time_avg && !eq(ans.time_avg, p.time_avg)) return false;
       return true;
     }
+    if (q.type === "bit_builder") {
+      if (ans.kind !== "bit_builder") return false;
+      const p = q.payload;
+      const mask = p.bits === 32 ? 4294967295 : (1 << p.bits) - 1;
+      return (ans.value >>> 0 & mask) === (p.expected >>> 0 & mask);
+    }
+    if (q.type === "code_cloze") {
+      if (ans.kind !== "code_cloze") return false;
+      const p = q.payload;
+      return p.blanks.every(
+        (b, idx) => normStr(ans.values[idx] || "", { caseSensitive: true, ignoreWhitespace: true }) === normStr(b, { caseSensitive: true, ignoreWhitespace: true })
+      );
+    }
+    if (q.type === "kata") {
+      if (ans.kind !== "kata") return false;
+      if (typeof ans.selfPassed === "boolean") return ans.selfPassed;
+      const p = q.payload;
+      return normStr(ans.code, { ignoreWhitespace: true }) === normStr(p.reference, { ignoreWhitespace: true });
+    }
     return false;
   }
   function summarizeCorrectAnswer(q) {
@@ -3250,6 +3349,17 @@
       if (p.time_best) parts.unshift(`Best: ${p.time_best}`);
       if (p.time_avg) parts.splice(p.time_best ? 1 : 0, 0, `Avg: ${p.time_avg}`);
       return parts.join(" · ");
+    }
+    if (q.type === "bit_builder") {
+      const p = q.payload;
+      const u = p.expected >>> 0;
+      return `0b${u.toString(2).padStart(p.bits, "0")} (0x${u.toString(16).toUpperCase().padStart(p.bits / 4, "0")})`;
+    }
+    if (q.type === "code_cloze") {
+      return q.payload.blanks.join(", ");
+    }
+    if (q.type === "kata") {
+      return q.payload.reference.split("\n")[0] || "See reference solution";
     }
     return "";
   }
@@ -4058,6 +4168,64 @@ Rules:
       if (new Date(p.last_reviewed_at).getTime() >= startMs) nowStrong += 1;
     }
     return { days, xp, prevXp, reviewed, activeDays, bestDay: best, nowStrong };
+  }
+  function computeReviewForecast(mod, progressMap, days = 14, now = /* @__PURE__ */ new Date()) {
+    const startDay = new Date(now);
+    startDay.setHours(0, 0, 0, 0);
+    const startMs = startDay.getTime();
+    const counts = new Array(days).fill(0);
+    const todayStr = getTodayLocalDateStr(now);
+    const ids = [];
+    for (const u of mod.units || []) {
+      for (const l of u.lessons || []) {
+        for (const q of l.questions || []) ids.push(q.id);
+        for (const c2 of l.flashcards || []) ids.push(c2.id);
+      }
+    }
+    for (const id of ids) {
+      const p = progressMap[id];
+      if (!p || p.times_seen === 0 || isItemSuspendedOrBuried(p, todayStr)) continue;
+      if (!p.next_review_at) {
+        counts[0] += 1;
+        continue;
+      }
+      const diffDays = Math.floor((new Date(p.next_review_at).getTime() - startMs) / 864e5);
+      if (diffDays <= 0) counts[0] += 1;
+      else if (diffDays < days) counts[diffDays] += 1;
+    }
+    const out = [];
+    for (let i2 = 0; i2 < days; i2++) {
+      const d = new Date(startDay);
+      d.setDate(startDay.getDate() + i2);
+      const date = getTodayLocalDateStr(d);
+      const label = i2 === 0 ? "Today" : i2 === 1 ? "Tmrw" : `${d.getDate()}/${d.getMonth() + 1}`;
+      out.push({ date, label, due: counts[i2] });
+    }
+    return out;
+  }
+  function computeMaturityBreakdown(mod, progressMap) {
+    const out = { total: 0, unseen: 0, learning: 0, young: 0, mature: 0, suspended: 0 };
+    for (const u of mod.units || []) {
+      for (const l of u.lessons || []) {
+        const ids = [...l.questions.map((q) => q.id), ...l.flashcards.map((c2) => c2.id)];
+        for (const id of ids) {
+          out.total += 1;
+          const p = progressMap[id];
+          if (p?.suspended) {
+            out.suspended += 1;
+          } else if (!p || p.times_seen === 0) {
+            out.unseen += 1;
+          } else if (p.mastery_score >= 90 || (p.interval_days || 0) >= 21) {
+            out.mature += 1;
+          } else if (p.mastery_score >= 50 || (p.interval_days || 0) >= 4) {
+            out.young += 1;
+          } else {
+            out.learning += 1;
+          }
+        }
+      }
+    }
+    return out;
   }
 
   // plugins/study/src/profile.ts
@@ -31857,6 +32025,18 @@ Please report this to https://github.com/markedjs/marked.`;
     if (q.type === "complexity") {
       return { kind: "complexity", time_worst: "", space: "", time_best: "", time_avg: "" };
     }
+    if (q.type === "bit_builder") {
+      const p = q.payload;
+      return { kind: "bit_builder", value: (p.initial || 0) >>> 0 };
+    }
+    if (q.type === "code_cloze") {
+      const p = q.payload;
+      return { kind: "code_cloze", values: p.blanks.map(() => "") };
+    }
+    if (q.type === "kata") {
+      const p = q.payload;
+      return { kind: "kata", code: p.starter || "" };
+    }
     return void 0;
   }
   function renderQuestionInteractive(container, q, ans, glossary, opts) {
@@ -32225,6 +32405,53 @@ Please report this to https://github.com/markedjs/marked.`;
       if (p.time_avg) html2 += renderRow("time_avg", "Average-case time", p.time_avg);
       html2 += renderRow("time_worst", "Worst-case time", p.time_worst);
       html2 += renderRow("space", "Auxiliary space", p.space);
+    } else if (q.type === "bit_builder") {
+      const p = q.payload;
+      const val = (ans?.kind === "bit_builder" ? ans.value : p.initial || 0) >>> 0;
+      const bin2 = val.toString(2).padStart(p.bits, "0").slice(-p.bits);
+      const expBin = (p.expected >>> 0).toString(2).padStart(p.bits, "0").slice(-p.bits);
+      html2 += `<div class="study-bit-grid" style="grid-template-columns:repeat(${Math.min(16, p.bits)}, minmax(0, 1fr))">`;
+      for (let i2 = 0; i2 < p.bits; i2++) {
+        const bitPos = p.bits - 1 - i2;
+        const isOn = bin2[i2] === "1";
+        const lbl = p.labels?.[i2];
+        let cls = `study-bit-cell${isOn ? " is-on is-exp" : ""}`;
+        if (opts.showTruth) {
+          cls += bin2[i2] === expBin[i2] ? " is-correct" : " is-wrong";
+        }
+        html2 += `<button type="button" class="${cls}" data-bb-flip="${bitPos}" ${opts.locked ? "disabled" : ""} title="Bit ${bitPos}${lbl ? `: ${lbl}` : ""}">
+        <div>${bin2[i2]}</div>
+        ${lbl ? `<div style="font-size:9px;opacity:0.8">${escapeHtml(lbl.slice(0, 5))}</div>` : ""}
+      </button>`;
+      }
+      html2 += `</div>`;
+      const mask = p.bits === 32 ? 4294967295 : (1 << p.bits) - 1;
+      const masked = (val & mask) >>> 0;
+      html2 += `<div class="taro-muted" style="font-size:12px;margin-top:6px">Current: <code>0b${bin2}</code> · <code>0x${masked.toString(16).toUpperCase().padStart(p.bits / 4, "0")}</code> · Decimal <strong>${masked}</strong></div>`;
+    } else if (q.type === "code_cloze") {
+      const p = q.payload;
+      const vals = ans?.kind === "code_cloze" ? ans.values : p.blanks.map(() => "");
+      const renderedCode = escapeHtml(p.template).replace(/\{\{(\d+)\}\}/g, (_2, nStr) => {
+        const i2 = Number(nStr);
+        const cur = vals[i2] || "";
+        const ok = cur.trim() === (p.blanks[i2] || "").trim();
+        const cls = opts.showTruth ? ok ? " is-correct" : " is-wrong" : "";
+        return `<input type="text" class="taro-input study-inline-code-inp${cls}" value="${escapeHtml(cur)}" placeholder="..." data-ccloze-idx="${i2}" ${opts.locked ? "disabled" : ""} />`;
+      });
+      html2 += `<div class="study-code-block"><pre><code class="hljs">${renderedCode}</code></pre></div>`;
+      if (p.word_bank && p.word_bank.length > 0 && !opts.locked) {
+        html2 += `<div class="study-word-bank">${p.word_bank.map((w) => `<button type="button" class="study-chip-btn" data-ccloze-chip="${escapeHtml(w)}">${escapeHtml(w)}</button>`).join("")}</div>`;
+      }
+    } else if (q.type === "kata") {
+      const p = q.payload;
+      const code = ans?.kind === "kata" ? ans.code : p.starter || "";
+      html2 += `<textarea class="taro-input study-json-area" rows="8" placeholder="Write your solution from scratch (Tab inserts 2 spaces)..." data-kata-code ${opts.locked ? "disabled" : ""}>${escapeHtml(code)}</textarea>`;
+      if (opts.showTruth) {
+        html2 += `<div class="study-code-block" style="margin-top:8px"><div class="study-code-head"><span class="study-code-lang-pill">Reference Solution (${escapeHtml(p.code_lang || "code")})</span></div><pre><code class="hljs">${highlightCode(p.reference, p.code_lang)}</code></pre></div>`;
+        if (p.checklist && p.checklist.length > 0) {
+          html2 += `<div class="study-hint-box" style="margin-top:6px"><strong>Self-check:</strong><ul>${p.checklist.map((c2) => `<li>${escapeHtml(c2)}</li>`).join("")}</ul></div>`;
+        }
+      }
     }
     container.innerHTML = html2;
     if (opts.locked) return;
@@ -32433,6 +32660,49 @@ Please report this to https://github.com/markedjs/marked.`;
         opts.onChange({ ...cur, [field]: val });
       });
     });
+    container.querySelectorAll("[data-bb-flip]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const bitPos = Number(btn.dataset.bbFlip);
+        const cur = ans?.kind === "bit_builder" ? ans.value : q.payload.initial || 0;
+        soundEngine.playSelect();
+        opts.onChange({ kind: "bit_builder", value: (cur ^ 1 << bitPos) >>> 0 });
+      });
+    });
+    container.querySelectorAll("[data-ccloze-idx]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const p = q.payload;
+        const cur = ans?.kind === "code_cloze" ? [...ans.values] : p.blanks.map(() => "");
+        cur[Number(inp.dataset.cclozeIdx)] = inp.value;
+        opts.onChange({ kind: "code_cloze", values: cur });
+      });
+    });
+    container.querySelectorAll("[data-ccloze-chip]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = q.payload;
+        const cur = ans?.kind === "code_cloze" ? [...ans.values] : p.blanks.map(() => "");
+        const empty = cur.findIndex((v) => !v.trim());
+        if (empty === -1) return;
+        cur[empty] = btn.dataset.cclozeChip || "";
+        soundEngine.playSelect();
+        opts.onChange({ kind: "code_cloze", values: cur });
+      });
+    });
+    const kataTa = container.querySelector("[data-kata-code]");
+    if (kataTa) {
+      kataTa.addEventListener("keydown", (ev) => {
+        if (ev.key === "Tab") {
+          ev.preventDefault();
+          const start = kataTa.selectionStart;
+          const end = kataTa.selectionEnd;
+          kataTa.value = kataTa.value.slice(0, start) + "  " + kataTa.value.slice(end);
+          kataTa.selectionStart = kataTa.selectionEnd = start + 2;
+          opts.onChange({ kind: "kata", code: kataTa.value });
+        }
+      });
+      kataTa.addEventListener("input", () => {
+        opts.onChange({ kind: "kata", code: kataTa.value });
+      });
+    }
   }
   function renderBookmarkAndNoteStrip(itemId, itemType, progressMap, onUpdate, rerender, speakSource) {
     const wrap = document.createElement("div");
@@ -33059,7 +33329,7 @@ Please report this to https://github.com/markedjs/marked.`;
                     <div class="study-btn-group">
                       ${isCorrect && !markedEasy && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-mark-easy>Too easy</button>` : ""}
                       ${isCorrect && !markedGuess && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-guess>That was a guess</button>` : ""}
-                      ${!isCorrect && q.type === "short_answer" && !wasUnsure ? `<button type="button" class="study-ghost-btn" data-override-ok>I was right</button>` : ""}
+                      ${!isCorrect && (q.type === "short_answer" || q.type === "kata") && !wasUnsure ? `<button type="button" class="study-ghost-btn" data-override-ok>${q.type === "kata" ? "My solution matches" : "I was right"}</button>` : ""}
                       <button type="button" class="study-ghost-btn" data-undo-check title="Undo (Ctrl+Z)">Undo</button>
                       ${canEdit && callbacks.onQuickEditQuestion && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-quick-edit>Edit</button>` : ""}
                     </div>
@@ -33994,6 +34264,135 @@ ${card.back}` : ""}` : card.back;
     return () => {
     };
   }
+  function renderMatchRaceSession(root, opts) {
+    const { title, bestTimeMs, onComplete, onClose } = opts;
+    const pickedPairs = shuffle(opts.pairs).slice(0, 6);
+    let tiles = shuffle([
+      ...pickedPairs.map((p, i2) => ({ tileId: `a_${i2}`, pairId: p.id, side: "a", text: p.front.slice(0, 95) })),
+      ...pickedPairs.map((p, i2) => ({ tileId: `b_${i2}`, pairId: p.id, side: "b", text: p.back.slice(0, 110) }))
+    ]);
+    let selectedId = null;
+    let wrongIds = /* @__PURE__ */ new Set();
+    const matchedPairIds = /* @__PURE__ */ new Set();
+    let penaltyMs = 0;
+    let mistakes = 0;
+    const startMs = performance.now();
+    let finalMs = 0;
+    let finished = false;
+    const timerId = window.setInterval(() => {
+      if (finished) return;
+      const el = root.querySelector("[data-race-timer]");
+      if (el) {
+        const sec = ((performance.now() - startMs + penaltyMs) / 1e3).toFixed(1);
+        el.textContent = `${sec}s`;
+      }
+    }, 100);
+    const stopTimer = () => window.clearInterval(timerId);
+    const render3 = () => {
+      if (finished) {
+        const sec = (finalMs / 1e3).toFixed(1);
+        const isNewBest = !bestTimeMs || finalMs < bestTimeMs;
+        root.innerHTML = `
+        <div class="study-session-shell">
+          <div class="study-complete-card taro-card animate-pop-in">
+            ${isNewBest ? `<div class="study-celebration-pill is-mastery">New personal best!</div>` : ""}
+            <div class="study-complete-kicker">Match Race cleared</div>
+            <h2 class="study-complete-title">${escapeHtml(title)}</h2>
+            <div class="study-stat-row">
+              <div class="study-stat-box"><div class="study-stat-num">${sec}s</div><div class="study-stat-label">Final time</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${mistakes}</div><div class="study-stat-label">Mistakes (+${mistakes}s)</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${bestTimeMs ? `${(Math.min(bestTimeMs, finalMs) / 1e3).toFixed(1)}s` : `${sec}s`}</div><div class="study-stat-label">Best time</div></div>
+            </div>
+            <div class="study-row-end" style="margin-top:14px">
+              <button type="button" class="taro-btn taro-btn-primary" data-race-done>Back to module</button>
+            </div>
+          </div>
+        </div>
+      `;
+        root.querySelector("[data-race-done]")?.addEventListener("click", onClose);
+        return;
+      }
+      const elapsedSec = ((performance.now() - startMs + penaltyMs) / 1e3).toFixed(1);
+      root.innerHTML = `
+      <div class="study-session-shell">
+        <div class="study-session-topbar">
+          <button type="button" class="taro-btn" data-exit>Close</button>
+          <span class="taro-muted" style="font-size:12px;font-weight:700">Match all ${pickedPairs.length} pairs · +1s per miss</span>
+          <div class="study-session-counters">
+            ${bestTimeMs ? `<span class="study-pill">Best: ${(bestTimeMs / 1e3).toFixed(1)}s</span>` : ""}
+            <span class="study-pill is-mastery-pill" data-race-timer>${elapsedSec}s</span>
+          </div>
+        </div>
+        <div class="study-race-grid">
+          ${tiles.map((t) => {
+        const matched = matchedPairIds.has(t.pairId);
+        const selected = selectedId === t.tileId;
+        const wrong = wrongIds.has(t.tileId);
+        return `<button type="button" class="study-race-tile${matched ? " is-matched" : ""}${selected ? " is-selected" : ""}${wrong ? " is-wrong" : ""}" data-race-tile="${t.tileId}" ${matched ? "disabled" : ""}>
+                ${escapeHtml(t.text)}
+              </button>`;
+      }).join("")}
+        </div>
+      </div>
+    `;
+      root.querySelector("[data-exit]")?.addEventListener("click", () => {
+        stopTimer();
+        onClose();
+      });
+      root.querySelectorAll("[data-race-tile]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const tid = btn.dataset.raceTile || "";
+          const tile = tiles.find((x) => x.tileId === tid);
+          if (!tile || matchedPairIds.has(tile.pairId)) return;
+          if (selectedId === tid) {
+            selectedId = null;
+            render3();
+            return;
+          }
+          if (!selectedId) {
+            selectedId = tid;
+            soundEngine.playSelect();
+            render3();
+            return;
+          }
+          const first = tiles.find((x) => x.tileId === selectedId);
+          if (!first) {
+            selectedId = tid;
+            render3();
+            return;
+          }
+          if (first.pairId === tile.pairId && first.side !== tile.side) {
+            matchedPairIds.add(tile.pairId);
+            selectedId = null;
+            soundEngine.playCorrect(matchedPairIds.size);
+            if (matchedPairIds.size >= pickedPairs.length) {
+              finished = true;
+              stopTimer();
+              finalMs = Math.round(performance.now() - startMs + penaltyMs);
+              const xp = Math.max(15, 35 - mistakes * 3);
+              soundEngine.playSessionComplete(mistakes === 0);
+              celebrate.session(mistakes === 0);
+              await onComplete(finalMs, xp);
+            }
+            render3();
+          } else {
+            mistakes += 1;
+            penaltyMs += 1e3;
+            wrongIds = /* @__PURE__ */ new Set([first.tileId, tile.tileId]);
+            selectedId = null;
+            soundEngine.playWrong();
+            render3();
+            window.setTimeout(() => {
+              wrongIds = /* @__PURE__ */ new Set();
+              if (!finished) render3();
+            }, 420);
+          }
+        });
+      });
+    };
+    render3();
+    return stopTimer;
+  }
 
   // plugins/study/src/guideAndCram.ts
   function renderStudyGuideView(container, opts) {
@@ -34373,6 +34772,566 @@ ${card.back}` : ""}` : card.back;
     render3();
   }
 
+  // plugins/study/src/engineeringLabs.ts
+  var VULKAN_SCENARIOS = [
+    {
+      id: "upload_to_sample",
+      title: "Staging Upload -> Fragment Texture Sample",
+      description: "You just ran vkCmdCopyBufferToImage on a texture and now want to sample it in a Fragment Shader.",
+      isImage: true,
+      expected: {
+        srcStage: ["TRANSFER"],
+        srcAccess: ["TRANSFER_WRITE"],
+        dstStage: ["FRAGMENT_SHADER"],
+        dstAccess: ["SHADER_SAMPLED_READ", "SHADER_READ"],
+        oldLayout: "TRANSFER_DST_OPTIMAL",
+        newLayout: "SHADER_READ_ONLY_OPTIMAL"
+      }
+    },
+    {
+      id: "compute_to_vertex",
+      title: "Compute SSBO Write -> Vertex Shader Read",
+      description: "A compute shader updated particle positions in an SSBO; the vertex shader will read them next.",
+      isImage: false,
+      expected: {
+        srcStage: ["COMPUTE_SHADER"],
+        srcAccess: ["SHADER_STORAGE_WRITE", "SHADER_WRITE"],
+        dstStage: ["VERTEX_SHADER", "VERTEX_INPUT"],
+        dstAccess: ["SHADER_STORAGE_READ", "SHADER_READ"]
+      }
+    },
+    {
+      id: "color_to_present",
+      title: "Colour Attachment Write -> Swapchain Present",
+      description: "Finished rendering to the swapchain image and need to transition it for vkQueuePresentKHR.",
+      isImage: true,
+      expected: {
+        srcStage: ["COLOR_ATTACHMENT_OUTPUT"],
+        srcAccess: ["COLOR_ATTACHMENT_WRITE"],
+        dstStage: ["BOTTOM_OF_PIPE", "NONE"],
+        dstAccess: ["NONE"],
+        oldLayout: "COLOR_ATTACHMENT_OPTIMAL",
+        newLayout: "PRESENT_SRC_KHR"
+      }
+    },
+    {
+      id: "depth_to_sample",
+      title: "Shadow Map Depth Write -> Fragment Depth Sample",
+      description: "Shadow pass wrote a depth map; the main lighting pass will sample it in the fragment shader.",
+      isImage: true,
+      expected: {
+        srcStage: ["LATE_FRAGMENT_TESTS", "EARLY_FRAGMENT_TESTS"],
+        srcAccess: ["DEPTH_STENCIL_ATTACHMENT_WRITE"],
+        dstStage: ["FRAGMENT_SHADER"],
+        dstAccess: ["SHADER_SAMPLED_READ", "SHADER_READ"],
+        oldLayout: "DEPTH_STENCIL_ATTACHMENT_OPTIMAL",
+        newLayout: "DEPTH_STENCIL_READ_ONLY_OPTIMAL"
+      }
+    }
+  ];
+  var VK_STAGES = [
+    "NONE",
+    "TRANSFER",
+    "COMPUTE_SHADER",
+    "VERTEX_INPUT",
+    "VERTEX_SHADER",
+    "EARLY_FRAGMENT_TESTS",
+    "FRAGMENT_SHADER",
+    "LATE_FRAGMENT_TESTS",
+    "COLOR_ATTACHMENT_OUTPUT",
+    "BOTTOM_OF_PIPE",
+    "ALL_COMMANDS"
+  ];
+  var VK_ACCESS = [
+    "NONE",
+    "TRANSFER_WRITE",
+    "SHADER_READ",
+    "SHADER_WRITE",
+    "SHADER_SAMPLED_READ",
+    "SHADER_STORAGE_READ",
+    "SHADER_STORAGE_WRITE",
+    "COLOR_ATTACHMENT_WRITE",
+    "DEPTH_STENCIL_ATTACHMENT_WRITE",
+    "MEMORY_READ",
+    "MEMORY_WRITE"
+  ];
+  var VK_LAYOUTS = [
+    "UNDEFINED",
+    "TRANSFER_DST_OPTIMAL",
+    "SHADER_READ_ONLY_OPTIMAL",
+    "COLOR_ATTACHMENT_OPTIMAL",
+    "DEPTH_STENCIL_ATTACHMENT_OPTIMAL",
+    "DEPTH_STENCIL_READ_ONLY_OPTIMAL",
+    "PRESENT_SRC_KHR",
+    "GENERAL"
+  ];
+  function validateVulkanBarrier(scenarioId, barrier) {
+    const sc = VULKAN_SCENARIOS.find((s) => s.id === scenarioId) || VULKAN_SCENARIOS[0];
+    const diagnostics = [];
+    let hasError = false;
+    let hasWarn = false;
+    if (barrier.srcStage === "ALL_COMMANDS" || barrier.dstStage === "ALL_COMMANDS") {
+      hasWarn = true;
+      diagnostics.push({
+        level: "warn",
+        message: "ALL_COMMANDS causes a full GPU pipeline bubble; narrow the stage mask for better overlap."
+      });
+    } else {
+      if (!sc.expected.srcStage.includes(barrier.srcStage)) {
+        hasError = true;
+        diagnostics.push({
+          level: "error",
+          message: `RAW hazard: srcStage "${barrier.srcStage}" does not wait for the producer (${sc.expected.srcStage.join(" or ")}).`
+        });
+      }
+      if (!sc.expected.dstStage.includes(barrier.dstStage)) {
+        hasError = true;
+        diagnostics.push({
+          level: "error",
+          message: `Sync gap: dstStage "${barrier.dstStage}" does not block the consumer (${sc.expected.dstStage.join(" or ")}).`
+        });
+      }
+    }
+    if (barrier.srcAccess === "MEMORY_WRITE" || barrier.dstAccess === "MEMORY_READ") {
+      hasWarn = true;
+      diagnostics.push({
+        level: "warn",
+        message: "Generic MEMORY_READ/WRITE flushes more caches than necessary; prefer specific access flags."
+      });
+    } else {
+      if (!sc.expected.srcAccess.includes(barrier.srcAccess)) {
+        hasError = true;
+        diagnostics.push({
+          level: "error",
+          message: `Cache availability missing: srcAccess should be ${sc.expected.srcAccess.join(" or ")}.`
+        });
+      }
+      if (!sc.expected.dstAccess.includes(barrier.dstAccess)) {
+        hasError = true;
+        diagnostics.push({
+          level: "error",
+          message: `Cache visibility missing: dstAccess should be ${sc.expected.dstAccess.join(" or ")}.`
+        });
+      }
+    }
+    if (sc.isImage) {
+      if (barrier.oldLayout !== sc.expected.oldLayout) {
+        hasError = true;
+        diagnostics.push({
+          level: "error",
+          message: `Image layout mismatch: oldLayout should be ${sc.expected.oldLayout} (got ${barrier.oldLayout || "none"}).`
+        });
+      }
+      if (barrier.newLayout !== sc.expected.newLayout) {
+        hasError = true;
+        diagnostics.push({
+          level: "error",
+          message: `Image layout mismatch: newLayout should be ${sc.expected.newLayout} (got ${barrier.newLayout || "none"}).`
+        });
+      }
+    }
+    if (!hasError && !hasWarn) {
+      diagnostics.push({
+        level: "ok",
+        message: "0 Validation Hazards · Optimal barrier! Producer caches are flushed and consumer stage is properly synchronised."
+      });
+    } else if (!hasError) {
+      diagnostics.push({
+        level: "ok",
+        message: "Valid synchronisation (no data race), though the scope can be tightened for higher GPU occupancy."
+      });
+    }
+    return { ok: !hasError, optimal: !hasError && !hasWarn, diagnostics };
+  }
+  function simulateCacheAccess(entityCount, structStrideBytes, hotFieldBytes, cacheLineBytes = 64) {
+    const n = Math.max(1, Math.round(entityCount));
+    const stride = Math.max(hotFieldBytes, Math.round(structStrideBytes));
+    const hot = Math.max(1, Math.round(hotFieldBytes));
+    const aosTotalBytes = n * stride;
+    const soaTotalBytes = n * hot;
+    const aosCacheLines = Math.ceil(aosTotalBytes / cacheLineBytes);
+    const soaCacheLines = Math.ceil(soaTotalBytes / cacheLineBytes);
+    const aosUsefulPct = Math.min(100, Math.round(soaTotalBytes / (aosCacheLines * cacheLineBytes) * 100));
+    const soaUsefulPct = Math.min(100, Math.round(soaTotalBytes / (soaCacheLines * cacheLineBytes) * 100));
+    const bandwidthRatio = Math.round(aosCacheLines / Math.max(1, soaCacheLines) * 10) / 10;
+    return {
+      entityCount: n,
+      aosTotalBytes,
+      soaTotalBytes,
+      aosCacheLines,
+      soaCacheLines,
+      aosUsefulPct,
+      soaUsefulPct,
+      bandwidthRatio
+    };
+  }
+  var SHADER_PRESETS = [
+    {
+      id: "sdf",
+      title: "SDF Circle & Grid",
+      frag: `precision highp float;
+uniform vec2 u_resolution;
+uniform float u_time;
+uniform vec2 u_mouse;
+
+void main() {
+  vec2 uv = (gl_FragCoord.xy - 0.5 * u_resolution) / u_resolution.y;
+  float pulse = 0.26 + 0.04 * sin(u_time * 2.5);
+  float d = length(uv) - pulse;
+  vec3 col = mix(vec3(0.12, 0.14, 0.22), vec3(0.54, 0.32, 0.97), smoothstep(0.01, -0.01, d));
+  float ring = smoothstep(0.012, 0.0, abs(d - 0.06));
+  col += ring * vec3(0.18, 0.85, 0.62);
+  gl_FragColor = vec4(col, 1.0);
+}`
+    },
+    {
+      id: "phong",
+      title: "Blinn-Phong Lit Sphere",
+      frag: `precision highp float;
+uniform vec2 u_resolution;
+uniform float u_time;
+
+void main() {
+  vec2 uv = (gl_FragCoord.xy - 0.5 * u_resolution) / u_resolution.y;
+  float r = 0.36;
+  float len2 = dot(uv, uv);
+  if (len2 > r * r) {
+    gl_FragColor = vec4(0.08, 0.09, 0.13, 1.0);
+    return;
+  }
+  vec3 N = normalize(vec3(uv, sqrt(r * r - len2)));
+  vec3 L = normalize(vec3(cos(u_time), 0.6, sin(u_time) + 1.2));
+  vec3 V = vec3(0.0, 0.0, 1.0);
+  vec3 H = normalize(L + V);
+  float diff = max(dot(N, L), 0.0);
+  float spec = pow(max(dot(N, H), 0.0), 48.0);
+  vec3 col = vec3(0.18, 0.58, 0.96) * (0.14 + 0.86 * diff) + vec3(1.0) * spec * 0.7;
+  gl_FragColor = vec4(col, 1.0);
+}`
+    },
+    {
+      id: "fresnel",
+      title: "PBR Fresnel Rim",
+      frag: `precision highp float;
+uniform vec2 u_resolution;
+uniform float u_time;
+
+void main() {
+  vec2 uv = (gl_FragCoord.xy - 0.5 * u_resolution) / u_resolution.y;
+  float r = 0.36;
+  float len2 = dot(uv, uv);
+  if (len2 > r * r) {
+    gl_FragColor = vec4(0.06, 0.07, 0.10, 1.0);
+    return;
+  }
+  vec3 N = normalize(vec3(uv, sqrt(r * r - len2)));
+  vec3 V = vec3(0.0, 0.0, 1.0);
+  float ndotv = max(dot(N, V), 0.0);
+  float fresnel = pow(1.0 - ndotv, 4.0);
+  vec3 base = mix(vec3(0.12, 0.10, 0.24), vec3(0.12, 0.75, 0.55), 0.5 + 0.5 * sin(u_time + N.y * 3.0));
+  vec3 col = base + vec3(0.95, 0.75, 0.25) * fresnel;
+  gl_FragColor = vec4(col, 1.0);
+}`
+    }
+  ];
+  var activeShaderRaf = 0;
+  function stopShaderPlaygroundLoop() {
+    if (activeShaderRaf) {
+      cancelAnimationFrame(activeShaderRaf);
+      activeShaderRaf = 0;
+    }
+  }
+  function renderShaderPlayground(mount) {
+    stopShaderPlaygroundLoop();
+    let presetId = SHADER_PRESETS[0].id;
+    let fragCode = SHADER_PRESETS[0].frag;
+    let errorLog = "";
+    let mouseX = 0.5;
+    let mouseY = 0.5;
+    const paint = () => {
+      stopShaderPlaygroundLoop();
+      mount.innerHTML = `
+      <div class="taro-card study-editor-section">
+        <div class="study-editor-head" style="margin-bottom:8px">
+          <div class="study-section-label" style="margin:0">Live GLSL Fragment Shader Playground (WebGL)</div>
+          <select class="taro-input study-select" data-sh-preset>
+            ${SHADER_PRESETS.map((p) => `<option value="${p.id}" ${p.id === presetId ? "selected" : ""}>${escapeHtml(p.title)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="study-gfx-grid">
+          <div>
+            <canvas width="320" height="220" class="study-shader-canvas" data-sh-canvas></canvas>
+            <div class="taro-muted" style="font-size:11px;margin-top:4px">Uniforms: <code>u_time</code>, <code>u_resolution</code>, <code>u_mouse</code></div>
+          </div>
+          <div>
+            <textarea class="taro-input study-json-area" rows="11" data-sh-code>${escapeHtml(fragCode)}</textarea>
+            <div class="study-row-end" style="margin-top:6px">
+              <button type="button" class="taro-btn taro-btn-primary" data-sh-run>Compile &amp; Run</button>
+            </div>
+          </div>
+        </div>
+        ${errorLog ? `<div class="study-error-box" style="margin-top:8px"><code>${escapeHtml(errorLog)}</code></div>` : ""}
+      </div>
+    `;
+      mount.querySelector("[data-sh-preset]")?.addEventListener("change", (e) => {
+        presetId = e.target.value;
+        const found = SHADER_PRESETS.find((p) => p.id === presetId) || SHADER_PRESETS[0];
+        fragCode = found.frag;
+        errorLog = "";
+        paint();
+      });
+      mount.querySelector("[data-sh-code]")?.addEventListener("input", (e) => {
+        fragCode = e.target.value;
+      });
+      mount.querySelector("[data-sh-run]")?.addEventListener("click", () => {
+        errorLog = "";
+        paint();
+      });
+      const canvas = mount.querySelector("[data-sh-canvas]");
+      if (!canvas) return;
+      canvas.addEventListener("pointermove", (ev) => {
+        const r = canvas.getBoundingClientRect();
+        mouseX = (ev.clientX - r.left) / Math.max(1, r.width);
+        mouseY = 1 - (ev.clientY - r.top) / Math.max(1, r.height);
+      });
+      const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
+      if (!gl) {
+        errorLog = "WebGL is unavailable in this browser context.";
+        return;
+      }
+      const vsSrc = `attribute vec2 a_pos; void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }`;
+      const compile = (type, src) => {
+        const sh = gl.createShader(type);
+        if (!sh) return null;
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          errorLog = gl.getShaderInfoLog(sh) || "Shader compile error";
+          gl.deleteShader(sh);
+          return null;
+        }
+        return sh;
+      };
+      const vs = compile(gl.VERTEX_SHADER, vsSrc);
+      const fs = compile(gl.FRAGMENT_SHADER, fragCode);
+      if (!vs || !fs) {
+        const errBox = document.createElement("div");
+        errBox.className = "study-error-box";
+        errBox.style.marginTop = "8px";
+        errBox.innerHTML = `<code>${escapeHtml(errorLog)}</code>`;
+        mount.querySelector(".taro-card")?.appendChild(errBox);
+        return;
+      }
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        errorLog = gl.getProgramInfoLog(prog) || "Program link error";
+        return;
+      }
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      const loc = gl.getAttribLocation(prog, "a_pos");
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      gl.useProgram(prog);
+      const uRes = gl.getUniformLocation(prog, "u_resolution");
+      const uTime = gl.getUniformLocation(prog, "u_time");
+      const uMouse = gl.getUniformLocation(prog, "u_mouse");
+      const startMs = performance.now();
+      const frame = () => {
+        if (!canvas.isConnected) {
+          stopShaderPlaygroundLoop();
+          return;
+        }
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        if (uRes) gl.uniform2f(uRes, canvas.width, canvas.height);
+        if (uTime) gl.uniform1f(uTime, (performance.now() - startMs) / 1e3);
+        if (uMouse) gl.uniform2f(uMouse, mouseX, mouseY);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        activeShaderRaf = requestAnimationFrame(frame);
+      };
+      activeShaderRaf = requestAnimationFrame(frame);
+    };
+    paint();
+  }
+  function renderVulkanBarrierLab(mount) {
+    let scenarioId = VULKAN_SCENARIOS[0].id;
+    let barrier = {
+      srcStage: "TRANSFER",
+      srcAccess: "TRANSFER_WRITE",
+      dstStage: "FRAGMENT_SHADER",
+      dstAccess: "SHADER_SAMPLED_READ",
+      oldLayout: "TRANSFER_DST_OPTIMAL",
+      newLayout: "SHADER_READ_ONLY_OPTIMAL"
+    };
+    const paint = () => {
+      const sc = VULKAN_SCENARIOS.find((s) => s.id === scenarioId) || VULKAN_SCENARIOS[0];
+      const res = validateVulkanBarrier(scenarioId, barrier);
+      mount.innerHTML = `
+      <div class="taro-card study-editor-section">
+        <div class="study-editor-head" style="margin-bottom:8px">
+          <div class="study-section-label" style="margin:0">Vulkan Synchronisation &amp; Barrier Simulator</div>
+          <select class="taro-input study-select" data-vk-sc>
+            ${VULKAN_SCENARIOS.map((s) => `<option value="${s.id}" ${s.id === sc.id ? "selected" : ""}>${escapeHtml(s.title)}</option>`).join("")}
+          </select>
+        </div>
+        <p class="taro-muted">${escapeHtml(sc.description)}</p>
+        <div class="study-form-grid" style="margin-top:10px">
+          <label class="study-field"><span>srcStageMask</span><select class="taro-input" data-vk-f="srcStage">${VK_STAGES.map((v) => `<option value="${v}" ${barrier.srcStage === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+          <label class="study-field"><span>srcAccessMask</span><select class="taro-input" data-vk-f="srcAccess">${VK_ACCESS.map((v) => `<option value="${v}" ${barrier.srcAccess === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+          <label class="study-field"><span>dstStageMask</span><select class="taro-input" data-vk-f="dstStage">${VK_STAGES.map((v) => `<option value="${v}" ${barrier.dstStage === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+          <label class="study-field"><span>dstAccessMask</span><select class="taro-input" data-vk-f="dstAccess">${VK_ACCESS.map((v) => `<option value="${v}" ${barrier.dstAccess === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+          ${sc.isImage ? `<label class="study-field"><span>oldLayout</span><select class="taro-input" data-vk-f="oldLayout">${VK_LAYOUTS.map((v) => `<option value="${v}" ${barrier.oldLayout === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+                 <label class="study-field"><span>newLayout</span><select class="taro-input" data-vk-f="newLayout">${VK_LAYOUTS.map((v) => `<option value="${v}" ${barrier.newLayout === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>` : ""}
+        </div>
+        <div class="study-manage-list" style="margin-top:12px">
+          ${res.diagnostics.map(
+        (d) => `<div class="${d.level === "ok" ? "study-valid-box" : d.level === "warn" ? "study-hint-box" : "study-error-box"}">
+                <strong>${d.level === "ok" ? "VALID" : d.level === "warn" ? "PERF" : "HAZARD"}:</strong> ${escapeHtml(d.message)}
+              </div>`
+      ).join("")}
+        </div>
+      </div>
+    `;
+      mount.querySelector("[data-vk-sc]")?.addEventListener("change", (e) => {
+        scenarioId = e.target.value;
+        barrier = {
+          srcStage: "NONE",
+          srcAccess: "NONE",
+          dstStage: "NONE",
+          dstAccess: "NONE",
+          oldLayout: "UNDEFINED",
+          newLayout: "GENERAL"
+        };
+        paint();
+      });
+      mount.querySelectorAll("[data-vk-f]").forEach((sel) => {
+        sel.addEventListener("change", () => {
+          const key = sel.dataset.vkF;
+          barrier = { ...barrier, [key]: sel.value };
+          paint();
+        });
+      });
+    };
+    paint();
+  }
+  function renderCacheLocalityLab(mount) {
+    let count = 64;
+    let stride = 64;
+    let hotBytes = 12;
+    const paint = () => {
+      const sim = simulateCacheAccess(count, stride, hotBytes, 64);
+      const visualLines = Math.min(8, sim.aosCacheLines);
+      mount.innerHTML = `
+      <div class="taro-card study-editor-section">
+        <div class="study-section-label">L1 Cache Line &amp; AoS vs SoA Visualiser (64-byte lines)</div>
+        <p class="taro-muted">Compare iterating a hot field (e.g. <code>vec3 pos</code>, 12B) inside a large struct (AoS) vs a tightly packed contiguous array (SoA).</p>
+        <div class="study-form-grid" style="margin-top:8px">
+          <label class="study-field"><span>Entities: ${count}</span><input type="range" min="16" max="512" step="16" value="${count}" data-c-n /></label>
+          <label class="study-field"><span>Struct stride: ${stride} B</span><input type="range" min="16" max="128" step="8" value="${stride}" data-c-s /></label>
+          <label class="study-field"><span>Hot field size: ${hotBytes} B</span><input type="range" min="4" max="32" step="4" value="${hotBytes}" data-c-h /></label>
+        </div>
+        <div class="study-stat-row" style="margin-top:10px">
+          <div class="study-stat-box"><div class="study-stat-num">${sim.aosCacheLines}</div><div class="study-stat-label">AoS cache lines (${sim.aosUsefulPct}% useful)</div></div>
+          <div class="study-stat-box"><div class="study-stat-num">${sim.soaCacheLines}</div><div class="study-stat-label">SoA cache lines (${sim.soaUsefulPct}% useful)</div></div>
+          <div class="study-stat-box"><div class="study-stat-num">${sim.bandwidthRatio}x</div><div class="study-stat-label">SoA bandwidth saving</div></div>
+        </div>
+        <div class="study-section-label" style="margin-top:12px">First ${visualLines} L1 Cache Lines (AoS: green = hot field, dashed = cold bytes pulled into cache)</div>
+        <div class="study-cache-lines">
+          ${Array.from({ length: visualLines }).map((_2, idx) => {
+        const hotPct = Math.min(100, Math.round(hotBytes / Math.max(hotBytes, stride) * 100));
+        return `<div class="study-cache-line-bar" title="Cache line ${idx}: ~${hotPct}% useful">
+                <div class="study-cache-hot" style="width:${hotPct}%"></div>
+              </div>`;
+      }).join("")}
+        </div>
+      </div>
+    `;
+      mount.querySelector("[data-c-n]")?.addEventListener("input", (e) => {
+        count = Number(e.target.value);
+        paint();
+      });
+      mount.querySelector("[data-c-s]")?.addEventListener("input", (e) => {
+        stride = Number(e.target.value);
+        paint();
+      });
+      mount.querySelector("[data-c-h]")?.addEventListener("input", (e) => {
+        hotBytes = Number(e.target.value);
+        paint();
+      });
+    };
+    paint();
+  }
+  var REF_TABLES = {
+    stl: [
+      { item: "std::vector / List<T>", access: "O(1)", insert: "O(1) amortised end", notes: "Contiguous heap; reallocation invalidates all iterators/refs." },
+      { item: "std::deque", access: "O(1)", insert: "O(1) front & back", notes: "Chunked blocks; not contiguous like vector." },
+      { item: "std::unordered_map / Dictionary", access: "O(1) avg", insert: "O(1) avg / O(n) worst", notes: "Hash table; rehash invalidates iterators." },
+      { item: "std::map / SortedDictionary", access: "O(log n)", insert: "O(log n)", notes: "Red-Black tree; ordered iteration, pointer-chasing cache cost." },
+      { item: "std::span / Span<T>", access: "O(1)", insert: "Non-owning view", notes: "Zero-allocation slice over contiguous memory (stack, array, vector)." },
+      { item: "std::priority_queue", access: "O(1) top", insert: "O(log n) push/pop", notes: "Binary max-heap over contiguous vector." }
+    ],
+    shaders: [
+      { item: "Linear interpolation", glsl: "mix(a, b, t)", hlsl: "lerp(a, b, t)", wgsl: "mix(a, b, t)" },
+      { item: "Fractional part", glsl: "fract(x)", hlsl: "frac(x)", wgsl: "fract(x)" },
+      { item: "Matrix * Vector", glsl: "M * v (column-major)", hlsl: "mul(M, v)", wgsl: "M * v" },
+      { item: "Screen derivative", glsl: "dFdx(x), dFdy(x)", hlsl: "ddx(x), ddy(x)", wgsl: "dpdx(x), dpdy(x)" },
+      { item: "NDC Depth Range", glsl: "OpenGL [-1, 1] / VK [0, 1]", hlsl: "DirectX [0, 1]", wgsl: "WebGPU [0, 1]" },
+      { item: "Texture Sample", glsl: "texture(tex, uv)", hlsl: "tex.Sample(samp, uv)", wgsl: "textureSample(tex, samp, uv)" }
+    ]
+  };
+  function renderEngineeringReference(mount) {
+    let sub2 = "stl";
+    let q = "";
+    const paint = () => {
+      const ql = q.trim().toLowerCase();
+      mount.innerHTML = `
+      <div class="taro-card study-editor-section">
+        <div class="study-editor-head" style="margin-bottom:8px">
+          <div class="study-section-label" style="margin:0">Engineering Quick Reference</div>
+          <div class="study-seg-group">
+            <button type="button" class="study-seg-btn${sub2 === "stl" ? " is-active" : ""}" data-ref-sub="stl">C++ STL &amp; C#</button>
+            <button type="button" class="study-seg-btn${sub2 === "shaders" ? " is-active" : ""}" data-ref-sub="shaders">GLSL / HLSL / WGSL</button>
+          </div>
+        </div>
+        <input type="search" class="taro-input" placeholder="Filter reference..." value="${escapeHtml(q)}" data-ref-q style="margin-bottom:10px" />
+        <div class="study-glossary-table-wrap">
+          ${sub2 === "stl" ? `<table class="study-glossary-table">
+                  <thead><tr><th>Container</th><th>Lookup</th><th>Insert</th><th>Notes</th></tr></thead>
+                  <tbody>
+                    ${REF_TABLES.stl.filter((r) => !ql || `${r.item} ${r.notes}`.toLowerCase().includes(ql)).map((r) => `<tr><td><code>${escapeHtml(r.item)}</code></td><td>${escapeHtml(r.access)}</td><td>${escapeHtml(r.insert)}</td><td>${escapeHtml(r.notes)}</td></tr>`).join("")}
+                  </tbody>
+                </table>` : `<table class="study-glossary-table">
+                  <thead><tr><th>Operation</th><th>GLSL</th><th>HLSL</th><th>WGSL</th></tr></thead>
+                  <tbody>
+                    ${REF_TABLES.shaders.filter((r) => !ql || `${r.item} ${r.glsl} ${r.hlsl} ${r.wgsl}`.toLowerCase().includes(ql)).map((r) => `<tr><td><strong>${escapeHtml(r.item)}</strong></td><td><code>${escapeHtml(r.glsl)}</code></td><td><code>${escapeHtml(r.hlsl)}</code></td><td><code>${escapeHtml(r.wgsl)}</code></td></tr>`).join("")}
+                  </tbody>
+                </table>`}
+        </div>
+      </div>
+    `;
+      mount.querySelectorAll("[data-ref-sub]").forEach((b) => {
+        b.addEventListener("click", () => {
+          sub2 = b.dataset.refSub === "shaders" ? "shaders" : "stl";
+          paint();
+        });
+      });
+      mount.querySelector("[data-ref-q]")?.addEventListener("input", (e) => {
+        q = e.target.value;
+        paint();
+        const inp = mount.querySelector("[data-ref-q]");
+        if (inp) {
+          inp.focus();
+          inp.setSelectionRange(q.length, q.length);
+        }
+      });
+    };
+    paint();
+  }
+
   // plugins/study/src/codingTools.ts
   var TYPE_SPECS = {
     bool: { cpp: [1, 1], std140: [4, 4], std430: [4, 4] },
@@ -34641,14 +35600,20 @@ ${card.back}` : ""}` : card.back;
     let activeChallengeId = JS_CHALLENGES[0].id;
     let jsCode = JS_CHALLENGES[0].starter;
     let jsResults = null;
+    let jsLogs = [];
     const render3 = () => {
+      stopShaderPlaygroundLoop();
       container.innerHTML = `
       <div class="study-labs-shell">
         <div class="study-tabs" style="margin-bottom:12px">
           <button type="button" class="study-tab${activeLab === "bits" ? " is-active" : ""}" data-lab="bits">Bits &amp; IEEE 754</button>
           <button type="button" class="study-tab${activeLab === "layout" ? " is-active" : ""}" data-lab="layout">Memory &amp; std140</button>
-          <button type="button" class="study-tab${activeLab === "graphics" ? " is-active" : ""}" data-lab="graphics">3D Graphics &amp; Pipeline</button>
-          <button type="button" class="study-tab${activeLab === "js" ? " is-active" : ""}" data-lab="js">JS Code Sandbox</button>
+          <button type="button" class="study-tab${activeLab === "graphics" ? " is-active" : ""}" data-lab="graphics">3D &amp; Pipeline</button>
+          <button type="button" class="study-tab${activeLab === "shader" ? " is-active" : ""}" data-lab="shader">GLSL Shader</button>
+          <button type="button" class="study-tab${activeLab === "vulkan" ? " is-active" : ""}" data-lab="vulkan">Vulkan Sync</button>
+          <button type="button" class="study-tab${activeLab === "cache" ? " is-active" : ""}" data-lab="cache">L1 Cache</button>
+          <button type="button" class="study-tab${activeLab === "js" ? " is-active" : ""}" data-lab="js">JS Sandbox</button>
+          <button type="button" class="study-tab${activeLab === "ref" ? " is-active" : ""}" data-lab="ref">Reference</button>
         </div>
         <div data-lab-body></div>
       </div>
@@ -34972,6 +35937,14 @@ ${card.back}` : ""}` : card.back;
             render3();
           });
         });
+      } else if (activeLab === "shader") {
+        renderShaderPlayground(body);
+      } else if (activeLab === "vulkan") {
+        renderVulkanBarrierLab(body);
+      } else if (activeLab === "cache") {
+        renderCacheLocalityLab(body);
+      } else if (activeLab === "ref") {
+        renderEngineeringReference(body);
       } else {
         const challenge = JS_CHALLENGES.find((c2) => c2.id === activeChallengeId) || JS_CHALLENGES[0];
         body.innerHTML = `
@@ -34987,6 +35960,7 @@ ${card.back}` : ""}` : card.back;
             <button type="button" class="taro-btn" data-js-reset>Reset</button>
             <button type="button" class="taro-btn taro-btn-primary" data-js-run>Run tests</button>
           </div>
+          ${jsLogs.length > 0 ? `<div class="study-stepper-out" style="margin-top:8px"><strong>console.log:</strong><pre style="margin:4px 0 0">${escapeHtml(jsLogs.join("\n"))}</pre></div>` : ""}
           ${jsResults ? `<div class="study-manage-list" style="margin-top:10px">
                   ${jsResults.map(
           (r) => `<div class="study-manage-row">
@@ -35003,6 +35977,7 @@ ${card.back}` : ""}` : card.back;
           const found = JS_CHALLENGES.find((c2) => c2.id === activeChallengeId) || JS_CHALLENGES[0];
           jsCode = found.starter;
           jsResults = null;
+          jsLogs = [];
           render3();
         });
         body.querySelector("[data-js-code]")?.addEventListener("input", (e) => {
@@ -35011,12 +35986,19 @@ ${card.back}` : ""}` : card.back;
         body.querySelector("[data-js-reset]")?.addEventListener("click", () => {
           jsCode = challenge.starter;
           jsResults = null;
+          jsLogs = [];
           render3();
         });
         body.querySelector("[data-js-run]")?.addEventListener("click", () => {
+          jsLogs = [];
+          const mockConsole = {
+            log: (...args) => {
+              if (jsLogs.length < 25) jsLogs.push(args.map((a2) => typeof a2 === "object" ? JSON.stringify(a2) : String(a2)).join(" "));
+            }
+          };
           try {
-            const fn2 = new Function(`${jsCode}
-return typeof solve === 'function' ? solve : null;`)();
+            const fn2 = new Function("console", `${jsCode}
+return typeof solve === 'function' ? solve : null;`)(mockConsole);
             if (typeof fn2 !== "function") {
               jsResults = [{ label: "Entry point", ok: false, detail: "Define function solve(...)." }];
             } else {
@@ -35852,6 +36834,14 @@ return typeof solve === 'function' ? solve : null;`)();
     let qDraftClassifyItems = "Unsigned overflow | 1\nNull dereference | 2";
     let qDraftTimeWorst = "O(log n)";
     let qDraftSpace = "O(1)";
+    let qDraftBitWidth = 8;
+    let qDraftBitExpected = "13";
+    let qDraftBitLabels = "";
+    let qDraftCodeClozeTmpl = "auto ptr = {{0}}<int>(42);";
+    let qDraftCodeClozeBlanks = "std::make_unique";
+    let qDraftCodeClozeBank = "std::make_unique\nstd::move\nnew";
+    let qDraftKataStarter = "int binary_search(const std::vector<int>& a, int target) {\n  // ...\n}";
+    let qDraftKataRef = "int binary_search(const std::vector<int>& a, int target) {\n  int lo = 0, hi = (int)a.size() - 1;\n  while (lo <= hi) {\n    int mid = lo + (hi - lo) / 2;\n    if (a[mid] == target) return mid;\n    if (a[mid] < target) lo = mid + 1;\n    else hi = mid - 1;\n  }\n  return -1;\n}";
     void taro.workspace.listItems().then((items) => {
       workspaceItems = items.filter((i2) => i2.id !== mod.id);
       render3();
@@ -35916,6 +36906,14 @@ return typeof solve === 'function' ? solve : null;`)();
       if (Array.isArray(p.items)) qDraftClassifyItems = p.items.map((it2) => `${it2.text} | ${(it2.bucket || 0) + 1}`).join("\n");
       if (typeof p.time_worst === "string") qDraftTimeWorst = p.time_worst;
       if (typeof p.space === "string") qDraftSpace = p.space;
+      if (p.bits === 8 || p.bits === 16 || p.bits === 32) qDraftBitWidth = p.bits;
+      if (typeof p.expected === "number" && q.type === "bit_builder") qDraftBitExpected = String(p.expected);
+      if (Array.isArray(p.labels)) qDraftBitLabels = p.labels.join(", ");
+      if (typeof p.template === "string" && q.type === "code_cloze") qDraftCodeClozeTmpl = p.template;
+      if (Array.isArray(p.blanks) && q.type === "code_cloze") qDraftCodeClozeBlanks = p.blanks.join("\n");
+      if (Array.isArray(p.word_bank) && q.type === "code_cloze") qDraftCodeClozeBank = p.word_bank.join("\n");
+      if (typeof p.starter === "string") qDraftKataStarter = p.starter;
+      if (typeof p.reference === "string") qDraftKataRef = p.reference;
     };
     const buildQuestionFromForm = () => {
       const prompt = qDraftPrompt.trim();
@@ -36015,6 +37013,56 @@ return typeof solve === 'function' ? solve : null;`)();
             code_lang: qDraftCodeLang.trim() || void 0,
             time_worst: qDraftTimeWorst.trim(),
             space: qDraftSpace.trim(),
+            hint,
+            explanation,
+            ...extras
+          }
+        };
+      }
+      if (qDraftType === "bit_builder") {
+        const exp = Number(qDraftBitExpected);
+        if (!Number.isFinite(exp)) return { ok: false, error: "Expected bit value must be a valid integer (e.g. 13 or 0x0D)." };
+        const labels = qDraftBitLabels.split(",").map((s) => s.trim()).filter(Boolean);
+        return {
+          ok: true,
+          payload: {
+            prompt,
+            bits: qDraftBitWidth,
+            expected: exp >>> 0,
+            labels: labels.length > 0 ? labels : void 0,
+            hint,
+            explanation,
+            ...extras
+          }
+        };
+      }
+      if (qDraftType === "code_cloze") {
+        const blanks = qDraftCodeClozeBlanks.split("\n").map((s) => s.trim()).filter(Boolean);
+        if (!qDraftCodeClozeTmpl.trim() || blanks.length === 0) return { ok: false, error: "Code Cloze needs a template and at least 1 blank." };
+        const bank = qDraftCodeClozeBank.split("\n").map((s) => s.trim()).filter(Boolean);
+        return {
+          ok: true,
+          payload: {
+            prompt,
+            code_lang: qDraftCodeLang.trim() || void 0,
+            template: qDraftCodeClozeTmpl,
+            blanks,
+            word_bank: bank.length > 0 ? bank : void 0,
+            hint,
+            explanation,
+            ...extras
+          }
+        };
+      }
+      if (qDraftType === "kata") {
+        if (!qDraftKataRef.trim()) return { ok: false, error: "Code Kata needs a reference solution." };
+        return {
+          ok: true,
+          payload: {
+            prompt,
+            code_lang: qDraftCodeLang.trim() || void 0,
+            starter: qDraftKataStarter.trim() ? qDraftKataStarter : void 0,
+            reference: qDraftKataRef,
             hint,
             explanation,
             ...extras
@@ -36278,7 +37326,10 @@ return typeof solve === 'function' ? solve : null;`)();
             { id: "parsons", label: "Parsons Code (Order + Indent)" },
             { id: "classify", label: "Classify into Buckets" },
             { id: "code_review", label: "Code Review (Git Diff)" },
-            { id: "complexity", label: "Big-O Complexity" }
+            { id: "complexity", label: "Big-O Complexity" },
+            { id: "bit_builder", label: "Bit Builder (Toggle Bits)" },
+            { id: "code_cloze", label: "Code Cloze (Inline Code Blanks)" },
+            { id: "kata", label: "Code Kata (Write from Scratch)" }
           ];
           body.innerHTML = `
           <div class="study-editor-head" style="margin-bottom:8px">
@@ -36356,6 +37407,20 @@ return typeof solve === 'function' ? solve : null;`)();
           ${qDraftType === "complexity" ? `<div class="study-form-grid" style="margin-top:8px">
                   <label class="study-field"><span>Worst-case time (e.g. O(n log n))</span><input type="text" class="taro-input" value="${escapeHtml(qDraftTimeWorst)}" data-q-tworst /></label>
                   <label class="study-field"><span>Auxiliary space (e.g. O(1))</span><input type="text" class="taro-input" value="${escapeHtml(qDraftSpace)}" data-q-space /></label>
+                </div>` : ""}
+          ${qDraftType === "bit_builder" ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Bit width</span><select class="taro-input" data-q-bb-width><option value="8" ${qDraftBitWidth === 8 ? "selected" : ""}>8-bit</option><option value="16" ${qDraftBitWidth === 16 ? "selected" : ""}>16-bit</option><option value="32" ${qDraftBitWidth === 32 ? "selected" : ""}>32-bit</option></select></label>
+                  <label class="study-field"><span>Expected integer (dec or 0x hex)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftBitExpected)}" data-q-bb-exp /></label>
+                  <label class="study-field"><span>Optional bit labels (comma-separated, MSB first)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftBitLabels)}" data-q-bb-lbls /></label>
+                </div>` : ""}
+          ${qDraftType === "code_cloze" ? `<label class="study-field" style="margin-top:8px"><span>Code template (use {{0}}, {{1}} for blanks)</span><textarea class="taro-input study-json-area" rows="4" data-q-cc-tmpl>${escapeHtml(qDraftCodeClozeTmpl)}</textarea></label>
+                 <div class="study-form-grid" style="margin-top:8px">
+                   <label class="study-field"><span>Blank answers (one per line)</span><textarea class="taro-input" rows="3" data-q-cc-blanks>${escapeHtml(qDraftCodeClozeBlanks)}</textarea></label>
+                   <label class="study-field"><span>Optional token bank (one per line)</span><textarea class="taro-input" rows="3" data-q-cc-bank>${escapeHtml(qDraftCodeClozeBank)}</textarea></label>
+                 </div>` : ""}
+          ${qDraftType === "kata" ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Starter code (optional)</span><textarea class="taro-input study-json-area" rows="5" data-q-kata-start>${escapeHtml(qDraftKataStarter)}</textarea></label>
+                  <label class="study-field"><span>Reference solution (required)</span><textarea class="taro-input study-json-area" rows="5" data-q-kata-ref>${escapeHtml(qDraftKataRef)}</textarea></label>
                 </div>` : ""}
           ${qDraftType === "true_false" ? `<label class="study-field" style="margin-top:8px">
                   <span>Correct answer</span>
@@ -36491,6 +37556,31 @@ return typeof solve === 'function' ? solve : null;`)();
           });
           body.querySelector("[data-q-space]")?.addEventListener("input", (e) => {
             qDraftSpace = e.target.value;
+          });
+          body.querySelector("[data-q-bb-width]")?.addEventListener("change", (e) => {
+            const v = Number(e.target.value);
+            qDraftBitWidth = v === 32 ? 32 : v === 16 ? 16 : 8;
+          });
+          body.querySelector("[data-q-bb-exp]")?.addEventListener("input", (e) => {
+            qDraftBitExpected = e.target.value;
+          });
+          body.querySelector("[data-q-bb-lbls]")?.addEventListener("input", (e) => {
+            qDraftBitLabels = e.target.value;
+          });
+          body.querySelector("[data-q-cc-tmpl]")?.addEventListener("input", (e) => {
+            qDraftCodeClozeTmpl = e.target.value;
+          });
+          body.querySelector("[data-q-cc-blanks]")?.addEventListener("input", (e) => {
+            qDraftCodeClozeBlanks = e.target.value;
+          });
+          body.querySelector("[data-q-cc-bank]")?.addEventListener("input", (e) => {
+            qDraftCodeClozeBank = e.target.value;
+          });
+          body.querySelector("[data-q-kata-start]")?.addEventListener("input", (e) => {
+            qDraftKataStarter = e.target.value;
+          });
+          body.querySelector("[data-q-kata-ref]")?.addEventListener("input", (e) => {
+            qDraftKataRef = e.target.value;
           });
           body.querySelector("[data-q-save]")?.addEventListener("click", async () => {
             const built = buildQuestionFromForm();
@@ -36990,8 +38080,40 @@ return typeof solve === 'function' ? solve : null;`)();
           answered: s.answered,
           pct: Math.round(s.correct / s.answered * 100)
         })).sort((a2, b) => a2.pct - b.pct).slice(0, 8);
-        if (typeRows.length === 0 && tagRows.length === 0 && analytics.examHistory.length === 0) return "";
         return `<div class="taro-card study-overview-card">
+            <div class="study-section-label">Anki-Style Maturity &amp; 14-Day Review Forecast</div>
+            ${(() => {
+          const mat = computeMaturityBreakdown(mod, progressMap);
+          const forecast = computeReviewForecast(mod, progressMap, 14);
+          const maxDue = Math.max(1, ...forecast.map((d) => d.due));
+          const pct = (n) => mat.total > 0 ? Math.round(n / mat.total * 100) : 0;
+          return `
+                <div class="study-maturity-bar" title="Mature ${mat.mature} · Young ${mat.young} · Learning ${mat.learning} · Unseen ${mat.unseen}">
+                  <div style="width:${pct(mat.mature)}%;background:#1FBB74"></div>
+                  <div style="width:${pct(mat.young)}%;background:#2E97F5"></div>
+                  <div style="width:${pct(mat.learning)}%;background:#FFB700"></div>
+                  <div style="width:${pct(mat.unseen)}%;background:var(--taro-border)"></div>
+                </div>
+                <div class="study-pill-row" style="margin:6px 0 12px">
+                  <span class="study-badge is-good">Mature: ${mat.mature}</span>
+                  <span class="study-badge">Young: ${mat.young}</span>
+                  <span class="study-badge is-warn">Learning: ${mat.learning}</span>
+                  <span class="study-badge">Unseen: ${mat.unseen}</span>
+                  ${mat.suspended > 0 ? `<span class="study-badge">Suspended: ${mat.suspended}</span>` : ""}
+                </div>
+                <div class="study-forecast-bars">
+                  ${forecast.map((d) => {
+            const h = d.due > 0 ? Math.max(14, Math.round(d.due / maxDue * 100)) : 4;
+            return `<div class="study-forecast-col" title="${escapeHtml(d.date)}: ${d.due} due">
+                        <div class="study-forecast-bar-wrap"><div class="study-forecast-bar${d.due > 0 ? " has-due" : ""}" style="height:${h}%"></div></div>
+                        <span class="study-forecast-lbl">${escapeHtml(d.label)}</span>
+                      </div>`;
+          }).join("")}
+                </div>
+              `;
+        })()}
+          </div>
+          ${typeRows.length > 0 || tagRows.length > 0 || analytics.examHistory.length > 0 ? `<div class="taro-card study-overview-card">
             <div class="study-section-label">Accuracy Breakdown (Weakest First)</div>
             ${typeRows.length > 0 ? `<div class="study-breakdown-box">
                     ${typeRows.map((r) => {
@@ -37021,7 +38143,7 @@ return typeof solve === 'function' ? solve : null;`)();
                         </div>`
         ).join("")}
                   </div>` : ""}
-          </div>`;
+          </div>` : ""}`;
       })()}
 
         <div class="taro-card study-overview-card">
@@ -37321,6 +38443,7 @@ return typeof solve === 'function' ? solve : null;`)();
           <button type="button" class="taro-btn study-btn-pop" data-launch-cards="all" ${flashcards.length === 0 ? "disabled" : ""}>Flashcards</button>
           <button type="button" class="taro-btn study-btn-pop" data-launch-exam ${questions.length === 0 ? "disabled" : ""}>Mock Exam</button>
           <button type="button" class="taro-btn study-btn-pop" data-launch-blitz ${questions.length === 0 ? "disabled" : ""} title="90-second rapid-fire drill">Blitz 90s</button>
+          <button type="button" class="taro-btn study-btn-pop" data-launch-match-race ${flashcards.length < 3 && glossary.length < 3 ? "disabled" : ""} title="Quizlet-style timed tile matching race">Match Race</button>
           ${mod.units.length > 1 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-interleaved ${questions.length === 0 ? "disabled" : ""} title="Alternate across different units each question">Mix &amp; Switch</button>` : ""}
           <button type="button" class="taro-btn study-btn-pop" data-launch-feynman title="Explain topics in your own words, then check against notes">Feynman</button>
           ${dueQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="due">Review Due</button>` : ""}
@@ -37734,6 +38857,15 @@ return typeof solve === 'function' ? solve : null;`)();
         };
         render3();
       });
+      mount.querySelector("[data-launch-match-race]")?.addEventListener("click", () => {
+        subView = {
+          kind: "match_race",
+          title: `${scopeLabel()}: Match Race`,
+          unitIds: selectedUnitList.length > 0 ? selectedUnitList : void 0,
+          tag: launcherTag || void 0
+        };
+        render3();
+      });
       mount.querySelectorAll("[data-unit-boss]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const u = mod.units.find((x) => x.id === btn.dataset.unitBoss);
@@ -38009,6 +39141,43 @@ return typeof solve === 'function' ? solve : null;`)();
           initialUnitId: subView.unitId,
           initialLessonId: subView.lessonId,
           onBack: closeSubView
+        });
+        return;
+      }
+      if (subView.kind === "match_race") {
+        const sv = subView;
+        const { flashcards } = collectModuleItems(mod, {
+          unitIds: sv.unitIds,
+          tag: sv.tag
+        });
+        const pairs = flashcards.length >= 3 ? flashcards.map((c2) => ({ id: c2.id, front: c2.front, back: c2.back })) : glossary.map((g2, i2) => ({ id: `g_${i2}`, front: g2.term, back: g2.info }));
+        if (pairs.length < 3) {
+          void taro.ui.toast("Add at least 3 flashcards or glossary terms to play Match Race", "info");
+          closeSubView();
+          return;
+        }
+        const bestKey = `race_best_${itemId}`;
+        void taro.storage.user.get(bestKey).then((bestMs) => {
+          if (subView.kind !== "match_race") return;
+          cleanupSubView = renderMatchRaceSession(root, {
+            title: sv.title,
+            pairs,
+            bestTimeMs: typeof bestMs === "number" ? bestMs : null,
+            onComplete: async (elapsedMs, xpEarned) => {
+              if (!bestMs || elapsedMs < bestMs) {
+                await taro.storage.user.set(bestKey, elapsedMs);
+              }
+              await recordReview({
+                progressUpdates: {},
+                xpEarned,
+                answeredCount: Math.min(6, pairs.length),
+                correctCount: Math.min(6, pairs.length),
+                sessionCompleted: true,
+                maxCombo: Math.min(6, pairs.length)
+              });
+            },
+            onClose: closeSubView
+          });
         });
         return;
       }

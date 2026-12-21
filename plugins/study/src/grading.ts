@@ -1,9 +1,12 @@
 import type {
+  BitBuilderPayload,
   ClassifyPayload,
   ClozePayload,
+  CodeClozePayload,
   CodeReviewPayload,
   ComplexityPayload,
   EnrichedQuestion,
+  KataPayload,
   MatchPairsPayload,
   McqPayload,
   MultiMcqPayload,
@@ -47,6 +50,9 @@ export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
   classify: 'Classify',
   code_review: 'Code Review',
   complexity: 'Big-O Complexity',
+  bit_builder: 'Bit Builder',
+  code_cloze: 'Code Cloze',
+  kata: 'Code Kata',
 };
 
 export type ExamAnswer =
@@ -66,7 +72,10 @@ export type ExamAnswer =
     }
   | { kind: 'trace_table'; cells: Record<string, string> }
   | { kind: 'classify'; placements: Record<number, number> }
-  | { kind: 'complexity'; time_worst: string; space: string; time_best?: string; time_avg?: string };
+  | { kind: 'complexity'; time_worst: string; space: string; time_best?: string; time_avg?: string }
+  | { kind: 'bit_builder'; value: number }
+  | { kind: 'code_cloze'; values: string[] }
+  | { kind: 'kata'; code: string; selfPassed?: boolean };
 
 export function shuffle<T>(arr: T[]): T[] {
   const copy = [...arr];
@@ -148,6 +157,16 @@ export function isAnswerComplete(q: EnrichedQuestion, ans: ExamAnswer | undefine
     if (p.time_best && !ans.time_best) return false;
     if (p.time_avg && !ans.time_avg) return false;
     return true;
+  }
+  if (ans.kind === 'bit_builder') {
+    return true;
+  }
+  if (ans.kind === 'code_cloze') {
+    const p = q.payload as CodeClozePayload;
+    return ans.values.length === p.blanks.length && ans.values.every((v) => v.trim().length > 0);
+  }
+  if (ans.kind === 'kata') {
+    return ans.code.trim().length > 0;
   }
   return false;
 }
@@ -282,6 +301,27 @@ export function gradeQuestion(q: EnrichedQuestion, ans: ExamAnswer | undefined):
     if (p.time_avg && !eq(ans.time_avg, p.time_avg)) return false;
     return true;
   }
+  if (q.type === 'bit_builder') {
+    if (ans.kind !== 'bit_builder') return false;
+    const p = q.payload as BitBuilderPayload;
+    const mask = p.bits === 32 ? 0xffffffff : (1 << p.bits) - 1;
+    return ((ans.value >>> 0) & mask) === ((p.expected >>> 0) & mask);
+  }
+  if (q.type === 'code_cloze') {
+    if (ans.kind !== 'code_cloze') return false;
+    const p = q.payload as CodeClozePayload;
+    return p.blanks.every(
+      (b, idx) =>
+        normStr(ans.values[idx] || '', { caseSensitive: true, ignoreWhitespace: true }) ===
+        normStr(b, { caseSensitive: true, ignoreWhitespace: true })
+    );
+  }
+  if (q.type === 'kata') {
+    if (ans.kind !== 'kata') return false;
+    if (typeof ans.selfPassed === 'boolean') return ans.selfPassed;
+    const p = q.payload as KataPayload;
+    return normStr(ans.code, { ignoreWhitespace: true }) === normStr(p.reference, { ignoreWhitespace: true });
+  }
   return false;
 }
 
@@ -335,6 +375,17 @@ export function summarizeCorrectAnswer(q: EnrichedQuestion): string {
     if (p.time_best) parts.unshift(`Best: ${p.time_best}`);
     if (p.time_avg) parts.splice(p.time_best ? 1 : 0, 0, `Avg: ${p.time_avg}`);
     return parts.join(' · ');
+  }
+  if (q.type === 'bit_builder') {
+    const p = q.payload as BitBuilderPayload;
+    const u = p.expected >>> 0;
+    return `0b${u.toString(2).padStart(p.bits, '0')} (0x${u.toString(16).toUpperCase().padStart(p.bits / 4, '0')})`;
+  }
+  if (q.type === 'code_cloze') {
+    return (q.payload as CodeClozePayload).blanks.join(', ');
+  }
+  if (q.type === 'kata') {
+    return (q.payload as KataPayload).reference.split('\n')[0] || 'See reference solution';
   }
   return '';
 }
