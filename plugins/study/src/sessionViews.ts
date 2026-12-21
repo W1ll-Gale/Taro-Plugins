@@ -9,6 +9,7 @@ import type {
   EnrichedFlashcard,
   EnrichedQuestion,
   GraphTraversePayload,
+  HotspotPayload,
   KataPayload,
   MatchPairsPayload,
   McqPayload,
@@ -18,6 +19,7 @@ import type {
   ParsonsPayload,
   PredictOutputPayload,
   ReviewRating,
+  ShaderChallengePayload,
   ShortAnswerPayload,
   SpotBugPayload,
   StudyGlossaryTerm,
@@ -28,6 +30,7 @@ import type {
   StudyProgress,
   TraceTablePayload,
   TrueFalsePayload,
+  VectorCanvasPayload,
   VulkanBarrierPayload,
 } from './types';
 import {
@@ -45,6 +48,12 @@ import {
 } from './grading';
 import { escapeHtml, highlightCode, renderRichHtml } from './rich';
 import { mountCodeEditor, renderLineDiffHtml } from './codeEditor';
+import {
+  buildDiagram2dSvgContent,
+  compareShaderSamples,
+  mountQuestionVisual,
+  runWebGL2FragmentShader,
+} from './visualLearning';
 import { soundEngine } from './sound';
 import {
   animateCountUp,
@@ -184,6 +193,16 @@ function createInitialAnswer(q: EnrichedQuestion): ExamAnswer | undefined {
   if (q.type === 'graph_traverse') {
     return { kind: 'graph_traverse', order: [] };
   }
+  if (q.type === 'vector_canvas') {
+    return { kind: 'vector_canvas', point: null };
+  }
+  if (q.type === 'shader_challenge') {
+    const p = q.payload as ShaderChallengePayload;
+    return { kind: 'shader_challenge', code: p.starter || '' };
+  }
+  if (q.type === 'hotspot') {
+    return { kind: 'hotspot', selectedIds: [] };
+  }
   return undefined;
 }
 
@@ -202,6 +221,9 @@ function renderQuestionInteractive(
   const payload = q.payload as any;
 
   let html = `<div class="study-q-prompt">${rich(payload.prompt || '', false)}</div>`;
+  if (payload.visual) {
+    html += `<div data-q-visual></div>`;
+  }
 
   if (
     (q.type === 'mcq' ||
@@ -779,9 +801,146 @@ function renderQuestionInteractive(
         ${!opts.locked && order.length > 0 ? `<button type="button" class="taro-btn" data-graph-clear>Reset</button>` : ''}
       </div>
     </div>`;
+  } else if (q.type === 'vector_canvas') {
+    const p = q.payload as VectorCanvasPayload;
+    const pt = ans?.kind === 'vector_canvas' ? ans.point : null;
+    const origin = p.origin ?? [0, 0];
+    const mode = p.mode || 'vector';
+    const xRange = p.x_range ?? [-5, 5];
+    const yRange = p.y_range ?? [-5, 5];
+    const extraParts: string[] = [];
+    const baseDiag = buildDiagram2dSvgContent(
+      {
+        kind: 'diagram2d',
+        x_range: xRange,
+        y_range: yRange,
+        grid: true,
+        axes: true,
+        vectors: p.given_vectors,
+        points: p.given_points,
+      },
+      { width: 440, height: 280 }
+    );
+    if (pt) {
+      const [ox, oy] = baseDiag.toSvg(origin[0], origin[1]);
+      const [tx, ty] = baseDiag.toSvg(pt[0], pt[1]);
+      const col = opts.showTruth ? (gradeQuestion(q, ans) ? '#1FBB74' : '#FA5130') : '#8A52F7';
+      if (mode === 'vector') {
+        const ang = Math.atan2(ty - oy, tx - ox);
+        const ah = 10;
+        extraParts.push(`<line x1="${ox.toFixed(1)}" y1="${oy.toFixed(1)}" x2="${tx.toFixed(1)}" y2="${ty.toFixed(1)}" stroke="${col}" stroke-width="3" />`);
+        extraParts.push(`<polygon points="${tx.toFixed(1)},${ty.toFixed(1)} ${(tx - ah * Math.cos(ang - 0.4)).toFixed(1)},${(ty - ah * Math.sin(ang - 0.4)).toFixed(1)} ${(tx - ah * Math.cos(ang + 0.4)).toFixed(1)},${(ty - ah * Math.sin(ang + 0.4)).toFixed(1)}" fill="${col}" />`);
+      }
+      extraParts.push(`<circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="6" fill="${col}" stroke="#fff" stroke-width="2" />`);
+    }
+    if (opts.showTruth) {
+      const [ox, oy] = baseDiag.toSvg(origin[0], origin[1]);
+      const [ex, ey] = baseDiag.toSvg(p.expected[0], p.expected[1]);
+      if (mode === 'vector') {
+        extraParts.push(`<line x1="${ox.toFixed(1)}" y1="${oy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="#1FBB74" stroke-width="2.5" stroke-dasharray="5 3" />`);
+      }
+      extraParts.push(`<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="6" fill="none" stroke="#1FBB74" stroke-width="2.5" />`);
+    }
+    const finalDiag = buildDiagram2dSvgContent(
+      {
+        kind: 'diagram2d',
+        x_range: xRange,
+        y_range: yRange,
+        grid: true,
+        axes: true,
+        vectors: p.given_vectors,
+        points: p.given_points,
+      },
+      { width: 440, height: 280, extraSvg: extraParts.join('') }
+    );
+    const mag = pt ? Math.hypot(pt[0] - origin[0], pt[1] - origin[1]).toFixed(2) : '-';
+    const deg = pt ? Math.round((Math.atan2(pt[1] - origin[1], pt[0] - origin[0]) * 180) / Math.PI) : 0;
+    html += `<div class="study-visual-card">
+      <div class="study-visual-toolbar">
+        <span class="study-visual-kicker">${mode === 'vector' ? 'Click or drag to place vector' : 'Click or drag to plot point'}</span>
+        <span class="taro-muted" style="font-size:12px;font-family:monospace">${pt ? `(${pt[0]}, ${pt[1]})${mode === 'vector' ? ` · |v|=${mag} · ${deg}°` : ''}` : 'Not placed yet'}</span>
+      </div>
+      <div data-vec-canvas-wrap style="cursor:${opts.locked ? 'default' : 'crosshair'}">${finalDiag.svg}</div>
+    </div>`;
+  } else if (q.type === 'shader_challenge') {
+    const p = q.payload as ShaderChallengePayload;
+    const st = ans?.kind === 'shader_challenge' ? ans : { kind: 'shader_challenge' as const, code: p.starter || '' };
+    html += `<div class="study-visual-card">
+      <div class="study-shader-compare">
+        <div class="study-shader-pane">
+          <div class="study-section-label">Target Output</div>
+          <canvas class="study-visual-canvas" width="220" height="140" data-shader-ref></canvas>
+        </div>
+        <div class="study-shader-pane">
+          <div class="study-section-label">Your Shader Output</div>
+          <canvas class="study-visual-canvas" width="220" height="140" data-shader-user></canvas>
+        </div>
+      </div>
+      <div data-shader-q-editor style="margin-top:8px"></div>
+      <div class="study-row-end" style="margin-top:8px">
+        ${st.detail ? `<span class="taro-muted" style="font-size:12px;margin-right:auto">${escapeHtml(st.detail)}</span>` : ''}
+        ${!opts.locked ? `<button type="button" class="taro-btn" data-shader-test>Compile &amp; Test</button>` : ''}
+      </div>
+      ${opts.showTruth ? `<div class="study-code-block" style="margin-top:8px"><div class="study-code-head"><span class="study-code-lang-pill">Reference GLSL</span></div><pre><code class="hljs">${highlightCode(p.reference, 'glsl')}</code></pre></div>` : ''}
+    </div>`;
+  } else if (q.type === 'hotspot') {
+    const p = q.payload as HotspotPayload;
+    const picked = new Set(ans?.kind === 'hotspot' ? ans.selectedIds : []);
+    const correctSet = new Set(p.correct_ids);
+    const diagBase = buildDiagram2dSvgContent(p.diagram, { width: 440, height: 260 });
+    const regionsSvg = p.regions
+      .map((reg) => {
+        const [cx, cy] = diagBase.toSvg(reg.x, reg.y);
+        const r = reg.r ?? 18;
+        const isSel = picked.has(reg.id);
+        const isRight = correctSet.has(reg.id);
+        let fill = isSel ? 'rgba(138,82,247,0.34)' : 'rgba(138,82,247,0.12)';
+        let stroke = isSel ? '#8A52F7' : 'var(--taro-accent)';
+        if (opts.showTruth) {
+          if (isSel && isRight) {
+            fill = 'rgba(31,187,116,0.35)';
+            stroke = '#1FBB74';
+          } else if (isSel && !isRight) {
+            fill = 'rgba(250,81,48,0.35)';
+            stroke = '#FA5130';
+          } else if (!isSel && isRight) {
+            fill = 'rgba(255,183,0,0.35)';
+            stroke = '#FFB700';
+          }
+        }
+        return `<g data-hotspot-id="${escapeHtml(reg.id)}" style="cursor:${opts.locked ? 'default' : 'pointer'}">
+          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="2.4" />
+          ${reg.label ? `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" fill="var(--taro-text)" font-size="11" font-weight="700">${escapeHtml(reg.label)}</text>` : ''}
+        </g>`;
+      })
+      .join('');
+    const fullDiag = buildDiagram2dSvgContent(p.diagram, { width: 440, height: 260, extraSvg: regionsSvg });
+    html += `<div class="study-visual-card">
+      <div class="study-visual-toolbar">
+        <span class="study-visual-kicker">Click ${p.correct_ids.length > 1 ? `${p.correct_ids.length} target regions` : 'the target region'} on the diagram</span>
+        <span class="taro-muted" style="font-size:12px">${picked.size} selected</span>
+      </div>
+      ${fullDiag.svg}
+    </div>`;
   }
 
   container.innerHTML = html;
+
+  const visHost = container.querySelector<HTMLElement>('[data-q-visual]');
+  if (visHost && payload.visual) {
+    mountQuestionVisual(visHost, payload.visual);
+  }
+
+  // Mount WebGL2 shader canvases even when locked so target + user output stay visible after checking
+  if (q.type === 'shader_challenge') {
+    const p = q.payload as ShaderChallengePayload;
+    const refCanvas = container.querySelector<HTMLCanvasElement>('[data-shader-ref]');
+    const userCanvas = container.querySelector<HTMLCanvasElement>('[data-shader-user]');
+    const code = ans?.kind === 'shader_challenge' ? ans.code : p.starter || '';
+    if (refCanvas) runWebGL2FragmentShader(refCanvas, p.reference, { timeSec: 0 });
+    if (userCanvas && code.trim()) runWebGL2FragmentShader(userCanvas, code, { timeSec: 0 });
+  }
+
   if (opts.locked) return;
 
   // Bind interactive handlers
@@ -1100,6 +1259,130 @@ function renderQuestionInteractive(
   container.querySelector('[data-graph-clear]')?.addEventListener('click', () => {
     opts.onChange({ kind: 'graph_traverse', order: [] });
   });
+
+  if (q.type === 'vector_canvas') {
+    const p = q.payload as VectorCanvasPayload;
+    const wrap = container.querySelector<HTMLElement>('[data-vec-canvas-wrap]');
+    const svgEl = wrap?.querySelector<SVGSVGElement>('svg');
+    if (svgEl) {
+      const xRange = p.x_range ?? [-5, 5];
+      const yRange = p.y_range ?? [-5, 5];
+      const step = p.step ?? 0.5;
+      const { fromSvg } = buildDiagram2dSvgContent(
+        { kind: 'diagram2d', x_range: xRange, y_range: yRange },
+        { width: 440, height: 280 }
+      );
+      const pickFromEvent = (e: PointerEvent) => {
+        const rect = svgEl.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const sx = ((e.clientX - rect.left) / rect.width) * 440;
+        const sy = ((e.clientY - rect.top) / rect.height) * 280;
+        const [rx, ry] = fromSvg(sx, sy);
+        const snap = (v: number, lo: number, hi: number) =>
+          Math.max(lo, Math.min(hi, Math.round(v / step) * step));
+        const nx = Number(snap(rx, xRange[0], xRange[1]).toFixed(2));
+        const ny = Number(snap(ry, yRange[0], yRange[1]).toFixed(2));
+        opts.onChange({ kind: 'vector_canvas', point: [nx, ny] });
+      };
+      let dragging = false;
+      svgEl.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        soundEngine.playSelect();
+        pickFromEvent(e);
+      });
+      svgEl.addEventListener('pointermove', (e) => {
+        if (dragging) pickFromEvent(e);
+      });
+      const stop = () => {
+        dragging = false;
+      };
+      svgEl.addEventListener('pointerup', stop);
+      svgEl.addEventListener('pointerleave', stop);
+    }
+  }
+
+  if (q.type === 'shader_challenge') {
+    const p = q.payload as ShaderChallengePayload;
+    const edHost = container.querySelector<HTMLElement>('[data-shader-q-editor]');
+    const curCode = ans?.kind === 'shader_challenge' ? ans.code : p.starter || '';
+    if (edHost) {
+      mountCodeEditor(edHost, {
+        value: curCode,
+        lang: 'glsl',
+        minHeightPx: 148,
+        disabled: opts.locked,
+        onChange: (next) => {
+          opts.onChange({ kind: 'shader_challenge', code: next });
+        },
+      });
+    }
+    container.querySelector('[data-shader-test]')?.addEventListener('click', () => {
+      const refCanvas = container.querySelector<HTMLCanvasElement>('[data-shader-ref]');
+      const userCanvas = container.querySelector<HTMLCanvasElement>('[data-shader-user]');
+      const uvs: Array<[number, number]> =
+        p.sample_uvs && p.sample_uvs.length > 0
+          ? p.sample_uvs
+          : [
+              [0.5, 0.5],
+              [0.2, 0.2],
+              [0.8, 0.2],
+              [0.2, 0.8],
+              [0.8, 0.8],
+            ];
+      const latestCode = ans?.kind === 'shader_challenge' ? ans.code : curCode;
+      if (!refCanvas || !userCanvas) return;
+      const refRes = runWebGL2FragmentShader(refCanvas, p.reference, { timeSec: 0, sampleUvs: uvs });
+      const userRes = runWebGL2FragmentShader(userCanvas, latestCode, { timeSec: 0, sampleUvs: uvs });
+      if (!userRes.ok) {
+        opts.onChange({
+          kind: 'shader_challenge',
+          code: latestCode,
+          passed: false,
+          detail: `Compile error: ${userRes.error || 'Failed'}`,
+        });
+        return;
+      }
+      if (!refRes.ok || !refRes.samples || !userRes.samples) {
+        opts.onChange({
+          kind: 'shader_challenge',
+          code: latestCode,
+          passed: false,
+          detail: refRes.error || 'WebGL2 sampling unavailable',
+        });
+        return;
+      }
+      const cmp = compareShaderSamples(userRes.samples, refRes.samples, p.tolerance ?? 0.08);
+      opts.onChange({
+        kind: 'shader_challenge',
+        code: latestCode,
+        passed: cmp.ok,
+        detail: cmp.ok
+          ? `Matched ${cmp.passed}/${cmp.total} sample UVs!`
+          : `Matched ${cmp.passed}/${cmp.total} sample UVs. Keep tweaking.`,
+      });
+    });
+  }
+
+  if (q.type === 'hotspot') {
+    const p = q.payload as HotspotPayload;
+    const multi = p.correct_ids.length > 1;
+    container.querySelectorAll<SVGGElement>('[data-hotspot-id]').forEach((g) => {
+      g.addEventListener('click', () => {
+        const id = g.getAttribute('data-hotspot-id') || '';
+        if (!id) return;
+        soundEngine.playSelect();
+        const cur = ans?.kind === 'hotspot' ? [...ans.selectedIds] : [];
+        if (multi) {
+          const i = cur.indexOf(id);
+          if (i >= 0) cur.splice(i, 1);
+          else cur.push(id);
+          opts.onChange({ kind: 'hotspot', selectedIds: cur });
+        } else {
+          opts.onChange({ kind: 'hotspot', selectedIds: [id] });
+        }
+      });
+    });
+  }
 }
 
 function renderBookmarkAndNoteStrip(

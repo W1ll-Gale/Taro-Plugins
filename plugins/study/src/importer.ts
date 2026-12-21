@@ -6,6 +6,7 @@ import type {
   CodeReviewPayload,
   ComplexityPayload,
   GraphTraversePayload,
+  HotspotPayload,
   KataPayload,
   MasteryPace,
   MatchPairsPayload,
@@ -20,6 +21,8 @@ import type {
   PredictOutputPayload,
   QuestionDifficulty,
   QuestionType,
+  QuestionVisual,
+  ShaderChallengePayload,
   ShortAnswerPayload,
   SpotBugPayload,
   StudyLabId,
@@ -30,6 +33,7 @@ import type {
   StudyUnit,
   TraceTablePayload,
   TrueFalsePayload,
+  VectorCanvasPayload,
   VulkanBarrierPayload,
 } from './types';
 
@@ -154,6 +158,52 @@ function normalizeMasteryConfig(raw: unknown): StudyMasteryConfig | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function normalizeQuestionVisual(raw: unknown): QuestionVisual | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const v = raw as any;
+  if (v.kind === 'scene3d' && Array.isArray(v.objects) && v.objects.length > 0) {
+    return {
+      kind: 'scene3d',
+      objects: v.objects,
+      camera: v.camera && typeof v.camera === 'object' ? v.camera : undefined,
+      light: Array.isArray(v.light) && v.light.length === 3 ? v.light : undefined,
+      caption: v.caption ? String(v.caption).trim() : undefined,
+    };
+  }
+  if (v.kind === 'diagram2d') {
+    return {
+      kind: 'diagram2d',
+      x_range: Array.isArray(v.x_range) && v.x_range.length === 2 ? [Number(v.x_range[0]), Number(v.x_range[1])] : undefined,
+      y_range: Array.isArray(v.y_range) && v.y_range.length === 2 ? [Number(v.y_range[0]), Number(v.y_range[1])] : undefined,
+      grid: v.grid !== false,
+      axes: v.axes !== false,
+      shapes: Array.isArray(v.shapes) ? v.shapes : undefined,
+      vectors: Array.isArray(v.vectors) ? v.vectors : undefined,
+      points: Array.isArray(v.points) ? v.points : undefined,
+      caption: v.caption ? String(v.caption).trim() : undefined,
+    };
+  }
+  if (v.kind === 'shader' && typeof v.code === 'string' && v.code.trim()) {
+    return {
+      kind: 'shader',
+      code: v.code.replace(/\r\n/g, '\n'),
+      animate: Boolean(v.animate),
+      caption: v.caption ? String(v.caption).trim() : undefined,
+    };
+  }
+  if (v.kind === 'memory' && Array.isArray(v.fields) && v.fields.length > 0) {
+    return {
+      kind: 'memory',
+      rule: v.rule === 'cpp' || v.rule === 'std430' ? v.rule : 'std140',
+      fields: v.fields
+        .filter((f: any) => f && typeof f.name === 'string' && typeof f.type === 'string')
+        .map((f: any) => ({ name: String(f.name), type: String(f.type) })),
+      caption: v.caption ? String(v.caption).trim() : undefined,
+    };
+  }
+  return undefined;
+}
+
 function validateAndNormalizeQuestion(
   raw: any,
   index: number,
@@ -188,7 +238,9 @@ function validateAndNormalizeQuestion(
   const solution_steps = Array.isArray(src.solution_steps)
     ? src.solution_steps.map((s: any) => String(s ?? '').trim()).filter(Boolean)
     : undefined;
+  const visual = normalizeQuestionVisual(src.visual);
   const commonExtras = {
+    ...(visual ? { visual } : {}),
     ...(followup_prompt ? { followup_prompt } : {}),
     ...(followup_answer ? { followup_answer } : {}),
     ...(solution_steps && solution_steps.length > 0 ? { solution_steps } : {}),
@@ -814,8 +866,94 @@ function validateAndNormalizeQuestion(
     return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
   }
 
+  if (type === 'vector_canvas') {
+    const prompt = String(src.prompt || 'Place the target vector or coordinate on the grid:').trim();
+    const exp = Array.isArray(src.expected) && src.expected.length >= 2
+      ? [Number(src.expected[0]), Number(src.expected[1])] as [number, number]
+      : null;
+    if (!exp || !Number.isFinite(exp[0]) || !Number.isFinite(exp[1])) {
+      errors.push(`${label} (vector_canvas): needs numeric "expected": [x, y].`);
+      return null;
+    }
+    const payload: VectorCanvasPayload = {
+      prompt,
+      mode: src.mode === 'point' ? 'point' : 'vector',
+      x_range: Array.isArray(src.x_range) && src.x_range.length === 2 ? [Number(src.x_range[0]), Number(src.x_range[1])] : undefined,
+      y_range: Array.isArray(src.y_range) && src.y_range.length === 2 ? [Number(src.y_range[0]), Number(src.y_range[1])] : undefined,
+      step: Number.isFinite(Number(src.step)) && Number(src.step) > 0 ? Number(src.step) : undefined,
+      origin: Array.isArray(src.origin) && src.origin.length === 2 ? [Number(src.origin[0]), Number(src.origin[1])] : undefined,
+      given_vectors: Array.isArray(src.given_vectors) ? src.given_vectors : undefined,
+      given_points: Array.isArray(src.given_points) ? src.given_points : undefined,
+      expected: exp,
+      tolerance: Number.isFinite(Number(src.tolerance)) && Number(src.tolerance) >= 0 ? Number(src.tolerance) : undefined,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
+  if (type === 'shader_challenge') {
+    const prompt = String(src.prompt || 'Edit the GLSL fragment shader to match the target output:').trim();
+    const starter = String(src.starter || '').replace(/\r\n/g, '\n');
+    const reference = String(src.reference || '').replace(/\r\n/g, '\n');
+    if (!starter.trim() || !reference.trim()) {
+      errors.push(`${label} (shader_challenge): needs "starter" and "reference" GLSL shaders.`);
+      return null;
+    }
+    const sample_uvs = Array.isArray(src.sample_uvs)
+      ? src.sample_uvs
+          .filter((uv: any) => Array.isArray(uv) && uv.length >= 2)
+          .map((uv: any) => [Number(uv[0]), Number(uv[1])] as [number, number])
+      : undefined;
+    const payload: ShaderChallengePayload = {
+      prompt,
+      starter,
+      reference,
+      sample_uvs: sample_uvs && sample_uvs.length > 0 ? sample_uvs : undefined,
+      tolerance: Number.isFinite(Number(src.tolerance)) ? Number(src.tolerance) : undefined,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
+  if (type === 'hotspot') {
+    const prompt = String(src.prompt || 'Click the correct target region(s) on the diagram:').trim();
+    const diagram = normalizeQuestionVisual({ kind: 'diagram2d', ...(src.diagram || {}) });
+    const regions = Array.isArray(src.regions)
+      ? src.regions
+          .filter((r: any) => r && r.id && Number.isFinite(Number(r.x)) && Number.isFinite(Number(r.y)))
+          .map((r: any) => ({
+            id: String(r.id).trim(),
+            x: Number(r.x),
+            y: Number(r.y),
+            r: Number.isFinite(Number(r.r)) ? Number(r.r) : undefined,
+            label: r.label ? String(r.label).trim() : undefined,
+          }))
+      : [];
+    const correct_ids = Array.isArray(src.correct_ids)
+      ? src.correct_ids.map((id: any) => String(id).trim()).filter(Boolean)
+      : [];
+    if (!diagram || diagram.kind !== 'diagram2d' || regions.length < 2 || correct_ids.length === 0) {
+      errors.push(`${label} (hotspot): needs "diagram", at least 2 "regions", and non-empty "correct_ids".`);
+      return null;
+    }
+    const payload: HotspotPayload = {
+      prompt,
+      diagram,
+      regions,
+      correct_ids,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
   errors.push(
-    `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, complexity, bit_builder, code_cloze, kata, vulkan_barrier, or graph_traverse.`
+    `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, complexity, bit_builder, code_cloze, kata, vulkan_barrier, graph_traverse, vector_canvas, shader_challenge, or hotspot.`
   );
   return null;
 }
@@ -1221,7 +1359,8 @@ export const AI_AUTHORING_PROMPT = `Turn the study materials (slides, notes, rea
 1. **Output ONLY valid JSON** (no intro or outro text). Escape newlines as \`\\n\` and backslashes in LaTeX as \`\\\\\`.
 2. **Sound like a normal person**: write plain, direct English like good study notes. No em-dashes, no buzzwords or hype, no rhetorical filler.
 3. **Test real understanding**:
-   - Mix question types that fit the subject: \`mcq\`, \`true_false\`, \`cloze\` (fill-in-the-blank with \`{{0}}\` blanks and \`word_bank\`), \`match_pairs\` (terms and definitions), \`order_steps\` (processes/sequences), plus \`predict_output\` and \`spot_bug\` when the topic includes code or worked examples.
+   - Mix question types that fit the subject: \`mcq\`, \`true_false\`, \`cloze\` (fill-in-the-blank with \`{{0}}\` blanks and \`word_bank\`), \`match_pairs\` (terms and definitions), \`order_steps\` (processes/sequences), \`hotspot\` (click target region on a 2D diagram), \`vector_canvas\` (plot a point/vector on a grid), plus \`predict_output\` and \`spot_bug\` when the topic includes code or worked examples.
+   - Any question can also include an optional interactive \`visual\` block: \`{ "kind": "scene3d", "objects": [{ "kind": "cube"|"sphere"|"pyramid"|"plane"|"axes"|"grid"|"vector", "pos": [0,0,0], "color": "#8A52F7", "spin": true }] }\` (interactive drag-to-orbit 3D model!) or \`{ "kind": "diagram2d", "x_range": [-5,5], "y_range": [-3,3], "shapes": [...], "vectors": [...], "points": [...] }\`.
    - Every question needs a short, clear \`explanation\` saying why the answer is right and why the wrong ones fail, plus an optional 1-line \`hint\`.
 4. **Formatting supported in \`summary_md\`, \`front\`, \`back\`, \`prompt\`, \`explanation\`**:
    - Standard Markdown (**bold**, \`inline code\`, bullet lists, comparison tables)
@@ -1669,7 +1808,12 @@ export const GRAPHICS_AI_AUTHORING_PROMPT = `Turn the graphics programming mater
    - **Shader & maths tracing**: use \`trace_table\`, \`predict_output\`, \`numeric\`, and \`parsons\` for dot/cross products, matrix multiplication order, OpenGL \`[-1,1]\` vs Vulkan \`[0,1]\` NDC depth, normal transformation (inverse-transpose), and Fresnel/Cook-Torrance terms.
    - **Comparisons**: use \`\`\`tabs\` code blocks in \`summary_md\` to compare OpenGL vs Vulkan or GLSL vs HLSL side by side.
 3. **Schema**: \`{ "schema_version": 1, "module": { "slug", "code", "title", "color", "labs": ["bits", "layout", "shader", "vulkan"], "mastery": { "pace": "balanced", "allow_mastery_challenge": true, "challenge_pass_pct": 85 }, "units": [{ "slug", "title", "lessons": [{ "slug", "title", "summary_md", "glossary", "flashcards", "questions" }] }] } }\`.
-4. Supported question types: \`mcq\`, \`multi_mcq\`, \`true_false\`, \`cloze\`, \`short_answer\`, \`numeric\`, \`match_pairs\`, \`order_steps\`, \`predict_output\`, \`spot_bug\`, \`parsons\`, \`trace_table\`, \`classify\`, \`code_review\`, \`complexity\`, \`bit_builder\`, \`code_cloze\`, \`kata\`, \`vulkan_barrier\`, \`graph_traverse\`.`;
+4. **Interactive 3D models & visual questions**:
+   - Attach an interactive drag-to-orbit 3D scene to ANY question via \`"visual": { "kind": "scene3d", "objects": [{ "kind": "axes" }, { "kind": "grid" }, { "kind": "cube"|"sphere"|"pyramid"|"plane", "pos": [0,0,0], "color": "#8A52F7", "spin": true }, { "kind": "vector", "from": [0,0,0], "to": [0,1.5,0], "color": "#22c55e", "label": "N" }], "camera": { "ndc": "vulkan" }, "caption": "..." }\`, or \`"visual": { "kind": "memory", "rule": "std140", "fields": [...] }\`, or \`"visual": { "kind": "shader", "code": "#version 300 es..." }\`.
+   - Use \`vector_canvas\` (\`{ "mode": "vector"|"point", "x_range": [-5,5], "y_range": [-5,5], "step": 1, "given_vectors": [...], "expected": [2,3] }\`) for reflection vectors, normals, dot/cross geometry, or UV coordinates.
+   - Use \`shader_challenge\` (\`{ "starter": "#version 300 es...", "reference": "#version 300 es...", "sample_uvs": [[0.5,0.5], [0.2,0.8]] }\`) for graded live WebGL2 fragment shader exercises.
+   - Use \`hotspot\` (\`{ "diagram": { "x_range": [0,10], "y_range": [0,6], "shapes": [...] }, "regions": [{ "id": "vs", "x": 2, "y": 3, "label": "VS" }], "correct_ids": ["vs"] }\`) for clickable pipeline / coordinate diagrams.
+5. Supported question types: \`mcq\`, \`multi_mcq\`, \`true_false\`, \`cloze\`, \`short_answer\`, \`numeric\`, \`match_pairs\`, \`order_steps\`, \`predict_output\`, \`spot_bug\`, \`parsons\`, \`trace_table\`, \`classify\`, \`code_review\`, \`complexity\`, \`bit_builder\`, \`code_cloze\`, \`kata\`, \`vulkan_barrier\`, \`graph_traverse\`, \`vector_canvas\`, \`shader_challenge\`, \`hotspot\`.`;
 
 export function createCodingSampleBundle(): NormalizedImportBundle {
   return {
@@ -1865,6 +2009,56 @@ export function createCodingSampleBundle(): NormalizedImportBundle {
                   time_worst: 'O(log n)',
                   space: 'O(1)',
                   explanation: 'Each iteration halves the search interval (O(log n)) and uses only a constant number of index variables (O(1) auxiliary space).',
+                },
+              },
+              {
+                slug: 'gfx-q7-3d-normal',
+                type: 'mcq',
+                difficulty: 'medium',
+                tags: ['graphics', '3d', 'normals'],
+                position: 6,
+                payload: {
+                  prompt: 'Orbit the 3D scene below. If the cube is scaled non-uniformly by `(2, 1, 1)`, how must surface normal `N` be transformed so it stays perpendicular to the face?',
+                  visual: {
+                    kind: 'scene3d',
+                    objects: [
+                      { kind: 'grid', pos: [0, -0.9, 0] },
+                      { kind: 'axes', scale: 1.7 },
+                      { kind: 'cube', pos: [0, 0, 0], color: '#8A52F7', spin: [0, 0.45, 0] },
+                      { kind: 'vector', from: [0, 0.7, 0], to: [0, 1.7, 0], color: '#22c55e', label: 'N' },
+                    ],
+                    camera: { yaw: 36, pitch: 24, distance: 4.5, ndc: 'vulkan' },
+                    caption: 'Drag to orbit the shaded cube and inspect its surface normal N.',
+                  },
+                  options: [
+                    'Multiply by the inverse-transpose of the upper-left 3x3 model matrix, then normalise',
+                    'Multiply directly by the model matrix M without modification',
+                    'Multiply by the view-projection matrix only',
+                    'Translate N by the mesh world position',
+                  ],
+                  correct_index: 0,
+                  explanation: 'Non-uniform scaling shears normals if multiplied by M directly. Using transpose(inverse(mat3(M))) preserves perpendicularity to tangent vectors.',
+                },
+              },
+              {
+                slug: 'gfx-q8-vector-reflect',
+                type: 'vector_canvas',
+                difficulty: 'medium',
+                tags: ['graphics', 'vectors'],
+                position: 7,
+                payload: {
+                  prompt: 'Incoming ray `I = (2, -2)` hits a horizontal mirror with normal `N = (0, 1)`. Drag the reflected vector `R = reflect(I, N)` onto the grid.',
+                  mode: 'vector',
+                  x_range: [-4, 4],
+                  y_range: [-4, 4],
+                  step: 1,
+                  given_vectors: [
+                    { from: [-2, 2], to: [0, 0], color: '#f59e0b', label: 'I' },
+                    { from: [0, 0], to: [0, 2], color: '#22c55e', label: 'N' },
+                  ],
+                  expected: [2, 2],
+                  tolerance: 0.4,
+                  explanation: 'Reflection across a horizontal surface flips the Y component while preserving X: R = I - 2*dot(I, N)*N = (2, 2).',
                 },
               },
             ],

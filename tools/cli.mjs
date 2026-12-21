@@ -60,7 +60,7 @@ const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$/;
 const LOCAL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
 const VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?$/;
 const DOMAIN_TEMPLATE_RE = /^\{\{setting:[a-zA-Z0-9_-]+\}\}$/;
-const DEFAULT_MAX_BUNDLE_KB = 2048;
+const DEFAULT_MAX_BUNDLE_KB = 4096;
 
 const BLOCKED_RELAY_REQ_HEADERS = new Set([
   'host',

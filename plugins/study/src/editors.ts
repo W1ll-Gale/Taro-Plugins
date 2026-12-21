@@ -1105,6 +1105,13 @@ export function renderLessonEditorView(
   let qDraftCodeClozeBank = 'std::make_unique\nstd::move\nnew';
   let qDraftKataStarter = 'int binary_search(const std::vector<int>& a, int target) {\n  // ...\n}';
   let qDraftKataRef = 'int binary_search(const std::vector<int>& a, int target) {\n  int lo = 0, hi = (int)a.size() - 1;\n  while (lo <= hi) {\n    int mid = lo + (hi - lo) / 2;\n    if (a[mid] == target) return mid;\n    if (a[mid] < target) lo = mid + 1;\n    else hi = mid - 1;\n  }\n  return -1;\n}';
+  let qDraftVisualJson = '';
+  let qDraftVecMode: 'vector' | 'point' = 'vector';
+  let qDraftVecExpected = '2, 2';
+  let qDraftVecTolerance = '0.35';
+  let qDraftShaderStarter = '#version 300 es\nprecision highp float;\nin vec2 v_uv;\nout vec4 fragColor;\nvoid main() {\n  fragColor = vec4(0.0, 0.0, 0.0, 1.0);\n}';
+  let qDraftShaderRef = '#version 300 es\nprecision highp float;\nin vec2 v_uv;\nout vec4 fragColor;\nvoid main() {\n  fragColor = vec4(v_uv.x, v_uv.y, 0.5, 1.0);\n}';
+  let qDraftHotspotJson = '{\n  "diagram": { "kind": "diagram2d", "x_range": [0, 10], "y_range": [0, 6], "shapes": [{ "kind": "rect", "x": 1, "y": 2, "w": 3, "h": 2, "label": "Stage A" }, { "kind": "rect", "x": 6, "y": 2, "w": 3, "h": 2, "label": "Stage B" }] },\n  "regions": [{ "id": "a", "x": 2.5, "y": 3, "label": "A" }, { "id": "b", "x": 7.5, "y": 3, "label": "B" }],\n  "correct_ids": ["b"]\n}';
 
   void taro.workspace
     .listItems()
@@ -1145,6 +1152,7 @@ export function renderLessonEditorView(
     qDraftPrompt = p.prompt || '';
     qDraftExplanation = p.explanation || '';
     qDraftHint = p.hint || '';
+    qDraftVisualJson = p.visual ? JSON.stringify(p.visual, null, 2) : '';
     qDraftSolutionSteps = Array.isArray(p.solution_steps) ? p.solution_steps.join('\n') : '';
     qDraftFollowupPrompt = p.followup_prompt || '';
     qDraftFollowupAnswer = p.followup_answer || '';
@@ -1204,6 +1212,18 @@ export function renderLessonEditorView(
     if (Array.isArray(p.word_bank) && q.type === 'code_cloze') qDraftCodeClozeBank = p.word_bank.join('\n');
     if (typeof p.starter === 'string') qDraftKataStarter = p.starter;
     if (typeof p.reference === 'string') qDraftKataRef = p.reference;
+    if (q.type === 'vector_canvas') {
+      qDraftVecMode = p.mode === 'point' ? 'point' : 'vector';
+      qDraftVecExpected = Array.isArray(p.expected) ? `${p.expected[0]}, ${p.expected[1]}` : '2, 2';
+      qDraftVecTolerance = typeof p.tolerance === 'number' ? String(p.tolerance) : '0.35';
+    }
+    if (q.type === 'shader_challenge') {
+      qDraftShaderStarter = p.starter || qDraftShaderStarter;
+      qDraftShaderRef = p.reference || qDraftShaderRef;
+    }
+    if (q.type === 'hotspot') {
+      qDraftHotspotJson = JSON.stringify({ diagram: p.diagram, regions: p.regions, correct_ids: p.correct_ids }, null, 2);
+    }
   };
 
   const buildQuestionFromForm = (): { ok: true; payload: StudyQuestionPayload } | { ok: false; error: string } => {
@@ -1214,7 +1234,16 @@ export function renderLessonEditorView(
       .split('\n')
       .map((s) => s.trim())
       .filter(Boolean);
+    let parsedVisual: any = undefined;
+    if (qDraftVisualJson.trim()) {
+      try {
+        parsedVisual = JSON.parse(qDraftVisualJson);
+      } catch {
+        return { ok: false, error: 'Optional Visual JSON is not valid JSON.' };
+      }
+    }
     const extras = {
+      ...(parsedVisual ? { visual: parsedVisual } : {}),
       ...(solution_steps.length > 0 ? { solution_steps } : {}),
       ...(qDraftFollowupPrompt.trim() ? { followup_prompt: qDraftFollowupPrompt.trim() } : {}),
       ...(qDraftFollowupAnswer.trim() ? { followup_answer: qDraftFollowupAnswer.trim() } : {}),
@@ -1443,6 +1472,63 @@ export function renderLessonEditorView(
         ok: true,
         payload: { prompt, nodes, edges, expected_order, hint, explanation, ...extras },
       };
+    }
+    if (qDraftType === 'vector_canvas') {
+      const parts = qDraftVecExpected.split(',').map((s) => Number(s.trim()));
+      if (parts.length < 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+        return { ok: false, error: 'Expected vector/point must be two numbers, e.g. 2, 2.' };
+      }
+      const tol = Number(qDraftVecTolerance);
+      return {
+        ok: true,
+        payload: {
+          prompt,
+          mode: qDraftVecMode,
+          expected: [parts[0], parts[1]],
+          tolerance: Number.isFinite(tol) && tol >= 0 ? tol : 0.35,
+          hint,
+          explanation,
+          ...extras,
+        },
+      };
+    }
+    if (qDraftType === 'shader_challenge') {
+      if (!qDraftShaderStarter.trim() || !qDraftShaderRef.trim()) {
+        return { ok: false, error: 'Shader Challenge needs both starter and reference GLSL code.' };
+      }
+      return {
+        ok: true,
+        payload: {
+          prompt,
+          starter: qDraftShaderStarter,
+          reference: qDraftShaderRef,
+          hint,
+          explanation,
+          ...extras,
+        },
+      };
+    }
+    if (qDraftType === 'hotspot') {
+      try {
+        const parsed = JSON.parse(qDraftHotspotJson);
+        if (!parsed?.diagram || !Array.isArray(parsed.regions) || !Array.isArray(parsed.correct_ids)) {
+          return { ok: false, error: 'Hotspot JSON needs diagram, regions, and correct_ids.' };
+        }
+        return {
+          ok: true,
+          payload: {
+            prompt,
+            diagram: parsed.diagram,
+            regions: parsed.regions,
+            correct_ids: parsed.correct_ids,
+            hint,
+            explanation,
+            ...extras,
+          },
+        };
+      } catch {
+        return { ok: false, error: 'Hotspot JSON is not valid JSON.' };
+      }
     }
     if (qDraftType === 'true_false') {
       return {
@@ -2139,15 +2225,43 @@ export function renderLessonEditorView(
                 </div>`
               : ''
           }
+          ${
+            qDraftType === 'vector_canvas'
+              ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Mode</span>
+                    <select class="taro-input" data-q-vecmode>
+                      <option value="vector" ${qDraftVecMode === 'vector' ? 'selected' : ''}>Vector arrow from origin</option>
+                      <option value="point" ${qDraftVecMode === 'point' ? 'selected' : ''}>Coordinate point</option>
+                    </select>
+                  </label>
+                  <label class="study-field"><span>Expected (x, y)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVecExpected)}" data-q-vecexp /></label>
+                  <label class="study-field"><span>Tolerance</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVecTolerance)}" data-q-vectol /></label>
+                </div>`
+              : ''
+          }
+          ${
+            qDraftType === 'shader_challenge'
+              ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Starter GLSL ES 3.00</span><textarea class="taro-input study-json-area" rows="6" data-q-sh-start>${escapeHtml(qDraftShaderStarter)}</textarea></label>
+                  <label class="study-field"><span>Reference Target GLSL ES 3.00</span><textarea class="taro-input study-json-area" rows="6" data-q-sh-ref>${escapeHtml(qDraftShaderRef)}</textarea></label>
+                </div>`
+              : ''
+          }
+          ${
+            qDraftType === 'hotspot'
+              ? `<label class="study-field" style="margin-top:8px"><span>Hotspot diagram &amp; regions JSON</span><textarea class="taro-input study-json-area" rows="6" data-q-hotspot>${escapeHtml(qDraftHotspotJson)}</textarea></label>`
+              : ''
+          }
           <div class="study-form-grid" style="margin-top:8px">
             <label class="study-field"><span>Explanation</span><textarea class="taro-input" rows="2" data-q-expl>${escapeHtml(qDraftExplanation)}</textarea></label>
             <label class="study-field"><span>Hint (optional)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftHint)}" data-q-hint /></label>
           </div>
           <div style="margin-top:8px">
-            <button type="button" class="study-ghost-btn" data-toggle-adv-q>${showAdvancedQ ? 'Hide worked steps ▲' : 'Add worked solution steps ▼'}</button>
+            <button type="button" class="study-ghost-btn" data-toggle-adv-q>${showAdvancedQ ? 'Hide worked steps &amp; 3D/2D visual ▲' : 'Add worked steps or 3D/2D visual ▼'}</button>
             ${
               showAdvancedQ
-                ? `<label class="study-field" style="margin-top:6px"><span>Worked solution steps (optional, one per line)</span><textarea class="taro-input" rows="3" data-q-sol-steps>${escapeHtml(qDraftSolutionSteps)}</textarea></label>`
+                ? `<label class="study-field" style="margin-top:6px"><span>Worked solution steps (optional, one per line)</span><textarea class="taro-input" rows="3" data-q-sol-steps>${escapeHtml(qDraftSolutionSteps)}</textarea></label>
+                   <label class="study-field" style="margin-top:6px"><span>Interactive Visual JSON (optional: scene3d, diagram2d, shader, or memory)</span><textarea class="taro-input study-json-area" rows="4" placeholder='{"kind":"scene3d","objects":[{"kind":"cube","spin":true},{"kind":"axes"}]}' data-q-visual>${escapeHtml(qDraftVisualJson)}</textarea></label>`
                 : ''
             }
           </div>
@@ -2327,6 +2441,27 @@ export function renderLessonEditorView(
         });
         body.querySelector<HTMLTextAreaElement>('[data-q-kata-ref]')?.addEventListener('input', (e) => {
           qDraftKataRef = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-visual]')?.addEventListener('input', (e) => {
+          qDraftVisualJson = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLSelectElement>('[data-q-vecmode]')?.addEventListener('change', (e) => {
+          qDraftVecMode = (e.target as HTMLSelectElement).value === 'point' ? 'point' : 'vector';
+        });
+        body.querySelector<HTMLInputElement>('[data-q-vecexp]')?.addEventListener('input', (e) => {
+          qDraftVecExpected = (e.target as HTMLInputElement).value;
+        });
+        body.querySelector<HTMLInputElement>('[data-q-vectol]')?.addEventListener('input', (e) => {
+          qDraftVecTolerance = (e.target as HTMLInputElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-sh-start]')?.addEventListener('input', (e) => {
+          qDraftShaderStarter = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-sh-ref]')?.addEventListener('input', (e) => {
+          qDraftShaderRef = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-hotspot]')?.addEventListener('input', (e) => {
+          qDraftHotspotJson = (e.target as HTMLTextAreaElement).value;
         });
         body.querySelector('[data-q-save]')?.addEventListener('click', async () => {
           const built = buildQuestionFromForm();

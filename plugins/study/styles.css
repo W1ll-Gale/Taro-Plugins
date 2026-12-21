@@ -4153,3 +4153,77 @@
   background: var(--taro-surface-2);
   border: 1px solid var(--taro-border);
 }
+
+/* ===== Study v2.4: Interactive Visual Learning ===== */
+
+.study-visual-card {
+  margin: 10px 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--taro-border);
+  background: var(--taro-surface-2);
+}
+
+.study-visual-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.study-visual-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--taro-muted);
+}
+
+.study-mini-btn {
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+
+.study-visual-canvas {
+  display: block;
+  width: 100%;
+  max-height: 280px;
+  border-radius: 8px;
+  background: #0f172a;
+  touch-action: none;
+}
+
+.study-visual-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  background: var(--taro-surface);
+  border: 1px solid var(--taro-border);
+  touch-action: none;
+}
+
+.study-visual-caption {
+  font-size: 12px;
+  margin-top: 6px;
+}
+
+.study-shader-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.study-shader-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+@media (max-width: 600px) {
+  .study-shader-compare {
+    grid-template-columns: 1fr;
+  }
+}

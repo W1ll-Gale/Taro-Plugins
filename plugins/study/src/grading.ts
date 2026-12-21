@@ -7,6 +7,7 @@ import type {
   ComplexityPayload,
   EnrichedQuestion,
   GraphTraversePayload,
+  HotspotPayload,
   KataPayload,
   MatchPairsPayload,
   McqPayload,
@@ -20,7 +21,9 @@ import type {
   SpotBugPayload,
   TraceTablePayload,
   TrueFalsePayload,
+  VectorCanvasPayload,
   VulkanBarrierPayload,
+  ShaderChallengePayload,
 } from './types';
 
 export const STANDARD_BIG_O_CHOICES = [
@@ -57,6 +60,9 @@ export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
   kata: 'Code Kata',
   vulkan_barrier: 'Vulkan Barrier',
   graph_traverse: 'Graph Traversal',
+  vector_canvas: 'Vector / Coordinate Canvas',
+  shader_challenge: 'GLSL Shader Challenge',
+  hotspot: 'Visual Hotspot',
 };
 
 export interface QuestionTypeGroup {
@@ -116,6 +122,15 @@ export const QUESTION_TYPE_GROUPS: QuestionTypeGroup[] = [
       { id: 'vulkan_barrier', label: 'Vulkan Barrier (Sync)' },
     ],
   },
+  {
+    id: 'visual',
+    label: 'Visual & Interactive',
+    types: [
+      { id: 'hotspot', label: 'Visual Hotspot (Click diagram)' },
+      { id: 'vector_canvas', label: 'Vector / Coordinate Canvas' },
+      { id: 'shader_challenge', label: 'GLSL Shader Challenge (WebGL2)' },
+    ],
+  },
 ];
 
 export type ExamAnswer =
@@ -148,7 +163,10 @@ export type ExamAnswer =
       oldLayout: string;
       newLayout: string;
     }
-  | { kind: 'graph_traverse'; order: string[] };
+  | { kind: 'graph_traverse'; order: string[] }
+  | { kind: 'vector_canvas'; point: [number, number] | null }
+  | { kind: 'shader_challenge'; code: string; passed?: boolean; detail?: string }
+  | { kind: 'hotspot'; selectedIds: string[] };
 
 export function shuffle<T>(arr: T[]): T[] {
   const copy = [...arr];
@@ -247,6 +265,15 @@ export function isAnswerComplete(q: EnrichedQuestion, ans: ExamAnswer | undefine
   if (ans.kind === 'graph_traverse') {
     const p = q.payload as GraphTraversePayload;
     return ans.order.length === p.expected_order.length;
+  }
+  if (ans.kind === 'vector_canvas') {
+    return ans.point !== null;
+  }
+  if (ans.kind === 'shader_challenge') {
+    return ans.code.trim().length > 0;
+  }
+  if (ans.kind === 'hotspot') {
+    return ans.selectedIds.length > 0;
   }
   return false;
 }
@@ -425,6 +452,26 @@ export function gradeQuestion(q: EnrichedQuestion, ans: ExamAnswer | undefined):
       p.expected_order.every((id, i) => ans.order[i] === id)
     );
   }
+  if (q.type === 'vector_canvas') {
+    if (ans.kind !== 'vector_canvas' || !ans.point) return false;
+    const p = q.payload as VectorCanvasPayload;
+    const tol = typeof p.tolerance === 'number' && p.tolerance >= 0 ? p.tolerance : 0.35;
+    const dist = Math.hypot(ans.point[0] - p.expected[0], ans.point[1] - p.expected[1]);
+    return dist <= tol;
+  }
+  if (q.type === 'shader_challenge') {
+    if (ans.kind !== 'shader_challenge') return false;
+    if (typeof ans.passed === 'boolean') return ans.passed;
+    const p = q.payload as ShaderChallengePayload;
+    return normStr(ans.code, { ignoreWhitespace: true }) === normStr(p.reference, { ignoreWhitespace: true });
+  }
+  if (q.type === 'hotspot') {
+    if (ans.kind !== 'hotspot') return false;
+    const p = q.payload as HotspotPayload;
+    const exp = Array.from(new Set(p.correct_ids)).sort();
+    const got = Array.from(new Set(ans.selectedIds)).sort();
+    return exp.length === got.length && exp.every((id, i) => got[i] === id);
+  }
   return false;
 }
 
@@ -499,6 +546,18 @@ export function summarizeCorrectAnswer(q: EnrichedQuestion): string {
   }
   if (q.type === 'graph_traverse') {
     return (q.payload as GraphTraversePayload).expected_order.join(' -> ');
+  }
+  if (q.type === 'vector_canvas') {
+    const p = q.payload as VectorCanvasPayload;
+    return `(${p.expected[0]}, ${p.expected[1]})`;
+  }
+  if (q.type === 'shader_challenge') {
+    return 'Matches target WebGL2 shader output';
+  }
+  if (q.type === 'hotspot') {
+    const p = q.payload as HotspotPayload;
+    const byId = new Map(p.regions.map((r) => [r.id, r.label || r.id]));
+    return p.correct_ids.map((id) => byId.get(id) || id).join(', ');
   }
   return '';
 }

@@ -30,6 +30,7 @@ async function loadTsBundle() {
     export * from ${JSON.stringify(path.join(studySrc, 'systemsLabs.ts'))};
     export * from ${JSON.stringify(path.join(studySrc, 'devLabs.ts'))};
     export * from ${JSON.stringify(path.join(studySrc, 'codeEditor.ts'))};
+    export * from ${JSON.stringify(path.join(studySrc, 'visualLearning.ts'))};
     export { initStudyPlugin } from ${JSON.stringify(path.join(studySrc, 'index.ts'))};
     `,
     'utf8'
@@ -213,7 +214,7 @@ try {
   }
 
   const builtSize = fs.statSync(path.join(studyDir, 'plugin.js')).size + fs.statSync(path.join(studyDir, 'styles.css')).size;
-  assert.ok(builtSize < 1_800_000, `built bundle should stay well under 2 MB (got ${builtSize} bytes)`);
+  assert.ok(builtSize < 3_800_000, `built bundle should stay well under 4 MB (got ${builtSize} bytes)`);
   console.log('  ok  manifest permissions (zero-network), passive SVG icon, sandbox-safe markup, bundle size');
 
   // 2. SM-2 spaced repetition, authorable mastery pacing, difficulty scaling, & "That was a guess"
@@ -737,6 +738,60 @@ try {
   assert.equal(mod.runGitCommand(git, 'git merge feat').ok, true);
   assert.equal(git.commits.length, 4);
   console.log('  ok  v2.3 Kata line diff, TS stripper, Assembly CPU simulator, and Git branching DAG');
+
+  // 17. v2.4: Interactive 3D/2D visuals, vector_canvas, shader_challenge, and hotspot grading + import round-trip
+  const qVec = {
+    ...baseMeta,
+    id: 'v1',
+    slug: 'v1',
+    type: 'vector_canvas',
+    payload: { prompt: 'Reflect vector', mode: 'vector', expected: [2, 2], tolerance: 0.4, explanation: 'ok' },
+  };
+  assert.equal(mod.gradeQuestion(qVec, { kind: 'vector_canvas', point: [2.1, 1.9] }), true);
+  assert.equal(mod.gradeQuestion(qVec, { kind: 'vector_canvas', point: [0, 2] }), false);
+
+  const qHot = {
+    ...baseMeta,
+    id: 'h1',
+    slug: 'h1',
+    type: 'hotspot',
+    payload: {
+      prompt: 'Pick stage B',
+      diagram: { kind: 'diagram2d', x_range: [0, 10], y_range: [0, 6] },
+      regions: [{ id: 'a', x: 2, y: 3 }, { id: 'b', x: 7, y: 3 }],
+      correct_ids: ['b'],
+      explanation: 'ok',
+    },
+  };
+  assert.equal(mod.gradeQuestion(qHot, { kind: 'hotspot', selectedIds: ['b'] }), true);
+  assert.equal(mod.gradeQuestion(qHot, { kind: 'hotspot', selectedIds: ['a'] }), false);
+
+  const cmpOk = mod.compareShaderSamples(
+    [[0.5, 0.2, 0.8, 1], [1.0, 0.0, 0.0, 1]],
+    [[0.52, 0.19, 0.78, 1], [0.98, 0.02, 0.0, 1]],
+    0.08
+  );
+  assert.equal(cmpOk.ok, true);
+  const cmpBad = mod.compareShaderSamples([[0.0, 0.0, 0.0, 1]], [[1.0, 1.0, 1.0, 1]], 0.08);
+  assert.equal(cmpBad.ok, false);
+
+  const diag = mod.buildDiagram2dSvgContent({
+    kind: 'diagram2d',
+    x_range: [-4, 4],
+    y_range: [-4, 4],
+    vectors: [{ to: [2, 3], label: 'v' }],
+  });
+  assert.ok(diag.svg.includes('<svg') && diag.svg.includes('polygon'));
+
+  const v24CodingSample = mod.createCodingSampleBundle();
+  const sampleJson = JSON.stringify({ schema_version: 1, module: { ...v24CodingSample.module, units: v24CodingSample.units } });
+  const parsedSample = mod.parseAndValidateStudyImport(sampleJson);
+  assert.equal(parsedSample.ok, true, `coding sample with 3D/vector visuals must validate: ${parsedSample.errors.join('; ')}`);
+  assert.ok(
+    parsedSample.bundle.units[0].lessons[0].questions.some((q) => q.payload.visual?.kind === 'scene3d'),
+    'scene3d visual must round-trip through importer'
+  );
+  console.log('  ok  v2.4 interactive 3D/2D visuals, vector_canvas, shader_challenge, and hotspot');
 
   console.log('All Study plugin tests passed!');
 } finally {

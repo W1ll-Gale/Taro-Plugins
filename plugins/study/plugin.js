@@ -1685,6 +1685,49 @@
     }
     return Object.keys(out).length > 0 ? out : void 0;
   }
+  function normalizeQuestionVisual(raw) {
+    if (!raw || typeof raw !== "object") return void 0;
+    const v = raw;
+    if (v.kind === "scene3d" && Array.isArray(v.objects) && v.objects.length > 0) {
+      return {
+        kind: "scene3d",
+        objects: v.objects,
+        camera: v.camera && typeof v.camera === "object" ? v.camera : void 0,
+        light: Array.isArray(v.light) && v.light.length === 3 ? v.light : void 0,
+        caption: v.caption ? String(v.caption).trim() : void 0
+      };
+    }
+    if (v.kind === "diagram2d") {
+      return {
+        kind: "diagram2d",
+        x_range: Array.isArray(v.x_range) && v.x_range.length === 2 ? [Number(v.x_range[0]), Number(v.x_range[1])] : void 0,
+        y_range: Array.isArray(v.y_range) && v.y_range.length === 2 ? [Number(v.y_range[0]), Number(v.y_range[1])] : void 0,
+        grid: v.grid !== false,
+        axes: v.axes !== false,
+        shapes: Array.isArray(v.shapes) ? v.shapes : void 0,
+        vectors: Array.isArray(v.vectors) ? v.vectors : void 0,
+        points: Array.isArray(v.points) ? v.points : void 0,
+        caption: v.caption ? String(v.caption).trim() : void 0
+      };
+    }
+    if (v.kind === "shader" && typeof v.code === "string" && v.code.trim()) {
+      return {
+        kind: "shader",
+        code: v.code.replace(/\r\n/g, "\n"),
+        animate: Boolean(v.animate),
+        caption: v.caption ? String(v.caption).trim() : void 0
+      };
+    }
+    if (v.kind === "memory" && Array.isArray(v.fields) && v.fields.length > 0) {
+      return {
+        kind: "memory",
+        rule: v.rule === "cpp" || v.rule === "std430" ? v.rule : "std140",
+        fields: v.fields.filter((f) => f && typeof f.name === "string" && typeof f.type === "string").map((f) => ({ name: String(f.name), type: String(f.type) })),
+        caption: v.caption ? String(v.caption).trim() : void 0
+      };
+    }
+    return void 0;
+  }
   function validateAndNormalizeQuestion(raw, index, lessonSlug, errors, warnings) {
     const label = `Lesson "${lessonSlug}" question #${index + 1}`;
     if (!raw || typeof raw !== "object") {
@@ -1702,7 +1745,9 @@
     const followup_prompt = src.followup_prompt ? String(src.followup_prompt).trim() : void 0;
     const followup_answer = src.followup_answer ? String(src.followup_answer).trim() : void 0;
     const solution_steps = Array.isArray(src.solution_steps) ? src.solution_steps.map((s) => String(s ?? "").trim()).filter(Boolean) : void 0;
+    const visual = normalizeQuestionVisual(src.visual);
     const commonExtras = {
+      ...visual ? { visual } : {},
       ...followup_prompt ? { followup_prompt } : {},
       ...followup_answer ? { followup_answer } : {},
       ...solution_steps && solution_steps.length > 0 ? { solution_steps } : {}
@@ -2208,8 +2253,79 @@
       };
       return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
     }
+    if (type === "vector_canvas") {
+      const prompt = String(src.prompt || "Place the target vector or coordinate on the grid:").trim();
+      const exp = Array.isArray(src.expected) && src.expected.length >= 2 ? [Number(src.expected[0]), Number(src.expected[1])] : null;
+      if (!exp || !Number.isFinite(exp[0]) || !Number.isFinite(exp[1])) {
+        errors.push(`${label} (vector_canvas): needs numeric "expected": [x, y].`);
+        return null;
+      }
+      const payload = {
+        prompt,
+        mode: src.mode === "point" ? "point" : "vector",
+        x_range: Array.isArray(src.x_range) && src.x_range.length === 2 ? [Number(src.x_range[0]), Number(src.x_range[1])] : void 0,
+        y_range: Array.isArray(src.y_range) && src.y_range.length === 2 ? [Number(src.y_range[0]), Number(src.y_range[1])] : void 0,
+        step: Number.isFinite(Number(src.step)) && Number(src.step) > 0 ? Number(src.step) : void 0,
+        origin: Array.isArray(src.origin) && src.origin.length === 2 ? [Number(src.origin[0]), Number(src.origin[1])] : void 0,
+        given_vectors: Array.isArray(src.given_vectors) ? src.given_vectors : void 0,
+        given_points: Array.isArray(src.given_points) ? src.given_points : void 0,
+        expected: exp,
+        tolerance: Number.isFinite(Number(src.tolerance)) && Number(src.tolerance) >= 0 ? Number(src.tolerance) : void 0,
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
+    if (type === "shader_challenge") {
+      const prompt = String(src.prompt || "Edit the GLSL fragment shader to match the target output:").trim();
+      const starter = String(src.starter || "").replace(/\r\n/g, "\n");
+      const reference = String(src.reference || "").replace(/\r\n/g, "\n");
+      if (!starter.trim() || !reference.trim()) {
+        errors.push(`${label} (shader_challenge): needs "starter" and "reference" GLSL shaders.`);
+        return null;
+      }
+      const sample_uvs = Array.isArray(src.sample_uvs) ? src.sample_uvs.filter((uv) => Array.isArray(uv) && uv.length >= 2).map((uv) => [Number(uv[0]), Number(uv[1])]) : void 0;
+      const payload = {
+        prompt,
+        starter,
+        reference,
+        sample_uvs: sample_uvs && sample_uvs.length > 0 ? sample_uvs : void 0,
+        tolerance: Number.isFinite(Number(src.tolerance)) ? Number(src.tolerance) : void 0,
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
+    if (type === "hotspot") {
+      const prompt = String(src.prompt || "Click the correct target region(s) on the diagram:").trim();
+      const diagram = normalizeQuestionVisual({ kind: "diagram2d", ...src.diagram || {} });
+      const regions = Array.isArray(src.regions) ? src.regions.filter((r) => r && r.id && Number.isFinite(Number(r.x)) && Number.isFinite(Number(r.y))).map((r) => ({
+        id: String(r.id).trim(),
+        x: Number(r.x),
+        y: Number(r.y),
+        r: Number.isFinite(Number(r.r)) ? Number(r.r) : void 0,
+        label: r.label ? String(r.label).trim() : void 0
+      })) : [];
+      const correct_ids = Array.isArray(src.correct_ids) ? src.correct_ids.map((id) => String(id).trim()).filter(Boolean) : [];
+      if (!diagram || diagram.kind !== "diagram2d" || regions.length < 2 || correct_ids.length === 0) {
+        errors.push(`${label} (hotspot): needs "diagram", at least 2 "regions", and non-empty "correct_ids".`);
+        return null;
+      }
+      const payload = {
+        prompt,
+        diagram,
+        regions,
+        correct_ids,
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
     errors.push(
-      `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, complexity, bit_builder, code_cloze, kata, vulkan_barrier, or graph_traverse.`
+      `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, complexity, bit_builder, code_cloze, kata, vulkan_barrier, graph_traverse, vector_canvas, shader_challenge, or hotspot.`
     );
     return null;
   }
@@ -2538,7 +2654,8 @@
 1. **Output ONLY valid JSON** (no intro or outro text). Escape newlines as \`\\n\` and backslashes in LaTeX as \`\\\\\`.
 2. **Sound like a normal person**: write plain, direct English like good study notes. No em-dashes, no buzzwords or hype, no rhetorical filler.
 3. **Test real understanding**:
-   - Mix question types that fit the subject: \`mcq\`, \`true_false\`, \`cloze\` (fill-in-the-blank with \`{{0}}\` blanks and \`word_bank\`), \`match_pairs\` (terms and definitions), \`order_steps\` (processes/sequences), plus \`predict_output\` and \`spot_bug\` when the topic includes code or worked examples.
+   - Mix question types that fit the subject: \`mcq\`, \`true_false\`, \`cloze\` (fill-in-the-blank with \`{{0}}\` blanks and \`word_bank\`), \`match_pairs\` (terms and definitions), \`order_steps\` (processes/sequences), \`hotspot\` (click target region on a 2D diagram), \`vector_canvas\` (plot a point/vector on a grid), plus \`predict_output\` and \`spot_bug\` when the topic includes code or worked examples.
+   - Any question can also include an optional interactive \`visual\` block: \`{ "kind": "scene3d", "objects": [{ "kind": "cube"|"sphere"|"pyramid"|"plane"|"axes"|"grid"|"vector", "pos": [0,0,0], "color": "#8A52F7", "spin": true }] }\` (interactive drag-to-orbit 3D model!) or \`{ "kind": "diagram2d", "x_range": [-5,5], "y_range": [-3,3], "shapes": [...], "vectors": [...], "points": [...] }\`.
    - Every question needs a short, clear \`explanation\` saying why the answer is right and why the wrong ones fail, plus an optional 1-line \`hint\`.
 4. **Formatting supported in \`summary_md\`, \`front\`, \`back\`, \`prompt\`, \`explanation\`**:
    - Standard Markdown (**bold**, \`inline code\`, bullet lists, comparison tables)
@@ -2945,7 +3062,12 @@
    - **Shader & maths tracing**: use \`trace_table\`, \`predict_output\`, \`numeric\`, and \`parsons\` for dot/cross products, matrix multiplication order, OpenGL \`[-1,1]\` vs Vulkan \`[0,1]\` NDC depth, normal transformation (inverse-transpose), and Fresnel/Cook-Torrance terms.
    - **Comparisons**: use \`\`\`tabs\` code blocks in \`summary_md\` to compare OpenGL vs Vulkan or GLSL vs HLSL side by side.
 3. **Schema**: \`{ "schema_version": 1, "module": { "slug", "code", "title", "color", "labs": ["bits", "layout", "shader", "vulkan"], "mastery": { "pace": "balanced", "allow_mastery_challenge": true, "challenge_pass_pct": 85 }, "units": [{ "slug", "title", "lessons": [{ "slug", "title", "summary_md", "glossary", "flashcards", "questions" }] }] } }\`.
-4. Supported question types: \`mcq\`, \`multi_mcq\`, \`true_false\`, \`cloze\`, \`short_answer\`, \`numeric\`, \`match_pairs\`, \`order_steps\`, \`predict_output\`, \`spot_bug\`, \`parsons\`, \`trace_table\`, \`classify\`, \`code_review\`, \`complexity\`, \`bit_builder\`, \`code_cloze\`, \`kata\`, \`vulkan_barrier\`, \`graph_traverse\`.`;
+4. **Interactive 3D models & visual questions**:
+   - Attach an interactive drag-to-orbit 3D scene to ANY question via \`"visual": { "kind": "scene3d", "objects": [{ "kind": "axes" }, { "kind": "grid" }, { "kind": "cube"|"sphere"|"pyramid"|"plane", "pos": [0,0,0], "color": "#8A52F7", "spin": true }, { "kind": "vector", "from": [0,0,0], "to": [0,1.5,0], "color": "#22c55e", "label": "N" }], "camera": { "ndc": "vulkan" }, "caption": "..." }\`, or \`"visual": { "kind": "memory", "rule": "std140", "fields": [...] }\`, or \`"visual": { "kind": "shader", "code": "#version 300 es..." }\`.
+   - Use \`vector_canvas\` (\`{ "mode": "vector"|"point", "x_range": [-5,5], "y_range": [-5,5], "step": 1, "given_vectors": [...], "expected": [2,3] }\`) for reflection vectors, normals, dot/cross geometry, or UV coordinates.
+   - Use \`shader_challenge\` (\`{ "starter": "#version 300 es...", "reference": "#version 300 es...", "sample_uvs": [[0.5,0.5], [0.2,0.8]] }\`) for graded live WebGL2 fragment shader exercises.
+   - Use \`hotspot\` (\`{ "diagram": { "x_range": [0,10], "y_range": [0,6], "shapes": [...] }, "regions": [{ "id": "vs", "x": 2, "y": 3, "label": "VS" }], "correct_ids": ["vs"] }\`) for clickable pipeline / coordinate diagrams.
+5. Supported question types: \`mcq\`, \`multi_mcq\`, \`true_false\`, \`cloze\`, \`short_answer\`, \`numeric\`, \`match_pairs\`, \`order_steps\`, \`predict_output\`, \`spot_bug\`, \`parsons\`, \`trace_table\`, \`classify\`, \`code_review\`, \`complexity\`, \`bit_builder\`, \`code_cloze\`, \`kata\`, \`vulkan_barrier\`, \`graph_traverse\`, \`vector_canvas\`, \`shader_challenge\`, \`hotspot\`.`;
   function createCodingSampleBundle() {
     return {
       module: {
@@ -3141,6 +3263,56 @@
                     space: "O(1)",
                     explanation: "Each iteration halves the search interval (O(log n)) and uses only a constant number of index variables (O(1) auxiliary space)."
                   }
+                },
+                {
+                  slug: "gfx-q7-3d-normal",
+                  type: "mcq",
+                  difficulty: "medium",
+                  tags: ["graphics", "3d", "normals"],
+                  position: 6,
+                  payload: {
+                    prompt: "Orbit the 3D scene below. If the cube is scaled non-uniformly by `(2, 1, 1)`, how must surface normal `N` be transformed so it stays perpendicular to the face?",
+                    visual: {
+                      kind: "scene3d",
+                      objects: [
+                        { kind: "grid", pos: [0, -0.9, 0] },
+                        { kind: "axes", scale: 1.7 },
+                        { kind: "cube", pos: [0, 0, 0], color: "#8A52F7", spin: [0, 0.45, 0] },
+                        { kind: "vector", from: [0, 0.7, 0], to: [0, 1.7, 0], color: "#22c55e", label: "N" }
+                      ],
+                      camera: { yaw: 36, pitch: 24, distance: 4.5, ndc: "vulkan" },
+                      caption: "Drag to orbit the shaded cube and inspect its surface normal N."
+                    },
+                    options: [
+                      "Multiply by the inverse-transpose of the upper-left 3x3 model matrix, then normalise",
+                      "Multiply directly by the model matrix M without modification",
+                      "Multiply by the view-projection matrix only",
+                      "Translate N by the mesh world position"
+                    ],
+                    correct_index: 0,
+                    explanation: "Non-uniform scaling shears normals if multiplied by M directly. Using transpose(inverse(mat3(M))) preserves perpendicularity to tangent vectors."
+                  }
+                },
+                {
+                  slug: "gfx-q8-vector-reflect",
+                  type: "vector_canvas",
+                  difficulty: "medium",
+                  tags: ["graphics", "vectors"],
+                  position: 7,
+                  payload: {
+                    prompt: "Incoming ray `I = (2, -2)` hits a horizontal mirror with normal `N = (0, 1)`. Drag the reflected vector `R = reflect(I, N)` onto the grid.",
+                    mode: "vector",
+                    x_range: [-4, 4],
+                    y_range: [-4, 4],
+                    step: 1,
+                    given_vectors: [
+                      { from: [-2, 2], to: [0, 0], color: "#f59e0b", label: "I" },
+                      { from: [0, 0], to: [0, 2], color: "#22c55e", label: "N" }
+                    ],
+                    expected: [2, 2],
+                    tolerance: 0.4,
+                    explanation: "Reflection across a horizontal surface flips the Y component while preserving X: R = I - 2*dot(I, N)*N = (2, 2)."
+                  }
                 }
               ]
             }
@@ -3183,7 +3355,10 @@
     code_cloze: "Code Cloze",
     kata: "Code Kata",
     vulkan_barrier: "Vulkan Barrier",
-    graph_traverse: "Graph Traversal"
+    graph_traverse: "Graph Traversal",
+    vector_canvas: "Vector / Coordinate Canvas",
+    shader_challenge: "GLSL Shader Challenge",
+    hotspot: "Visual Hotspot"
   };
   var QUESTION_TYPE_GROUPS = [
     {
@@ -3234,6 +3409,15 @@
       types: [
         { id: "bit_builder", label: "Bit Builder (Toggle bits)" },
         { id: "vulkan_barrier", label: "Vulkan Barrier (Sync)" }
+      ]
+    },
+    {
+      id: "visual",
+      label: "Visual & Interactive",
+      types: [
+        { id: "hotspot", label: "Visual Hotspot (Click diagram)" },
+        { id: "vector_canvas", label: "Vector / Coordinate Canvas" },
+        { id: "shader_challenge", label: "GLSL Shader Challenge (WebGL2)" }
       ]
     }
   ];
@@ -3329,6 +3513,15 @@
     if (ans.kind === "graph_traverse") {
       const p = q.payload;
       return ans.order.length === p.expected_order.length;
+    }
+    if (ans.kind === "vector_canvas") {
+      return ans.point !== null;
+    }
+    if (ans.kind === "shader_challenge") {
+      return ans.code.trim().length > 0;
+    }
+    if (ans.kind === "hotspot") {
+      return ans.selectedIds.length > 0;
     }
     return false;
   }
@@ -3476,6 +3669,26 @@
       const p = q.payload;
       return ans.order.length === p.expected_order.length && p.expected_order.every((id, i2) => ans.order[i2] === id);
     }
+    if (q.type === "vector_canvas") {
+      if (ans.kind !== "vector_canvas" || !ans.point) return false;
+      const p = q.payload;
+      const tol = typeof p.tolerance === "number" && p.tolerance >= 0 ? p.tolerance : 0.35;
+      const dist = Math.hypot(ans.point[0] - p.expected[0], ans.point[1] - p.expected[1]);
+      return dist <= tol;
+    }
+    if (q.type === "shader_challenge") {
+      if (ans.kind !== "shader_challenge") return false;
+      if (typeof ans.passed === "boolean") return ans.passed;
+      const p = q.payload;
+      return normStr(ans.code, { ignoreWhitespace: true }) === normStr(p.reference, { ignoreWhitespace: true });
+    }
+    if (q.type === "hotspot") {
+      if (ans.kind !== "hotspot") return false;
+      const p = q.payload;
+      const exp = Array.from(new Set(p.correct_ids)).sort();
+      const got = Array.from(new Set(ans.selectedIds)).sort();
+      return exp.length === got.length && exp.every((id, i2) => got[i2] === id);
+    }
     return false;
   }
   function summarizeCorrectAnswer(q) {
@@ -3542,6 +3755,18 @@
     }
     if (q.type === "graph_traverse") {
       return q.payload.expected_order.join(" -> ");
+    }
+    if (q.type === "vector_canvas") {
+      const p = q.payload;
+      return `(${p.expected[0]}, ${p.expected[1]})`;
+    }
+    if (q.type === "shader_challenge") {
+      return "Matches target WebGL2 shader output";
+    }
+    if (q.type === "hotspot") {
+      const p = q.payload;
+      const byId = new Map(p.regions.map((r) => [r.id, r.label || r.id]));
+      return p.correct_ids.map((id) => byId.get(id) || id).join(", ");
     }
     return "";
   }
@@ -32317,3052 +32542,6 @@ Please report this to https://github.com/markedjs/marked.`;
     }).join("")}</div>`;
   }
 
-  // plugins/study/src/sessionViews.ts
-  function speakTextOffline(text3) {
-    try {
-      if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-      window.speechSynthesis.cancel();
-      const cleaned = text3.replace(/[`*_#[\]()]/g, " ").replace(/\s+/g, " ").trim();
-      if (!cleaned) return;
-      const utt = new SpeechSynthesisUtterance(cleaned);
-      utt.rate = 1;
-      window.speechSynthesis.speak(utt);
-    } catch {
-    }
-  }
-  function createInitialAnswer(q) {
-    if (q.type === "multi_mcq") {
-      return { kind: "multi_option", indices: [] };
-    }
-    if (q.type === "short_answer") {
-      return { kind: "short_answer", text: "" };
-    }
-    if (q.type === "numeric") {
-      return { kind: "numeric", raw: "" };
-    }
-    if (q.type === "cloze") {
-      const p = q.payload;
-      return { kind: "cloze", slots: p.blanks.map(() => null), bank: shuffle(p.word_bank) };
-    }
-    if (q.type === "match_pairs") {
-      const p = q.payload;
-      const rightOrder = shuffle(p.pairs.map((pair, origIdx) => ({ origIdx, text: pair.right })));
-      return { kind: "match", mapping: {}, rightOrder };
-    }
-    if (q.type === "order_steps") {
-      const p = q.payload;
-      const pool = shuffle(p.steps.map((text3, origIdx) => ({ origIdx, text: text3 })));
-      return { kind: "order", selected: [], pool };
-    }
-    if (q.type === "spot_bug") {
-      return { kind: "spot_bug", line: null, lines: [], reason: null };
-    }
-    if (q.type === "parsons") {
-      const p = q.payload;
-      const pool = shuffle([
-        ...p.lines.map((l) => ({ text: l.text, isDistractor: false })),
-        ...(p.distractors || []).map((d) => ({ text: d, isDistractor: true }))
-      ]);
-      return { kind: "parsons", selected: [], pool };
-    }
-    if (q.type === "trace_table") {
-      return { kind: "trace_table", cells: {} };
-    }
-    if (q.type === "classify") {
-      return { kind: "classify", placements: {} };
-    }
-    if (q.type === "complexity") {
-      return { kind: "complexity", time_worst: "", space: "", time_best: "", time_avg: "" };
-    }
-    if (q.type === "bit_builder") {
-      const p = q.payload;
-      return { kind: "bit_builder", value: (p.initial || 0) >>> 0 };
-    }
-    if (q.type === "code_cloze") {
-      const p = q.payload;
-      return { kind: "code_cloze", values: p.blanks.map(() => "") };
-    }
-    if (q.type === "kata") {
-      const p = q.payload;
-      return { kind: "kata", code: p.starter || "" };
-    }
-    if (q.type === "vulkan_barrier") {
-      return {
-        kind: "vulkan_barrier",
-        srcStage: "NONE",
-        srcAccess: "NONE",
-        dstStage: "NONE",
-        dstAccess: "NONE",
-        oldLayout: "UNDEFINED",
-        newLayout: "GENERAL"
-      };
-    }
-    if (q.type === "graph_traverse") {
-      return { kind: "graph_traverse", order: [] };
-    }
-    return void 0;
-  }
-  function renderQuestionInteractive(container, q, ans, glossary, opts) {
-    const rich = (md, inline = true) => renderRichHtml(md, { inline, glossary });
-    const payload = q.payload;
-    let html2 = `<div class="study-q-prompt">${rich(payload.prompt || "", false)}</div>`;
-    if ((q.type === "mcq" || q.type === "multi_mcq" || q.type === "predict_output" || q.type === "true_false" || q.type === "short_answer" || q.type === "numeric" || q.type === "complexity") && payload.code) {
-      const lang = payload.code_lang || "";
-      html2 += `<div class="study-code-block">${lang ? `<div class="study-code-lang">${escapeHtml(lang)}</div>` : ""}<pre><code class="hljs">${highlightCode(payload.code, lang)}</code></pre></div>`;
-    }
-    if (q.type === "code_review") {
-      const p = q.payload;
-      const diffLines = p.diff.split("\n");
-      html2 += `<div class="study-diff-block">${diffLines.map((line) => {
-        const cls = line.startsWith("+") ? "is-add" : line.startsWith("-") ? "is-del" : "is-ctx";
-        return `<div class="study-diff-line ${cls}"><code>${escapeHtml(line || " ")}</code></div>`;
-      }).join("")}</div>`;
-    }
-    if (q.type === "mcq" || q.type === "predict_output" || q.type === "code_review") {
-      const p = q.payload;
-      const picked = ans?.kind === "option" ? ans.index : -1;
-      html2 += `<div class="study-options-list">`;
-      p.options.forEach((opt, idx) => {
-        let cls = "study-opt-btn";
-        if (picked === idx) cls += " is-selected";
-        if (opts.showTruth) {
-          if (idx === p.correct_index) cls += " is-correct";
-          else if (picked === idx && idx !== p.correct_index) cls += " is-wrong";
-        }
-        html2 += `<button type="button" class="${cls}" data-opt-idx="${idx}" ${opts.locked ? "disabled" : ""}>
-        <span class="study-opt-key">${idx + 1}</span>
-        <span class="study-opt-text">${rich(opt, true)}</span>
-      </button>`;
-      });
-      html2 += `</div>`;
-    } else if (q.type === "multi_mcq") {
-      const p = q.payload;
-      const picked = new Set(ans?.kind === "multi_option" ? ans.indices : []);
-      const correctSet = new Set(p.correct_indices);
-      html2 += `<div class="study-match-hint taro-muted">Select all options that apply (${p.correct_indices.length} correct).</div>`;
-      html2 += `<div class="study-options-list">`;
-      p.options.forEach((opt, idx) => {
-        let cls = "study-opt-btn";
-        if (picked.has(idx)) cls += " is-selected";
-        if (opts.showTruth) {
-          if (correctSet.has(idx)) cls += " is-correct";
-          else if (picked.has(idx) && !correctSet.has(idx)) cls += " is-wrong";
-        }
-        html2 += `<button type="button" class="${cls}" data-multi-idx="${idx}" ${opts.locked ? "disabled" : ""}>
-        <span class="study-opt-key">${picked.has(idx) ? "✓" : idx + 1}</span>
-        <span class="study-opt-text">${rich(opt, true)}</span>
-      </button>`;
-      });
-      html2 += `</div>`;
-    } else if (q.type === "short_answer") {
-      const p = q.payload;
-      const val = ans?.kind === "short_answer" ? ans.text : "";
-      html2 += `<div class="study-short-wrap">
-      <input type="text" class="taro-input study-short-input" placeholder="${escapeHtml(p.placeholder || "Type your answer...")}" value="${escapeHtml(val)}" data-short-inp ${opts.locked ? "disabled" : ""} />
-      ${opts.showTruth ? `<div class="taro-muted" style="font-size:12px;margin-top:6px">Accepted: <code>${escapeHtml(p.answers.join(" / "))}</code></div>` : ""}
-    </div>`;
-    } else if (q.type === "numeric") {
-      const p = q.payload;
-      const val = ans?.kind === "numeric" ? ans.raw : "";
-      html2 += `<div class="study-numeric-wrap">
-      <input type="text" inputmode="decimal" class="taro-input study-short-input" placeholder="Enter a number..." value="${escapeHtml(val)}" data-num-inp ${opts.locked ? "disabled" : ""} />
-      ${p.unit ? `<span class="study-pill">${escapeHtml(p.unit)}</span>` : ""}
-    </div>`;
-      if (opts.showTruth) {
-        const tol = typeof p.tolerance === "number" && p.tolerance > 0 ? ` (±${p.tolerance})` : typeof p.tolerance_pct === "number" && p.tolerance_pct > 0 ? ` (±${p.tolerance_pct}%)` : "";
-        html2 += `<div class="taro-muted" style="font-size:12px;margin-top:6px">Expected: <strong>${p.expected}${p.unit ? ` ${escapeHtml(p.unit)}` : ""}</strong>${tol}</div>`;
-      }
-    } else if (q.type === "true_false") {
-      const p = q.payload;
-      const picked = ans?.kind === "bool" ? ans.value : null;
-      const choices = [
-        { label: "True", val: true, key: "1" },
-        { label: "False", val: false, key: "2" }
-      ];
-      html2 += `<div class="study-tf-grid">`;
-      for (const c2 of choices) {
-        let cls = "study-opt-btn";
-        if (picked === c2.val) cls += " is-selected";
-        if (opts.showTruth) {
-          if (c2.val === p.correct) cls += " is-correct";
-          else if (picked === c2.val && c2.val !== p.correct) cls += " is-wrong";
-        }
-        html2 += `<button type="button" class="${cls}" data-bool="${c2.val ? "1" : "0"}" ${opts.locked ? "disabled" : ""}>
-        <span class="study-opt-key">${c2.key}</span>
-        <span class="study-opt-text">${c2.label}</span>
-      </button>`;
-      }
-      html2 += `</div>`;
-    } else if (q.type === "cloze") {
-      const p = q.payload;
-      const state = ans?.kind === "cloze" ? ans : { kind: "cloze", slots: p.blanks.map(() => null), bank: p.word_bank };
-      const usedBankIdx = new Set(state.slots.filter((s) => s !== null));
-      const renderedTemplate = escapeHtml(p.template).replace(/\{\{(\d+)\}\}/g, (_2, numStr) => {
-        const slotIdx = Number(numStr);
-        const bankIdx = state.slots[slotIdx] ?? null;
-        const word = bankIdx !== null ? state.bank[bankIdx] : null;
-        let cls = "study-cloze-slot";
-        if (word) cls += " is-filled";
-        if (opts.showTruth) {
-          cls += word === p.blanks[slotIdx] ? " is-correct" : " is-wrong";
-        }
-        return `<button type="button" class="${cls}" data-cloze-slot="${slotIdx}" ${opts.locked ? "disabled" : ""}>${word ? escapeHtml(word) : `blank ${slotIdx + 1}`}</button>`;
-      });
-      html2 += `<div class="study-cloze-box${p.code_lang ? " is-mono" : ""}">${renderedTemplate}</div>`;
-      html2 += `<div class="study-word-bank">`;
-      state.bank.forEach((word, bIdx) => {
-        const used = usedBankIdx.has(bIdx);
-        html2 += `<button type="button" class="study-chip-btn${used ? " is-used" : ""}" data-bank-idx="${bIdx}" ${opts.locked || used ? "disabled" : ""}>${escapeHtml(word)}</button>`;
-      });
-      html2 += `</div>`;
-    } else if (q.type === "match_pairs") {
-      const p = q.payload;
-      const state = ans?.kind === "match" ? ans : {
-        kind: "match",
-        mapping: {},
-        rightOrder: p.pairs.map((pair, origIdx) => ({ origIdx, text: pair.right }))
-      };
-      const activeLeft = container.__matchActiveLeft ?? null;
-      const matchedRights = /* @__PURE__ */ new Map();
-      for (const [lStr, rOrig] of Object.entries(state.mapping)) {
-        matchedRights.set(rOrig, Number(lStr));
-      }
-      const pairColors = ["#8A52F7", "#2E97F5", "#1FBB74", "#FF4785", "#FFB700", "#FA5130", "#5765F5"];
-      html2 += `<div class="study-match-hint taro-muted">Select an item on the left, then its match on the right. Tap a paired item to clear it.</div>`;
-      html2 += `<div class="study-match-grid">`;
-      html2 += `<div class="study-match-col">`;
-      p.pairs.forEach((pair, lIdx) => {
-        const pairedRightOrig = state.mapping[lIdx];
-        const isPaired = pairedRightOrig !== void 0;
-        const pColor = pairColors[lIdx % pairColors.length];
-        let cls = "study-match-btn";
-        if (activeLeft === lIdx) cls += " is-selected";
-        if (isPaired) cls += " is-paired";
-        if (opts.showTruth && isPaired) {
-          cls += p.pairs[pairedRightOrig]?.right === pair.right ? " is-correct" : " is-wrong";
-        }
-        const badge = isPaired ? `<span class="study-match-badge is-filled" style="background:${pColor};border-color:${pColor};color:#fff">${lIdx + 1}</span>` : `<span class="study-match-badge is-empty">${lIdx + 1}</span>`;
-        html2 += `<button type="button" class="${cls}" data-match-left="${lIdx}" ${opts.locked ? "disabled" : ""}>
-        ${badge}<span class="study-match-text">${rich(pair.left, true)}</span>
-      </button>`;
-      });
-      html2 += `</div><div class="study-match-col">`;
-      state.rightOrder.forEach((rItem) => {
-        const ownerLeft = matchedRights.get(rItem.origIdx);
-        const isPaired = ownerLeft !== void 0;
-        const pColor = isPaired ? pairColors[ownerLeft % pairColors.length] : "";
-        let cls = "study-match-btn";
-        if (isPaired) cls += " is-paired";
-        if (opts.showTruth && isPaired) {
-          cls += p.pairs[ownerLeft]?.right === rItem.text ? " is-correct" : " is-wrong";
-        }
-        const badge = isPaired ? `<span class="study-match-badge is-filled" style="background:${pColor};border-color:${pColor};color:#fff">${ownerLeft + 1}</span>` : `<span class="study-match-badge is-empty">·</span>`;
-        html2 += `<button type="button" class="${cls}" data-match-right="${rItem.origIdx}" ${opts.locked ? "disabled" : ""}>
-        ${badge}<span class="study-match-text">${rich(rItem.text, true)}</span>
-      </button>`;
-      });
-      html2 += `</div></div>`;
-    } else if (q.type === "order_steps") {
-      const p = q.payload;
-      const state = ans?.kind === "order" ? ans : { kind: "order", selected: [], pool: p.steps.map((text3, origIdx) => ({ origIdx, text: text3 })) };
-      const pickedSet = new Set(state.selected);
-      html2 += `<div class="study-order-zone">`;
-      html2 += `<div class="study-order-label taro-muted">Your order (${state.selected.length}/${p.steps.length})</div>`;
-      if (state.selected.length === 0) {
-        html2 += `<div class="study-order-empty taro-muted">Tap steps below in sequence from first to last.</div>`;
-      } else {
-        html2 += `<div class="study-order-list">`;
-        state.selected.forEach((poolIdx, pos) => {
-          const stepText = state.pool[poolIdx]?.text || "";
-          let cls = "study-order-item is-picked";
-          if (opts.showTruth) {
-            cls += stepText === p.steps[pos] ? " is-correct" : " is-wrong";
-          }
-          html2 += `<button type="button" class="${cls}" data-order-remove="${pos}" ${opts.locked ? "disabled" : ""}>
-          <span class="study-opt-key">${pos + 1}</span>
-          <span class="study-opt-text">${rich(stepText, true)}</span>
-        </button>`;
-        });
-        html2 += `</div>`;
-      }
-      html2 += `</div><div class="study-order-pool">`;
-      state.pool.forEach((entry, poolIdx) => {
-        if (pickedSet.has(poolIdx)) return;
-        html2 += `<button type="button" class="study-order-item" data-order-add="${poolIdx}" ${opts.locked ? "disabled" : ""}>
-        <span class="study-opt-text">${rich(entry.text, true)}</span>
-      </button>`;
-      });
-      html2 += `</div>`;
-    } else if (q.type === "spot_bug") {
-      const p = q.payload;
-      const expectedLines = getExpectedBuggyLines(p);
-      const isMulti = expectedLines.length > 1;
-      const expectedSet = new Set(expectedLines);
-      const state = ans?.kind === "spot_bug" ? ans : { kind: "spot_bug", line: null, lines: [], reason: null };
-      const pickedSet = new Set(isMulti ? state.lines || [] : state.line !== null ? [state.line] : []);
-      const lines = p.code.split("\n");
-      const lang = p.code_lang || "";
-      if (isMulti) {
-        html2 += `<div class="study-match-hint taro-muted">Select all ${expectedLines.length} buggy lines (${pickedSet.size}/${expectedLines.length} selected).</div>`;
-      }
-      html2 += `<div class="study-spot-code">`;
-      lines.forEach((lineText, idx) => {
-        const lineNo = idx + 1;
-        let cls = "study-code-line-btn";
-        if (pickedSet.has(lineNo)) cls += " is-selected";
-        if (opts.showTruth) {
-          if (expectedSet.has(lineNo)) cls += " is-correct";
-          else if (pickedSet.has(lineNo) && !expectedSet.has(lineNo)) cls += " is-wrong";
-        }
-        html2 += `<button type="button" class="${cls}" data-bug-line="${lineNo}" ${opts.locked ? "disabled" : ""}>
-        <span class="study-line-no">${lineNo}</span>
-        <code class="study-line-code hljs">${highlightCode(lineText || " ", lang)}</code>
-      </button>`;
-      });
-      html2 += `</div>`;
-      if (opts.showTruth && p.fixed_line) {
-        html2 += `<div class="study-valid-box" style="margin-top:8px"><strong>Fixed line:</strong> <code>${escapeHtml(p.fixed_line)}</code></div>`;
-      }
-      if (Array.isArray(p.reasons) && p.reasons.length >= 2 && typeof p.correct_reason_index === "number") {
-        html2 += `<div class="study-reason-heading">Why is that line buggy?</div><div class="study-options-list">`;
-        p.reasons.forEach((reasonText, rIdx) => {
-          let cls = "study-opt-btn";
-          if (state.reason === rIdx) cls += " is-selected";
-          if (opts.showTruth) {
-            if (rIdx === p.correct_reason_index) cls += " is-correct";
-            else if (state.reason === rIdx && rIdx !== p.correct_reason_index) cls += " is-wrong";
-          }
-          html2 += `<button type="button" class="${cls}" data-bug-reason="${rIdx}" ${opts.locked ? "disabled" : ""}>
-          <span class="study-opt-key">${rIdx + 1}</span>
-          <span class="study-opt-text">${rich(reasonText, true)}</span>
-        </button>`;
-        });
-        html2 += `</div>`;
-      }
-    } else if (q.type === "parsons") {
-      const p = q.payload;
-      const state = ans?.kind === "parsons" ? ans : { kind: "parsons", selected: [], pool: p.lines.map((l) => ({ text: l.text })) };
-      const usedSet = new Set(state.selected.map((s) => s.poolIdx));
-      const lang = p.code_lang || "";
-      html2 += `<div class="study-order-zone">
-      <div class="study-order-label taro-muted">Your code (${state.selected.length}/${p.lines.length} lines)${p.distractors?.length ? " · Leave distractors unused" : ""}</div>`;
-      if (state.selected.length === 0) {
-        html2 += `<div class="study-order-empty taro-muted">Tap code lines below in order, then adjust indentation with ← / →.</div>`;
-      } else {
-        html2 += `<div class="study-order-list">`;
-        state.selected.forEach((sel, pos) => {
-          const text3 = state.pool[sel.poolIdx]?.text || "";
-          const exp = p.lines[pos];
-          let cls = "study-parsons-row is-picked";
-          if (opts.showTruth && exp) {
-            cls += text3 === exp.text && sel.indent === exp.indent ? " is-correct" : " is-wrong";
-          }
-          html2 += `<div class="${cls}">
-          <div class="study-parsons-code" style="padding-left:${sel.indent * 18}px">
-            <code class="hljs">${highlightCode(text3, lang)}</code>
-          </div>
-          <div class="study-parsons-ctrls">
-            <button type="button" class="taro-btn" data-parsons-indent="${pos}|-1" ${opts.locked || sel.indent <= 0 ? "disabled" : ""} title="Outdent">←</button>
-            <button type="button" class="taro-btn" data-parsons-indent="${pos}|1" ${opts.locked || sel.indent >= 4 ? "disabled" : ""} title="Indent">→</button>
-            <button type="button" class="taro-btn" data-parsons-rm="${pos}" ${opts.locked ? "disabled" : ""} title="Remove line">×</button>
-          </div>
-        </div>`;
-        });
-        html2 += `</div>`;
-      }
-      html2 += `</div><div class="study-order-pool">`;
-      state.pool.forEach((entry, poolIdx) => {
-        if (usedSet.has(poolIdx)) return;
-        html2 += `<button type="button" class="study-order-item" data-parsons-add="${poolIdx}" ${opts.locked ? "disabled" : ""}>
-        <code class="hljs">${highlightCode(entry.text, lang)}</code>
-      </button>`;
-      });
-      html2 += `</div>`;
-    } else if (q.type === "trace_table") {
-      const p = q.payload;
-      const state = ans?.kind === "trace_table" ? ans : { kind: "trace_table", cells: {} };
-      const lang = p.code_lang || "";
-      html2 += `<div class="study-code-block">${lang ? `<div class="study-code-lang">${escapeHtml(lang)}</div>` : ""}<pre><code class="hljs">${highlightCode(p.code, lang)}</code></pre></div>`;
-      html2 += `<div class="study-glossary-table-wrap"><table class="study-trace-table">
-      <thead><tr><th>Step</th>${p.columns.map((c2) => `<th><code>${escapeHtml(c2)}</code></th>`).join("")}</tr></thead>
-      <tbody>
-        ${p.rows.map((row, rIdx) => {
-        const given = new Set(row.given || []);
-        return `<tr>
-              <td class="study-trace-lbl">${escapeHtml(row.label)}</td>
-              ${p.columns.map((col) => {
-          const key = `${rIdx}|${col}`;
-          if (given.has(col)) {
-            return `<td class="study-trace-given"><code>${escapeHtml(row.cells[col] ?? "")}</code></td>`;
-          }
-          const val = state.cells[key] ?? "";
-          const expected = row.cells[col] ?? "";
-          const ok = val.trim().toLowerCase() === expected.trim().toLowerCase();
-          const cls = opts.showTruth ? ok ? " is-correct" : " is-wrong" : "";
-          return `<td><input type="text" class="taro-input study-trace-inp${cls}" value="${escapeHtml(val)}" data-trace-cell="${escapeHtml(key)}" ${opts.locked ? "disabled" : ""} />${opts.showTruth && !ok ? `<div class="study-trace-ans">${escapeHtml(expected)}</div>` : ""}</td>`;
-        }).join("")}
-            </tr>`;
-      }).join("")}
-      </tbody>
-    </table></div>`;
-    } else if (q.type === "classify") {
-      const p = q.payload;
-      const state = ans?.kind === "classify" ? ans : { kind: "classify", placements: {} };
-      const activeItem = container.__classifyActiveItem ?? null;
-      const bucketColors = ["#8A52F7", "#2E97F5", "#1FBB74", "#FFB700", "#FF4785", "#FA5130"];
-      html2 += `<div class="study-match-hint taro-muted">Tap an item below, then tap the category bucket it belongs to.</div>`;
-      html2 += `<div class="study-classify-buckets">`;
-      p.buckets.forEach((bName, bIdx) => {
-        const bCol = bucketColors[bIdx % bucketColors.length];
-        const placedIndices = p.items.map((_2, idx) => idx).filter((idx) => state.placements[idx] === bIdx);
-        html2 += `<div class="study-classify-bucket" style="border-top:3px solid ${bCol}" data-classify-bucket="${bIdx}">
-        <div class="study-classify-bucket-head">${escapeHtml(bName)} (${placedIndices.length})</div>
-        <div class="study-classify-bucket-items">
-          ${placedIndices.map((idx) => {
-          const it2 = p.items[idx];
-          let cls = "study-chip-btn is-placed";
-          if (opts.showTruth) cls += it2.bucket === bIdx ? " is-correct" : " is-wrong";
-          return `<button type="button" class="${cls}" data-classify-unplace="${idx}" ${opts.locked ? "disabled" : ""}>${escapeHtml(it2.text)}</button>`;
-        }).join("")}
-        </div>
-      </div>`;
-      });
-      html2 += `</div><div class="study-classify-pool">`;
-      p.items.forEach((it2, idx) => {
-        if (state.placements[idx] !== void 0) return;
-        html2 += `<button type="button" class="study-chip-btn${activeItem === idx ? " is-selected" : ""}" data-classify-item="${idx}" ${opts.locked ? "disabled" : ""}>
-        ${escapeHtml(it2.text)}${it2.code ? ` <code>${escapeHtml(it2.code)}</code>` : ""}
-      </button>`;
-      });
-      html2 += `</div>`;
-    } else if (q.type === "complexity") {
-      const p = q.payload;
-      const state = ans?.kind === "complexity" ? ans : { kind: "complexity", time_worst: "", space: "", time_best: "", time_avg: "" };
-      const choices = Array.from(
-        /* @__PURE__ */ new Set([
-          ...p.choices || STANDARD_BIG_O_CHOICES,
-          p.time_worst,
-          p.space,
-          ...p.time_best ? [p.time_best] : [],
-          ...p.time_avg ? [p.time_avg] : []
-        ])
-      );
-      const renderRow = (field, label, expected) => {
-        const picked = state[field] || "";
-        return `<div class="study-complexity-group">
-        <div class="study-section-label">${label}</div>
-        <div class="study-word-bank">
-          ${choices.map((ch2) => {
-          let cls = "study-chip-btn";
-          if (picked === ch2) cls += " is-selected";
-          if (opts.showTruth) {
-            if (ch2 === expected) cls += " is-correct";
-            else if (picked === ch2 && ch2 !== expected) cls += " is-wrong";
-          }
-          return `<button type="button" class="${cls}" data-cplx="${field}|${escapeHtml(ch2)}" ${opts.locked ? "disabled" : ""}>${escapeHtml(ch2)}</button>`;
-        }).join("")}
-        </div>
-      </div>`;
-      };
-      if (p.time_best) html2 += renderRow("time_best", "Best-case time", p.time_best);
-      if (p.time_avg) html2 += renderRow("time_avg", "Average-case time", p.time_avg);
-      html2 += renderRow("time_worst", "Worst-case time", p.time_worst);
-      html2 += renderRow("space", "Auxiliary space", p.space);
-    } else if (q.type === "bit_builder") {
-      const p = q.payload;
-      const val = (ans?.kind === "bit_builder" ? ans.value : p.initial || 0) >>> 0;
-      const bin2 = val.toString(2).padStart(p.bits, "0").slice(-p.bits);
-      const expBin = (p.expected >>> 0).toString(2).padStart(p.bits, "0").slice(-p.bits);
-      html2 += `<div class="study-bit-grid" style="grid-template-columns:repeat(${Math.min(16, p.bits)}, minmax(0, 1fr))">`;
-      for (let i2 = 0; i2 < p.bits; i2++) {
-        const bitPos = p.bits - 1 - i2;
-        const isOn = bin2[i2] === "1";
-        const lbl = p.labels?.[i2];
-        let cls = `study-bit-cell${isOn ? " is-on is-exp" : ""}`;
-        if (opts.showTruth) {
-          cls += bin2[i2] === expBin[i2] ? " is-correct" : " is-wrong";
-        }
-        html2 += `<button type="button" class="${cls}" data-bb-flip="${bitPos}" ${opts.locked ? "disabled" : ""} title="Bit ${bitPos}${lbl ? `: ${lbl}` : ""}">
-        <div>${bin2[i2]}</div>
-        ${lbl ? `<div style="font-size:9px;opacity:0.8">${escapeHtml(lbl.slice(0, 5))}</div>` : ""}
-      </button>`;
-      }
-      html2 += `</div>`;
-      const mask = p.bits === 32 ? 4294967295 : (1 << p.bits) - 1;
-      const masked = (val & mask) >>> 0;
-      html2 += `<div class="taro-muted" style="font-size:12px;margin-top:6px">Current: <code>0b${bin2}</code> · <code>0x${masked.toString(16).toUpperCase().padStart(p.bits / 4, "0")}</code> · Decimal <strong>${masked}</strong></div>`;
-    } else if (q.type === "code_cloze") {
-      const p = q.payload;
-      const vals = ans?.kind === "code_cloze" ? ans.values : p.blanks.map(() => "");
-      const renderedCode = escapeHtml(p.template).replace(/\{\{(\d+)\}\}/g, (_2, nStr) => {
-        const i2 = Number(nStr);
-        const cur = vals[i2] || "";
-        const ok = cur.trim() === (p.blanks[i2] || "").trim();
-        const cls = opts.showTruth ? ok ? " is-correct" : " is-wrong" : "";
-        return `<input type="text" class="taro-input study-inline-code-inp${cls}" value="${escapeHtml(cur)}" placeholder="..." data-ccloze-idx="${i2}" ${opts.locked ? "disabled" : ""} />`;
-      });
-      html2 += `<div class="study-code-block"><pre><code class="hljs">${renderedCode}</code></pre></div>`;
-      if (p.word_bank && p.word_bank.length > 0 && !opts.locked) {
-        html2 += `<div class="study-word-bank">${p.word_bank.map((w) => `<button type="button" class="study-chip-btn" data-ccloze-chip="${escapeHtml(w)}">${escapeHtml(w)}</button>`).join("")}</div>`;
-      }
-    } else if (q.type === "kata") {
-      const p = q.payload;
-      const code = ans?.kind === "kata" ? ans.code : p.starter || "";
-      html2 += `<div data-kata-editor></div>`;
-      if (opts.showTruth) {
-        html2 += `<div class="study-section-label" style="margin-top:10px">Diff vs Reference (- yours, + reference)</div>${renderLineDiffHtml(code, p.reference)}`;
-        html2 += `<div class="study-code-block" style="margin-top:8px"><div class="study-code-head"><span class="study-code-lang-pill">Reference Solution (${escapeHtml(p.code_lang || "code")})</span></div><pre><code class="hljs">${highlightCode(p.reference, p.code_lang)}</code></pre></div>`;
-        if (p.checklist && p.checklist.length > 0) {
-          html2 += `<div class="study-hint-box" style="margin-top:6px"><strong>Self-check:</strong><ul>${p.checklist.map((c2) => `<li>${escapeHtml(c2)}</li>`).join("")}</ul></div>`;
-        }
-      }
-    } else if (q.type === "vulkan_barrier") {
-      const p = q.payload;
-      const state = ans?.kind === "vulkan_barrier" ? ans : {
-        kind: "vulkan_barrier",
-        srcStage: "NONE",
-        srcAccess: "NONE",
-        dstStage: "NONE",
-        dstAccess: "NONE",
-        oldLayout: "UNDEFINED",
-        newLayout: "GENERAL"
-      };
-      const stageOpts = Array.from(
-        /* @__PURE__ */ new Set([
-          "NONE",
-          "TRANSFER",
-          "COMPUTE_SHADER",
-          "VERTEX_INPUT",
-          "VERTEX_SHADER",
-          "EARLY_FRAGMENT_TESTS",
-          "FRAGMENT_SHADER",
-          "LATE_FRAGMENT_TESTS",
-          "COLOR_ATTACHMENT_OUTPUT",
-          "BOTTOM_OF_PIPE",
-          "ALL_COMMANDS",
-          ...p.expected_src_stage,
-          ...p.expected_dst_stage
-        ])
-      );
-      const accessOpts = Array.from(
-        /* @__PURE__ */ new Set([
-          "NONE",
-          "TRANSFER_WRITE",
-          "SHADER_READ",
-          "SHADER_WRITE",
-          "SHADER_SAMPLED_READ",
-          "SHADER_STORAGE_READ",
-          "SHADER_STORAGE_WRITE",
-          "COLOR_ATTACHMENT_WRITE",
-          "DEPTH_STENCIL_ATTACHMENT_WRITE",
-          "MEMORY_READ",
-          "MEMORY_WRITE",
-          ...p.expected_src_access,
-          ...p.expected_dst_access
-        ])
-      );
-      const layoutOpts = Array.from(
-        /* @__PURE__ */ new Set([
-          "UNDEFINED",
-          "TRANSFER_DST_OPTIMAL",
-          "SHADER_READ_ONLY_OPTIMAL",
-          "COLOR_ATTACHMENT_OPTIMAL",
-          "DEPTH_STENCIL_ATTACHMENT_OPTIMAL",
-          "DEPTH_STENCIL_READ_ONLY_OPTIMAL",
-          "PRESENT_SRC_KHR",
-          "GENERAL",
-          ...p.expected_old_layout ? [p.expected_old_layout] : [],
-          ...p.expected_new_layout ? [p.expected_new_layout] : []
-        ])
-      );
-      const selHtml = (field, label, cur, list, ok) => `<label class="study-field"><span>${label}</span><select class="taro-input${opts.showTruth ? ok ? " is-correct" : " is-wrong" : ""}" data-vkb="${field}" ${opts.locked ? "disabled" : ""}>${list.map((v) => `<option value="${escapeHtml(v)}" ${cur === v ? "selected" : ""}>${escapeHtml(v)}</option>`).join("")}</select></label>`;
-      html2 += `<div class="study-form-grid" style="margin-top:8px">
-      ${selHtml("srcStage", "srcStageMask", state.srcStage, stageOpts, p.expected_src_stage.includes(state.srcStage))}
-      ${selHtml("srcAccess", "srcAccessMask", state.srcAccess, accessOpts, p.expected_src_access.includes(state.srcAccess))}
-      ${selHtml("dstStage", "dstStageMask", state.dstStage, stageOpts, p.expected_dst_stage.includes(state.dstStage))}
-      ${selHtml("dstAccess", "dstAccessMask", state.dstAccess, accessOpts, p.expected_dst_access.includes(state.dstAccess))}
-      ${p.is_image ? `${selHtml("oldLayout", "oldLayout", state.oldLayout, layoutOpts, !p.expected_old_layout || state.oldLayout === p.expected_old_layout)}
-             ${selHtml("newLayout", "newLayout", state.newLayout, layoutOpts, !p.expected_new_layout || state.newLayout === p.expected_new_layout)}` : ""}
-    </div>`;
-    } else if (q.type === "graph_traverse") {
-      const p = q.payload;
-      const order = ans?.kind === "graph_traverse" ? ans.order : [];
-      const nodeById = new Map(p.nodes.map((n) => [n.id, n]));
-      const edgesSvg = p.edges.map(([aId, bId, w]) => {
-        const a2 = nodeById.get(aId);
-        const b = nodeById.get(bId);
-        if (!a2 || !b) return "";
-        const mx = (a2.x + b.x) / 2;
-        const my = (a2.y + b.y) / 2 - 4;
-        return `<line x1="${a2.x}" y1="${a2.y}" x2="${b.x}" y2="${b.y}" stroke="var(--taro-border)" stroke-width="2" />${w !== void 0 ? `<text x="${mx}" y="${my}" fill="var(--taro-muted)" font-size="10" text-anchor="middle">${w}</text>` : ""}`;
-      }).join("");
-      const nodesSvg = p.nodes.map((n) => {
-        const pos = order.indexOf(n.id);
-        const picked = pos >= 0;
-        let fill = "var(--taro-surface)";
-        let stroke = "var(--taro-accent)";
-        let textCol = "var(--taro-text)";
-        if (picked) {
-          fill = "#8A52F7";
-          textCol = "#ffffff";
-        }
-        if (opts.showTruth && picked) {
-          fill = p.expected_order[pos] === n.id ? "#1FBB74" : "#FA5130";
-          stroke = fill;
-        }
-        return `<g class="study-graph-node" data-graph-node="${escapeHtml(n.id)}" style="cursor:${opts.locked ? "default" : "pointer"}">
-          <circle cx="${n.x}" cy="${n.y}" r="18" fill="${fill}" stroke="${stroke}" stroke-width="2.5" />
-          <text x="${n.x}" y="${n.y + 4}" fill="${textCol}" font-size="12" font-weight="700" text-anchor="middle">${escapeHtml(n.label || n.id)}</text>
-          ${picked ? `<circle cx="${n.x + 15}" cy="${n.y - 14}" r="8" fill="#FFB700" /><text x="${n.x + 15}" y="${n.y - 11}" fill="#111" font-size="9" font-weight="800" text-anchor="middle">${pos + 1}</text>` : ""}
-        </g>`;
-      }).join("");
-      html2 += `<div class="study-graph-wrap">
-      <svg viewBox="0 0 320 185" class="study-lab-svg">${edgesSvg}${nodesSvg}</svg>
-      <div class="study-graph-bar">
-        <span class="taro-muted" style="font-size:12px">Order (${order.length}/${p.expected_order.length}): <strong>${order.length ? escapeHtml(order.join(" -> ")) : "Click nodes above"}</strong></span>
-        ${!opts.locked && order.length > 0 ? `<button type="button" class="taro-btn" data-graph-clear>Reset</button>` : ""}
-      </div>
-    </div>`;
-    }
-    container.innerHTML = html2;
-    if (opts.locked) return;
-    container.querySelectorAll("[data-opt-idx]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        soundEngine.playSelect();
-        opts.onChange({ kind: "option", index: Number(btn.dataset.optIdx) });
-      });
-    });
-    container.querySelectorAll("[data-bool]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        soundEngine.playSelect();
-        opts.onChange({ kind: "bool", value: btn.dataset.bool === "1" });
-      });
-    });
-    container.querySelectorAll("[data-bank-idx]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (ans?.kind !== "cloze") return;
-        const bIdx = Number(btn.dataset.bankIdx);
-        const nextSlots = [...ans.slots];
-        const emptyIdx = nextSlots.findIndex((s) => s === null);
-        if (emptyIdx === -1) return;
-        soundEngine.playSelect();
-        nextSlots[emptyIdx] = bIdx;
-        opts.onChange({ kind: "cloze", slots: nextSlots, bank: ans.bank });
-      });
-    });
-    container.querySelectorAll("[data-cloze-slot]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (ans?.kind !== "cloze") return;
-        const slotIdx = Number(btn.dataset.clozeSlot);
-        if (ans.slots[slotIdx] === null) return;
-        const nextSlots = [...ans.slots];
-        nextSlots[slotIdx] = null;
-        opts.onChange({ kind: "cloze", slots: nextSlots, bank: ans.bank });
-      });
-    });
-    container.querySelectorAll("[data-match-left]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (ans?.kind !== "match") return;
-        const lIdx = Number(btn.dataset.matchLeft);
-        if (ans.mapping[lIdx] !== void 0) {
-          const nextMap = { ...ans.mapping };
-          delete nextMap[lIdx];
-          container.__matchActiveLeft = lIdx;
-          opts.onChange({ ...ans, mapping: nextMap });
-          return;
-        }
-        soundEngine.playSelect();
-        container.__matchActiveLeft = container.__matchActiveLeft === lIdx ? null : lIdx;
-        renderQuestionInteractive(container, q, ans, glossary, opts);
-      });
-    });
-    container.querySelectorAll("[data-match-right]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (ans?.kind !== "match") return;
-        const rOrig = Number(btn.dataset.matchRight);
-        const activeLeft = container.__matchActiveLeft ?? null;
-        const nextMap = { ...ans.mapping };
-        for (const [k, v] of Object.entries(nextMap)) {
-          if (v === rOrig) {
-            delete nextMap[Number(k)];
-            if (activeLeft === null) {
-              opts.onChange({ ...ans, mapping: nextMap });
-              return;
-            }
-          }
-        }
-        if (activeLeft === null) return;
-        soundEngine.playSelect();
-        nextMap[activeLeft] = rOrig;
-        container.__matchActiveLeft = null;
-        opts.onChange({ ...ans, mapping: nextMap });
-      });
-    });
-    container.querySelectorAll("[data-order-add]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (ans?.kind !== "order") return;
-        soundEngine.playSelect();
-        const poolIdx = Number(btn.dataset.orderAdd);
-        opts.onChange({ ...ans, selected: [...ans.selected, poolIdx] });
-      });
-    });
-    container.querySelectorAll("[data-order-remove]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (ans?.kind !== "order") return;
-        const pos = Number(btn.dataset.orderRemove);
-        const next = [...ans.selected];
-        next.splice(pos, 1);
-        opts.onChange({ ...ans, selected: next });
-      });
-    });
-    container.querySelectorAll("[data-bug-line]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const p = q.payload;
-        const expected = getExpectedBuggyLines(p);
-        const cur = ans?.kind === "spot_bug" ? ans : { kind: "spot_bug", line: null, lines: [], reason: null };
-        const lineNo = Number(btn.dataset.bugLine);
-        soundEngine.playSelect();
-        if (expected.length > 1) {
-          const set = new Set(cur.lines || []);
-          if (set.has(lineNo)) set.delete(lineNo);
-          else set.add(lineNo);
-          const arr = Array.from(set).sort((a2, b) => a2 - b);
-          opts.onChange({ ...cur, line: arr[0] ?? null, lines: arr });
-        } else {
-          opts.onChange({ ...cur, line: lineNo, lines: [lineNo] });
-        }
-      });
-    });
-    container.querySelectorAll("[data-bug-reason]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const cur = ans?.kind === "spot_bug" ? ans : { kind: "spot_bug", line: null, lines: [], reason: null };
-        soundEngine.playSelect();
-        opts.onChange({ ...cur, reason: Number(btn.dataset.bugReason) });
-      });
-    });
-    container.querySelectorAll("[data-multi-idx]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const cur = ans?.kind === "multi_option" ? ans.indices : [];
-        const idx = Number(btn.dataset.multiIdx);
-        const set = new Set(cur);
-        if (set.has(idx)) set.delete(idx);
-        else set.add(idx);
-        soundEngine.playSelect();
-        opts.onChange({ kind: "multi_option", indices: Array.from(set).sort((a2, b) => a2 - b) });
-      });
-    });
-    container.querySelector("[data-short-inp]")?.addEventListener("input", (e) => {
-      opts.onChange({ kind: "short_answer", text: e.target.value });
-    });
-    container.querySelector("[data-num-inp]")?.addEventListener("input", (e) => {
-      opts.onChange({ kind: "numeric", raw: e.target.value });
-    });
-    container.querySelectorAll("[data-parsons-add]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (ans?.kind !== "parsons") return;
-        soundEngine.playSelect();
-        const poolIdx = Number(btn.dataset.parsonsAdd);
-        opts.onChange({ ...ans, selected: [...ans.selected, { poolIdx, indent: 0 }] });
-      });
-    });
-    container.querySelectorAll("[data-parsons-rm]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (ans?.kind !== "parsons") return;
-        const pos = Number(btn.dataset.parsonsRm);
-        const next = [...ans.selected];
-        next.splice(pos, 1);
-        opts.onChange({ ...ans, selected: next });
-      });
-    });
-    container.querySelectorAll("[data-parsons-indent]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (ans?.kind !== "parsons") return;
-        const [posStr, deltaStr] = (btn.dataset.parsonsIndent || "").split("|");
-        const pos = Number(posStr);
-        const delta = Number(deltaStr);
-        const next = ans.selected.map(
-          (s, i2) => i2 === pos ? { ...s, indent: Math.max(0, Math.min(4, s.indent + delta)) } : s
-        );
-        soundEngine.playSelect();
-        opts.onChange({ ...ans, selected: next });
-      });
-    });
-    container.querySelectorAll("[data-trace-cell]").forEach((inp) => {
-      inp.addEventListener("input", () => {
-        const cur = ans?.kind === "trace_table" ? ans.cells : {};
-        const key = inp.dataset.traceCell || "";
-        opts.onChange({ kind: "trace_table", cells: { ...cur, [key]: inp.value } });
-      });
-    });
-    container.querySelectorAll("[data-classify-item]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const idx = Number(btn.dataset.classifyItem);
-        soundEngine.playSelect();
-        container.__classifyActiveItem = container.__classifyActiveItem === idx ? null : idx;
-        renderQuestionInteractive(container, q, ans, glossary, opts);
-      });
-    });
-    container.querySelectorAll("[data-classify-bucket]").forEach((bEl) => {
-      bEl.addEventListener("click", (e) => {
-        if (e.target?.closest?.("[data-classify-unplace]")) return;
-        const activeItem = container.__classifyActiveItem ?? null;
-        if (activeItem === null) return;
-        const bIdx = Number(bEl.dataset.classifyBucket);
-        const cur = ans?.kind === "classify" ? ans.placements : {};
-        soundEngine.playSelect();
-        container.__classifyActiveItem = null;
-        opts.onChange({ kind: "classify", placements: { ...cur, [activeItem]: bIdx } });
-      });
-    });
-    container.querySelectorAll("[data-classify-unplace]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const idx = Number(btn.dataset.classifyUnplace);
-        const cur = ans?.kind === "classify" ? { ...ans.placements } : {};
-        delete cur[idx];
-        opts.onChange({ kind: "classify", placements: cur });
-      });
-    });
-    container.querySelectorAll("[data-cplx]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const [field, val] = (btn.dataset.cplx || "").split("|");
-        const cur = ans?.kind === "complexity" ? ans : { kind: "complexity", time_worst: "", space: "", time_best: "", time_avg: "" };
-        soundEngine.playSelect();
-        opts.onChange({ ...cur, [field]: val });
-      });
-    });
-    container.querySelectorAll("[data-bb-flip]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const bitPos = Number(btn.dataset.bbFlip);
-        const cur = ans?.kind === "bit_builder" ? ans.value : q.payload.initial || 0;
-        soundEngine.playSelect();
-        opts.onChange({ kind: "bit_builder", value: (cur ^ 1 << bitPos) >>> 0 });
-      });
-    });
-    container.querySelectorAll("[data-ccloze-idx]").forEach((inp) => {
-      inp.addEventListener("input", () => {
-        const p = q.payload;
-        const cur = ans?.kind === "code_cloze" ? [...ans.values] : p.blanks.map(() => "");
-        cur[Number(inp.dataset.cclozeIdx)] = inp.value;
-        opts.onChange({ kind: "code_cloze", values: cur });
-      });
-    });
-    container.querySelectorAll("[data-ccloze-chip]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const p = q.payload;
-        const cur = ans?.kind === "code_cloze" ? [...ans.values] : p.blanks.map(() => "");
-        const empty = cur.findIndex((v) => !v.trim());
-        if (empty === -1) return;
-        cur[empty] = btn.dataset.cclozeChip || "";
-        soundEngine.playSelect();
-        opts.onChange({ kind: "code_cloze", values: cur });
-      });
-    });
-    const kataEdHost = container.querySelector("[data-kata-editor]");
-    if (kataEdHost && q.type === "kata") {
-      const p = q.payload;
-      const code = ans?.kind === "kata" ? ans.code : p.starter || "";
-      mountCodeEditor(kataEdHost, {
-        value: code,
-        lang: p.code_lang || "cpp",
-        placeholder: "Write your solution from scratch (Tab indents, Ctrl+/ comments)...",
-        minHeightPx: 170,
-        disabled: opts.locked,
-        onChange: (next) => {
-          opts.onChange({ kind: "kata", code: next });
-        }
-      });
-    }
-    container.querySelectorAll("[data-vkb]").forEach((sel) => {
-      sel.addEventListener("change", () => {
-        const cur = ans?.kind === "vulkan_barrier" ? ans : {
-          kind: "vulkan_barrier",
-          srcStage: "NONE",
-          srcAccess: "NONE",
-          dstStage: "NONE",
-          dstAccess: "NONE",
-          oldLayout: "UNDEFINED",
-          newLayout: "GENERAL"
-        };
-        soundEngine.playSelect();
-        opts.onChange({ ...cur, [sel.dataset.vkb || "srcStage"]: sel.value });
-      });
-    });
-    container.querySelectorAll("[data-graph-node]").forEach((g2) => {
-      g2.addEventListener("click", () => {
-        const nodeId = g2.getAttribute("data-graph-node") || "";
-        if (!nodeId) return;
-        const cur = ans?.kind === "graph_traverse" ? [...ans.order] : [];
-        const existingIdx = cur.indexOf(nodeId);
-        if (existingIdx >= 0) {
-          cur.splice(existingIdx, 1);
-        } else {
-          cur.push(nodeId);
-        }
-        soundEngine.playSelect();
-        opts.onChange({ kind: "graph_traverse", order: cur });
-      });
-    });
-    container.querySelector("[data-graph-clear]")?.addEventListener("click", () => {
-      opts.onChange({ kind: "graph_traverse", order: [] });
-    });
-  }
-  function renderBookmarkAndNoteStrip(itemId, itemType, progressMap, onUpdate, rerender, speakSource) {
-    const wrap = document.createElement("div");
-    wrap.className = "study-item-meta-strip";
-    const prog = progressMap[itemId];
-    const isStarred = Boolean(prog?.bookmarked);
-    const isSuspended = Boolean(prog?.suspended);
-    const isLeech = isItemLeech(prog);
-    const note = prog?.user_note || "";
-    let editingNote = false;
-    const paint = () => {
-      wrap.innerHTML = `
-      <div class="study-meta-actions">
-        <button type="button" class="study-ghost-btn${isStarred ? " is-starred" : ""}" data-star>
-          ${isStarred ? "★ Starred" : "☆ Star"}
-        </button>
-        <button type="button" class="study-ghost-btn" data-toggle-note>
-          ${note ? "Edit note" : "+ Note"}
-        </button>
-        ${speakSource ? `<button type="button" class="study-ghost-btn" data-speak title="Read aloud (offline TTS)">Read aloud</button>` : ""}
-        <button type="button" class="study-ghost-btn" data-bury title="Skip this item until tomorrow">Bury</button>
-        <button type="button" class="study-ghost-btn${isSuspended ? " is-starred" : ""}" data-suspend title="Exclude from reviews until unsuspended">
-          ${isSuspended ? "Unsuspend" : "Suspend"}
-        </button>
-        ${isLeech ? `<span class="study-badge is-danger" title="Missed 4+ times: consider adding a mnemonic note or editing this item">Leech</span>` : ""}
-      </div>
-      ${!editingNote && note ? `<div class="study-personal-note-preview">${escapeHtml(note)}</div>` : ""}
-      ${editingNote ? `<div class="study-note-editor">
-              <textarea class="taro-input study-note-textarea" rows="2" placeholder="Private note or mnemonic visible only to you...">${escapeHtml(note)}</textarea>
-              <div class="study-row-end">
-                <button type="button" class="taro-btn" data-cancel-note>Cancel</button>
-                <button type="button" class="taro-btn taro-btn-primary" data-save-note>Save note</button>
-              </div>
-            </div>` : ""}
-    `;
-      wrap.querySelector("[data-star]")?.addEventListener("click", async () => {
-        const next = !Boolean(progressMap[itemId]?.bookmarked);
-        await onUpdate(itemId, itemType, { bookmarked: next });
-        rerender();
-      });
-      wrap.querySelector("[data-speak]")?.addEventListener("click", () => {
-        if (speakSource) speakTextOffline(speakSource);
-      });
-      wrap.querySelector("[data-bury]")?.addEventListener("click", async () => {
-        const tomorrow = /* @__PURE__ */ new Date();
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        await onUpdate(itemId, itemType, { buried_until: getTodayLocalDateStr(tomorrow) });
-        rerender();
-      });
-      wrap.querySelector("[data-suspend]")?.addEventListener("click", async () => {
-        const next = !Boolean(progressMap[itemId]?.suspended);
-        await onUpdate(itemId, itemType, { suspended: next });
-        rerender();
-      });
-      wrap.querySelector("[data-toggle-note]")?.addEventListener("click", () => {
-        editingNote = !editingNote;
-        paint();
-      });
-      wrap.querySelector("[data-cancel-note]")?.addEventListener("click", () => {
-        editingNote = false;
-        paint();
-      });
-      wrap.querySelector("[data-save-note]")?.addEventListener("click", async () => {
-        const ta = wrap.querySelector(".study-note-textarea");
-        const val = (ta?.value || "").trim();
-        await onUpdate(itemId, itemType, { user_note: val || null });
-        editingNote = false;
-        rerender();
-      });
-    };
-    paint();
-    return wrap;
-  }
-  function renderNotesDrawerHtml(notes, glossary) {
-    if (!notes) return "";
-    const hasSummary = Boolean(notes.summary_md?.trim());
-    const terms = notes.glossary || [];
-    if (!hasSummary && terms.length === 0) return "";
-    return `<div class="study-notes-drawer taro-card">
-    <div class="study-notes-drawer-head">
-      <strong>Lesson notes: ${escapeHtml(notes.title)}</strong>
-      <button type="button" class="study-ghost-btn" data-close-notes>Hide</button>
-    </div>
-    ${hasSummary ? `<div class="study-prose">${renderRichHtml(notes.summary_md, { inline: false, glossary })}</div>` : ""}
-    ${terms.length > 0 ? `<div class="study-notes-glossary">
-            ${terms.map(
-      (g2) => `<div class="study-notes-glossary-row"><code>${escapeHtml(g2.term)}</code>: ${escapeHtml(g2.info)}${g2.syntax ? ` <code>${escapeHtml(g2.syntax)}</code>` : ""}</div>`
-    ).join("")}
-          </div>` : ""}
-  </div>`;
-  }
-  function renderQuestSession(root, opts) {
-    const {
-      title,
-      progressMap,
-      glossary,
-      lessonNotesById,
-      mod,
-      profileBefore,
-      canEdit,
-      blitzSeconds,
-      learnMode,
-      nextLessonHint,
-      masteryChallenge,
-      masteryChallengeHint,
-      callbacks
-    } = opts;
-    let activeQuestions = [...opts.questions];
-    let startSnapshot = {};
-    for (const q of activeQuestions) startSnapshot[q.id] = progressMap[q.id];
-    const tiersBefore = snapshotLessonTiers(
-      mod,
-      masteryChallenge ? masteryChallenge.targetLessons.map((l) => l.id) : activeQuestions.map((q) => q.lesson_id),
-      progressMap
-    );
-    let idx = 0;
-    let currentAnswer = activeQuestions[0] ? createInitialAnswer(activeQuestions[0]) : void 0;
-    let checked = false;
-    let isCorrect = false;
-    let wasUnsure = false;
-    let markedGuess = false;
-    let markedEasy = false;
-    let overriddenCorrect = false;
-    let showHint = false;
-    let showNotes = false;
-    let showFollowupAnswer = false;
-    let revealedSolutionSteps = 0;
-    let zenMode = false;
-    let combo = 0;
-    let maxCombo = 0;
-    let totalXp = 0;
-    let correctCount = 0;
-    let lastEarnedXp = 0;
-    let justShined = false;
-    let finished = false;
-    let challengePassed = false;
-    let progressUpdates = {};
-    let missedQuestions = [];
-    const requeuedIds = /* @__PURE__ */ new Set();
-    const questionOutcomes = [];
-    let lessonStats = {};
-    let tierUps = [];
-    let cancelCountUp = null;
-    let prevStateBeforeCheck = null;
-    let blitzLeft = typeof blitzSeconds === "number" && blitzSeconds > 0 ? blitzSeconds : 0;
-    let blitzTimerId = null;
-    let focusRunning = false;
-    let focusSec = 0;
-    let focusTimerId = null;
-    let loggedFocusMins = 0;
-    const stopTimers = () => {
-      if (blitzTimerId !== null) {
-        window.clearInterval(blitzTimerId);
-        blitzTimerId = null;
-      }
-      if (focusTimerId !== null) {
-        window.clearInterval(focusTimerId);
-        focusTimerId = null;
-      }
-      const mins = Math.floor(focusSec / 60) - loggedFocusMins;
-      if (mins > 0 && callbacks.onLogStudyMinutes) {
-        loggedFocusMins += mins;
-        void callbacks.onLogStudyMinutes(mins);
-      }
-    };
-    const toggleFocusTimer = () => {
-      if (focusRunning) {
-        focusRunning = false;
-        if (focusTimerId !== null) {
-          window.clearInterval(focusTimerId);
-          focusTimerId = null;
-        }
-        render3();
-        return;
-      }
-      focusRunning = true;
-      focusTimerId = window.setInterval(() => {
-        if (!root.isConnected) {
-          stopTimers();
-          return;
-        }
-        focusSec += 1;
-        const el = root.querySelector("[data-focus-pill]");
-        if (el) el.textContent = `⏱ ${formatSeconds(focusSec)}`;
-        if (focusSec > 0 && focusSec % 1500 === 0) {
-          soundEngine.playTierUp();
-        }
-      }, 1e3);
-      render3();
-    };
-    const finishSession = async () => {
-      if (finished) return;
-      stopTimers();
-      finished = true;
-      const answeredTotal = Math.max(1, questionOutcomes.length || activeQuestions.length);
-      const accuracy = questionOutcomes.length > 0 ? Math.round(correctCount / answeredTotal * 100) : 0;
-      const perfect = correctCount === answeredTotal && answeredTotal > 0 && missedQuestions.length === 0;
-      if (masteryChallenge) {
-        challengePassed = accuracy >= masteryChallenge.passPct && activeQuestions.length > 0;
-        if (challengePassed) {
-          const promoted = buildMasteryPromotionBatch(
-            masteryChallenge.targetLessons,
-            { ...progressMap, ...progressUpdates }
-          );
-          progressUpdates = { ...progressUpdates, ...promoted };
-          totalXp += 40;
-        }
-      }
-      await callbacks.onRecordReview({
-        progressUpdates,
-        xpEarned: totalXp,
-        answeredCount: questionOutcomes.length || activeQuestions.length,
-        correctCount,
-        sessionCompleted: true,
-        maxCombo,
-        questionOutcomes
-      });
-      const mergedAfter = { ...progressMap, ...progressUpdates };
-      tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
-      const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
-      const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
-      if (challengePassed || levelAfter > levelBefore) {
-        soundEngine.playLevelUp();
-        celebrate.levelUp();
-      } else {
-        soundEngine.playSessionComplete(perfect);
-        celebrate.session(perfect);
-      }
-      if (tierUps.length > 0) {
-        window.setTimeout(() => soundEngine.playTierUp(), 900);
-      }
-      render3();
-    };
-    if (blitzLeft > 0) {
-      blitzTimerId = window.setInterval(() => {
-        if (!root.isConnected) {
-          stopTimers();
-          return;
-        }
-        blitzLeft -= 1;
-        const el = root.querySelector("[data-blitz-timer]");
-        if (el) el.textContent = `⚡ ${formatSeconds(blitzLeft)}`;
-        if (blitzLeft <= 0) {
-          void finishSession();
-        }
-      }, 1e3);
-    }
-    const startRetryMissed = () => {
-      if (missedQuestions.length === 0) return;
-      if (cancelCountUp) {
-        cancelCountUp();
-        cancelCountUp = null;
-      }
-      activeQuestions = [...missedQuestions];
-      startSnapshot = {};
-      for (const q of activeQuestions) {
-        startSnapshot[q.id] = progressUpdates[q.id] ?? progressMap[q.id];
-      }
-      idx = 0;
-      currentAnswer = activeQuestions[0] ? createInitialAnswer(activeQuestions[0]) : void 0;
-      checked = false;
-      isCorrect = false;
-      wasUnsure = false;
-      markedGuess = false;
-      showHint = false;
-      showNotes = false;
-      combo = 0;
-      maxCombo = 0;
-      totalXp = 0;
-      correctCount = 0;
-      lastEarnedXp = 0;
-      justShined = false;
-      finished = false;
-      progressUpdates = {};
-      missedQuestions = [];
-      lessonStats = {};
-      tierUps = [];
-      render3();
-    };
-    const advance = async () => {
-      if (idx + 1 >= activeQuestions.length) {
-        await finishSession();
-        return;
-      }
-      idx += 1;
-      currentAnswer = createInitialAnswer(activeQuestions[idx]);
-      checked = false;
-      isCorrect = false;
-      wasUnsure = false;
-      markedGuess = false;
-      markedEasy = false;
-      overriddenCorrect = false;
-      showHint = false;
-      showNotes = false;
-      showFollowupAnswer = false;
-      revealedSolutionSteps = 0;
-      lastEarnedXp = 0;
-      justShined = false;
-      prevStateBeforeCheck = null;
-      render3();
-    };
-    const handleCheck = (unsure = false) => {
-      const q = activeQuestions[idx];
-      if (!q || checked) return;
-      prevStateBeforeCheck = {
-        prevProg: progressUpdates[q.id],
-        combo,
-        maxCombo,
-        totalXp,
-        correctCount,
-        missedLen: missedQuestions.length,
-        outcomesLen: questionOutcomes.length
-      };
-      checked = true;
-      wasUnsure = unsure;
-      isCorrect = unsure ? false : gradeQuestion(q, currentAnswer);
-      const existing = progressUpdates[q.id] ?? progressMap[q.id];
-      const rating = isCorrect ? showHint ? 2 : 3 : 1;
-      if (!q.synthesized) {
-        progressUpdates[q.id] = computeSm2Next(
-          existing,
-          q.id,
-          "question",
-          rating,
-          /* @__PURE__ */ new Date(),
-          resolveQuestionMasteryOptions(q, mod)
-        );
-      }
-      questionOutcomes.push({ type: q.type, tags: q.tags || [], correct: isCorrect });
-      const ls = lessonStats[q.lesson_id] || {
-        lessonId: q.lesson_id,
-        lessonTitle: q.lessonTitle,
-        unitTitle: q.unitTitle,
-        correct: 0,
-        total: 0
-      };
-      ls.total += 1;
-      if (isCorrect) ls.correct += 1;
-      lessonStats[q.lesson_id] = ls;
-      if (isCorrect) {
-        combo += 1;
-        if (combo > maxCombo) maxCombo = combo;
-        correctCount += 1;
-        const val = getReviewValue(startSnapshot[q.id]);
-        const mult = getComboMultiplier(combo);
-        const diffMult = getDifficultyXpMultiplier(q.difficulty);
-        lastEarnedXp = Math.max(4, Math.round(10 * val.mult * mult * diffMult));
-        totalXp += lastEarnedXp;
-        justShined = true;
-        soundEngine.playCorrect(combo);
-        if (isComboMilestone(combo)) {
-          soundEngine.playComboMilestone(combo);
-          celebrate.combo(combo);
-          showComboToast(comboMilestoneLabel(combo));
-        }
-      } else {
-        combo = 0;
-        lastEarnedXp = 0;
-        justShined = false;
-        missedQuestions.push(q);
-        if (!masteryChallenge && !blitzSeconds && (learnMode || !requeuedIds.has(q.id))) {
-          requeuedIds.add(q.id);
-          activeQuestions.push(q);
-        }
-        if (unsure) soundEngine.playUnsure();
-        else soundEngine.playWrong();
-      }
-      render3();
-      if (isCorrect && lastEarnedXp > 0 && !zenMode) {
-        showFloatingXp(root.querySelector("[data-xp-pill]"), lastEarnedXp);
-      }
-    };
-    const handleUndoCheck = () => {
-      const q = activeQuestions[idx];
-      if (!q || !checked || !prevStateBeforeCheck) return;
-      if (prevStateBeforeCheck.prevProg === void 0) delete progressUpdates[q.id];
-      else progressUpdates[q.id] = prevStateBeforeCheck.prevProg;
-      combo = prevStateBeforeCheck.combo;
-      maxCombo = prevStateBeforeCheck.maxCombo;
-      totalXp = prevStateBeforeCheck.totalXp;
-      correctCount = prevStateBeforeCheck.correctCount;
-      missedQuestions.length = prevStateBeforeCheck.missedLen;
-      questionOutcomes.length = prevStateBeforeCheck.outcomesLen;
-      if (!isCorrect && activeQuestions.length > idx + 1 && activeQuestions[activeQuestions.length - 1]?.id === q.id) {
-        activeQuestions.pop();
-      }
-      checked = false;
-      isCorrect = false;
-      wasUnsure = false;
-      markedGuess = false;
-      markedEasy = false;
-      overriddenCorrect = false;
-      lastEarnedXp = 0;
-      prevStateBeforeCheck = null;
-      render3();
-    };
-    const handleMarkEasy = () => {
-      const q = activeQuestions[idx];
-      if (!q || !checked || !isCorrect || markedEasy) return;
-      markedEasy = true;
-      markedGuess = false;
-      if (!q.synthesized) {
-        const prev = prevStateBeforeCheck?.prevProg ?? progressMap[q.id];
-        progressUpdates[q.id] = computeSm2Next(
-          prev,
-          q.id,
-          "question",
-          4,
-          /* @__PURE__ */ new Date(),
-          resolveQuestionMasteryOptions(q, mod)
-        );
-      }
-      render3();
-    };
-    const handleOverrideCorrect = () => {
-      const q = activeQuestions[idx];
-      if (!q || !checked || isCorrect || overriddenCorrect) return;
-      overriddenCorrect = true;
-      isCorrect = true;
-      correctCount += 1;
-      combo += 1;
-      if (combo > maxCombo) maxCombo = combo;
-      if (!q.synthesized) {
-        const prev = prevStateBeforeCheck?.prevProg ?? progressMap[q.id];
-        progressUpdates[q.id] = computeSm2Next(
-          prev,
-          q.id,
-          "question",
-          3,
-          /* @__PURE__ */ new Date(),
-          resolveQuestionMasteryOptions(q, mod)
-        );
-      }
-      if (questionOutcomes.length > 0) questionOutcomes[questionOutcomes.length - 1].correct = true;
-      soundEngine.playCorrect(combo);
-      render3();
-    };
-    const handleMarkGuess = () => {
-      const q = activeQuestions[idx];
-      if (!q || !checked || !isCorrect || markedGuess) return;
-      markedGuess = true;
-      if (!q.synthesized) {
-        const prev = progressMap[q.id];
-        progressUpdates[q.id] = computeGuessNext(prev, q.id, "question");
-      }
-      render3();
-    };
-    const onKeyDown = (e) => {
-      if (!root.isConnected) {
-        document.removeEventListener("keydown", onKeyDown);
-        return;
-      }
-      const tag = e.target?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      if (finished) return;
-      const q = activeQuestions[idx];
-      if (!q) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && checked) {
-        e.preventDefault();
-        handleUndoCheck();
-        return;
-      }
-      if (!masteryChallenge && (e.key === "n" || e.key === "N")) {
-        const notes = lessonNotesById?.[q.lesson_id];
-        if (notes && (notes.summary_md?.trim() || (notes.glossary?.length ?? 0) > 0)) {
-          showNotes = !showNotes;
-          render3();
-          return;
-        }
-      }
-      if (e.key === "Enter") {
-        e.preventDefault();
-        if (!checked && isAnswerComplete(q, currentAnswer)) handleCheck(false);
-        else if (checked) void advance();
-        return;
-      }
-      if (!masteryChallenge && !checked && (e.key === "h" || e.key === "H") && q.payload.hint) {
-        showHint = !showHint;
-        render3();
-        return;
-      }
-      if (!checked && (q.type === "mcq" || q.type === "predict_output" || q.type === "code_review")) {
-        const n = Number(e.key);
-        const optsLen = q.payload.options.length;
-        if (n >= 1 && n <= optsLen) {
-          soundEngine.playSelect();
-          currentAnswer = { kind: "option", index: n - 1 };
-          render3();
-        }
-      }
-      if (!checked && q.type === "multi_mcq") {
-        const n = Number(e.key);
-        const optsLen = q.payload.options.length;
-        if (n >= 1 && n <= optsLen) {
-          const cur = currentAnswer?.kind === "multi_option" ? currentAnswer.indices : [];
-          const set = new Set(cur);
-          if (set.has(n - 1)) set.delete(n - 1);
-          else set.add(n - 1);
-          soundEngine.playSelect();
-          currentAnswer = { kind: "multi_option", indices: Array.from(set).sort((a2, b) => a2 - b) };
-          render3();
-        }
-      }
-      if (!checked && q.type === "true_false") {
-        if (e.key === "1") {
-          soundEngine.playSelect();
-          currentAnswer = { kind: "bool", value: true };
-          render3();
-        } else if (e.key === "2") {
-          soundEngine.playSelect();
-          currentAnswer = { kind: "bool", value: false };
-          render3();
-        }
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    const render3 = () => {
-      if (finished) {
-        const accuracy = activeQuestions.length > 0 ? Math.round(correctCount / activeQuestions.length * 100) : 0;
-        const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
-        const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
-        const leveledUp = levelAfter > levelBefore;
-        const hitDailyGoal = Boolean(profileBefore) && profileBefore.xp_today < profileBefore.daily_xp_goal && profileBefore.xp_today + totalXp >= profileBefore.daily_xp_goal;
-        const breakdown = Object.values(lessonStats).sort(
-          (a2, b) => a2.correct / Math.max(1, a2.total) - b.correct / Math.max(1, b.total)
-        );
-        root.innerHTML = `
-        <div class="study-session-shell">
-          <div class="study-complete-card taro-card animate-pop-in">
-            ${masteryChallenge ? challengePassed ? `<div class="study-celebration-pill is-mastery">Mastery Test passed! ${escapeHtml(masteryChallenge.label)} is now Mastered (+40 XP)</div>` : `<div class="study-celebration-pill is-warn">Scored ${accuracy}% (need ${masteryChallenge.passPct}% to crown). Your progress was still saved.</div>` : ""}
-            ${leveledUp ? `<div class="study-celebration-pill is-level">Level up! You're now level ${levelAfter}</div>` : ""}
-            ${hitDailyGoal ? `<div class="study-celebration-pill is-goal">Daily goal hit!</div>` : ""}
-            <div class="study-complete-kicker">${accuracy === 100 ? "Perfect run" : "Session complete"}</div>
-            <h2 class="study-complete-title">${escapeHtml(title)}</h2>
-            <div class="study-stat-row">
-              <div class="study-stat-box study-stat-in" style="animation-delay:0ms"><div class="study-stat-num" data-xp-countup>+0</div><div class="study-stat-label">XP earned</div></div>
-              <div class="study-stat-box study-stat-in" style="animation-delay:90ms"><div class="study-stat-num">${accuracy}%</div><div class="study-stat-label">${correctCount}/${activeQuestions.length} correct</div></div>
-              <div class="study-stat-box study-stat-in" style="animation-delay:180ms"><div class="study-stat-num">${maxCombo}x</div><div class="study-stat-label">Best combo</div></div>
-            </div>
-            ${tierUps.length > 0 ? `<div class="study-tierup-box animate-pop-in">
-                    <div class="study-tierup-head">${tierUps.length === 1 ? "Lesson levelled up" : `${tierUps.length} lessons levelled up`}</div>
-                    ${tierUps.slice(0, 4).map(
-          (u) => `<div class="study-tierup-row">
-                          <span>${escapeHtml(u.lessonTitle)}</span>
-                          <span>${TIER_LABELS[u.from]} → <strong>${TIER_LABELS[u.to]}</strong></span>
-                        </div>`
-        ).join("")}
-                  </div>` : ""}
-            ${breakdown.length > 1 ? `<div class="study-breakdown-box">
-                    <div class="study-section-label">By topic, weakest first</div>
-                    ${breakdown.map((b) => {
-          const bpct = Math.round(b.correct / Math.max(1, b.total) * 100);
-          const barColor = bpct >= 80 ? "#1FBB74" : bpct >= 50 ? "#FFB700" : "#FA5130";
-          return `<div class="study-breakdown-row">
-                          <div class="study-breakdown-info">
-                            <div class="study-breakdown-unit taro-muted">${escapeHtml(b.unitTitle)}</div>
-                            <div class="study-breakdown-title">${escapeHtml(b.lessonTitle)}</div>
-                            <div class="study-progress-track"><div class="study-progress-fill" style="width:${bpct}%;background:${barColor}"></div></div>
-                          </div>
-                          <span class="study-breakdown-pct" style="color:${barColor}">${b.correct}/${b.total} (${bpct}%)</span>
-                        </div>`;
-        }).join("")}
-                  </div>` : ""}
-            ${missedQuestions.length > 0 ? `<div class="study-missed-box">
-                    <div class="study-section-label">Review what you missed (${missedQuestions.length})</div>
-                    ${missedQuestions.map(
-          (mq) => `<div class="study-missed-row">
-                          <div class="study-missed-q">${renderRichHtml(mq.payload.prompt, { inline: true, glossary })}</div>
-                          <div class="study-missed-a"><strong>Answer:</strong> ${escapeHtml(summarizeCorrectAnswer(mq))}</div>
-                        </div>`
-        ).join("")}
-                  </div>` : `<div class="study-perfect-note">Clean run, every answer spot on.</div>`}
-            <div class="study-row-end">
-              ${missedQuestions.length > 0 && !masteryChallenge ? `<button type="button" class="taro-btn" data-retry-missed>Retry missed (${missedQuestions.length})</button>` : ""}
-              ${!masteryChallenge && masteryChallengeHint && !tierUps.some((u) => u.to === "crowned") ? `<button type="button" class="taro-btn study-btn-mastery" data-launch-mastery-hint>${escapeHtml(masteryChallengeHint.label)}</button>` : ""}
-              ${nextLessonHint ? `<button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-next-lesson>${escapeHtml(nextLessonHint.label)}</button>` : ""}
-              <button type="button" class="taro-btn${nextLessonHint ? "" : " taro-btn-primary"}" data-done>${nextLessonHint ? "Done for now" : "Back to module"}</button>
-            </div>
-          </div>
-        </div>
-      `;
-        cancelCountUp = animateCountUp(root.querySelector("[data-xp-countup]"), totalXp);
-        root.querySelector("[data-retry-missed]")?.addEventListener("click", () => startRetryMissed());
-        root.querySelector("[data-launch-mastery-hint]")?.addEventListener("click", () => masteryChallengeHint?.onLaunch());
-        root.querySelector("[data-next-lesson]")?.addEventListener("click", () => nextLessonHint?.onLaunch());
-        root.querySelector("[data-done]")?.addEventListener("click", () => callbacks.onClose());
-        return;
-      }
-      const q = activeQuestions[idx];
-      const pct = Math.round((idx + (checked ? 1 : 0)) / Math.max(1, activeQuestions.length) * 100);
-      const val = getReviewValue(startSnapshot[q.id]);
-      const canCheck = isAnswerComplete(q, currentAnswer);
-      const currentNotes = lessonNotesById?.[q.lesson_id];
-      const hasNotes = !masteryChallenge && Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
-      const maxMistakes = masteryChallenge ? Math.floor(activeQuestions.length * (1 - masteryChallenge.passPct / 100)) : 0;
-      const mistakesLeft = Math.max(0, maxMistakes - missedQuestions.length);
-      const diffLabel = q.difficulty === "easy" ? "Easy" : q.difficulty === "hard" ? "Hard" : "Medium";
-      const diffClass = q.difficulty === "easy" ? "is-good" : q.difficulty === "hard" ? "is-warn" : "";
-      const isRetrySlot = requeuedIds.has(q.id) && idx >= opts.questions.length;
-      const solutionSteps = Array.isArray(q.payload.solution_steps) ? q.payload.solution_steps : [];
-      const followupPrompt = q.payload.followup_prompt;
-      const followupAnswer = q.payload.followup_answer;
-      root.innerHTML = `
-      <div class="study-session-shell${zenMode ? " is-zen" : ""}">
-        <div class="study-session-topbar">
-          <button type="button" class="taro-btn" data-exit>Close</button>
-          <div class="study-progress-track"><div class="study-progress-fill${justShined ? " study-bar-shine" : ""}" style="width:${pct}%"></div></div>
-          <div class="study-session-counters">
-            ${blitzLeft > 0 ? `<span class="study-pill is-mastery-pill" data-blitz-timer>⚡ ${formatSeconds(blitzLeft)}</span>` : ""}
-            ${masteryChallenge ? `<span class="study-pill is-mastery-pill" title="Score at least ${masteryChallenge.passPct}% to master">Mastery Test · ${mistakesLeft === 0 ? "No mistakes left" : `${mistakesLeft} mistake${mistakesLeft === 1 ? "" : "s"} left`}</span>` : ""}
-            ${hasNotes ? `<button type="button" class="taro-btn${showNotes ? " taro-btn-primary" : ""}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>` : ""}
-            <button type="button" class="taro-btn${focusRunning ? " taro-btn-primary" : ""}" data-focus-pill title="Toggle focus timer (logs study minutes)">${focusRunning || focusSec > 0 ? `⏱ ${formatSeconds(focusSec)}` : "⏱"}</button>
-            <button type="button" class="taro-btn${zenMode ? " taro-btn-primary" : ""}" data-toggle-zen title="Toggle distraction-free Zen mode">Zen</button>
-            <span class="study-pill">${idx + 1}/${activeQuestions.length}</span>
-            ${!zenMode && combo >= 2 ? `<span class="study-pill is-combo">${combo}x combo</span>` : ""}
-            ${!zenMode ? `<span class="study-pill" data-xp-pill>+${totalXp} XP</span>` : ""}
-          </div>
-        </div>
-        ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ""}
-        <div class="study-session-card taro-card">
-          <div class="study-q-meta">
-            <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type.replace("_", " "))}</span>
-            <span class="study-badge ${diffClass}">${diffLabel}</span>
-            ${isRetrySlot ? `<span class="study-badge is-warn">Retry</span>` : ""}
-            <span class="taro-muted">${escapeHtml(q.unitTitle)} / ${escapeHtml(q.lessonTitle)}</span>
-            ${!masteryChallenge && !zenMode && val.label ? `<span class="study-badge is-warn">${escapeHtml(val.label)}</span>` : ""}
-          </div>
-          <div class="study-q-body"></div>
-          ${!masteryChallenge && q.payload.hint && !checked ? `<div class="study-hint-wrap">
-                  <button type="button" class="study-ghost-btn" data-hint>${showHint ? "Hide hint" : "Show hint (H)"}</button>
-                  ${showHint ? `<div class="study-hint-box">${renderRichHtml(q.payload.hint, { inline: true, glossary })}</div>` : ""}
-                </div>` : ""}
-          ${checked ? `<div class="study-feedback-box ${isCorrect ? "is-correct study-correct-pop" : "is-wrong"}">
-                  <div class="study-feedback-head">
-                    <strong>${isCorrect ? markedGuess ? "Scheduled back in 6 hours" : markedEasy ? "Marked Too Easy (accelerated mastery)" : overriddenCorrect ? "Accepted as correct" : zenMode ? "Correct" : `Correct (+${lastEarnedXp} XP)` : wasUnsure ? "Revealed (re-queued for review)" : "Not quite"}</strong>
-                    <div class="study-btn-group">
-                      ${isCorrect && !markedEasy && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-mark-easy>Too easy</button>` : ""}
-                      ${isCorrect && !markedGuess && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-guess>That was a guess</button>` : ""}
-                      ${!isCorrect && (q.type === "short_answer" || q.type === "kata") && !wasUnsure ? `<button type="button" class="study-ghost-btn" data-override-ok>${q.type === "kata" ? "My solution matches" : "I was right"}</button>` : ""}
-                      <button type="button" class="study-ghost-btn" data-undo-check title="Undo (Ctrl+Z)">Undo</button>
-                      ${canEdit && callbacks.onQuickEditQuestion && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-quick-edit>Edit</button>` : ""}
-                    </div>
-                  </div>
-                  ${!isCorrect ? `<div class="study-feedback-answer"><strong>Answer:</strong> ${escapeHtml(summarizeCorrectAnswer(q))}</div>` : ""}
-                  <div class="study-feedback-expl">${renderRichHtml(q.payload.explanation || "", { inline: false, glossary })}</div>
-                  ${solutionSteps.length > 0 ? `<div class="study-steps-box">
-                          <div class="study-steps-head">
-                            <strong>Worked solution (${Math.min(revealedSolutionSteps, solutionSteps.length)}/${solutionSteps.length})</strong>
-                            ${revealedSolutionSteps < solutionSteps.length ? `<button type="button" class="study-ghost-btn" data-reveal-step>Reveal next step</button>` : ""}
-                          </div>
-                          ${revealedSolutionSteps > 0 ? `<ol class="study-steps-list">${solutionSteps.slice(0, revealedSolutionSteps).map((st2) => `<li>${renderRichHtml(st2, { inline: true, glossary })}</li>`).join("")}</ol>` : ""}
-                        </div>` : ""}
-                  ${isCorrect && followupPrompt ? `<div class="study-followup-box">
-                          <div><strong>Go deeper:</strong> ${renderRichHtml(followupPrompt, { inline: true, glossary })}</div>
-                          ${followupAnswer ? showFollowupAnswer ? `<div class="study-followup-ans">${renderRichHtml(followupAnswer, { inline: false, glossary })}</div>` : `<button type="button" class="study-ghost-btn" data-show-followup style="margin-top:4px">Reveal answer</button>` : ""}
-                        </div>` : ""}
-                </div>` : ""}
-          <div class="study-meta-mount"></div>
-          <div class="study-session-footer">
-            ${!checked ? `<button type="button" class="taro-btn" data-unsure>Not sure</button>
-                   <button type="button" class="taro-btn taro-btn-primary" data-check ${canCheck ? "" : "disabled"}>Check answer</button>` : `<span></span>
-                   <button type="button" class="taro-btn taro-btn-primary" data-next>${idx + 1 >= activeQuestions.length ? "Finish session" : "Continue"}</button>`}
-          </div>
-        </div>
-      </div>
-    `;
-      const bodyMount = root.querySelector(".study-q-body");
-      renderQuestionInteractive(bodyMount, q, currentAnswer, glossary, {
-        locked: checked,
-        showTruth: checked,
-        onChange: (next) => {
-          currentAnswer = next;
-          render3();
-        }
-      });
-      if (!q.synthesized) {
-        const metaMount = root.querySelector(".study-meta-mount");
-        metaMount.appendChild(
-          renderBookmarkAndNoteStrip(
-            q.id,
-            "question",
-            progressMap,
-            callbacks.onUpdateItemMeta,
-            render3,
-            q.payload.prompt
-          )
-        );
-      }
-      root.querySelector("[data-exit]")?.addEventListener("click", () => {
-        stopTimers();
-        callbacks.onClose();
-      });
-      root.querySelector("[data-focus-pill]")?.addEventListener("click", toggleFocusTimer);
-      root.querySelector("[data-toggle-zen]")?.addEventListener("click", () => {
-        zenMode = !zenMode;
-        render3();
-      });
-      root.querySelector("[data-toggle-notes]")?.addEventListener("click", () => {
-        showNotes = !showNotes;
-        render3();
-      });
-      root.querySelector("[data-close-notes]")?.addEventListener("click", () => {
-        showNotes = false;
-        render3();
-      });
-      root.querySelector("[data-hint]")?.addEventListener("click", () => {
-        showHint = !showHint;
-        render3();
-      });
-      root.querySelector("[data-unsure]")?.addEventListener("click", () => handleCheck(true));
-      root.querySelector("[data-check]")?.addEventListener("click", () => handleCheck(false));
-      root.querySelector("[data-guess]")?.addEventListener("click", () => handleMarkGuess());
-      root.querySelector("[data-mark-easy]")?.addEventListener("click", () => handleMarkEasy());
-      root.querySelector("[data-override-ok]")?.addEventListener("click", () => handleOverrideCorrect());
-      root.querySelector("[data-undo-check]")?.addEventListener("click", () => handleUndoCheck());
-      root.querySelector("[data-quick-edit]")?.addEventListener("click", () => {
-        stopTimers();
-        callbacks.onQuickEditQuestion?.(q.unitId, q.lesson_id);
-      });
-      root.querySelector("[data-reveal-step]")?.addEventListener("click", () => {
-        revealedSolutionSteps += 1;
-        render3();
-      });
-      root.querySelector("[data-show-followup]")?.addEventListener("click", () => {
-        showFollowupAnswer = true;
-        render3();
-      });
-      root.querySelector("[data-next]")?.addEventListener("click", () => void advance());
-    };
-    render3();
-    return () => {
-      stopTimers();
-      document.removeEventListener("keydown", onKeyDown);
-      if (cancelCountUp) cancelCountUp();
-    };
-  }
-  function renderFlashcardSession(root, opts) {
-    const { title, progressMap, glossary, lessonNotesById, mod, profileBefore, nextLessonHint, callbacks } = opts;
-    let activeCards = [...opts.cards];
-    const tiersBefore = snapshotLessonTiers(
-      mod,
-      activeCards.map((c2) => c2.lesson_id),
-      progressMap
-    );
-    let idx = 0;
-    let flipped = false;
-    let showHint = false;
-    let showNotes = false;
-    let typeMode = false;
-    let typedAnswer = "";
-    let zenMode = false;
-    let totalXp = 0;
-    let goodCount = 0;
-    let combo = 0;
-    let maxCombo = 0;
-    let finished = false;
-    let progressUpdates = {};
-    let againCards = [];
-    let lessonStats = {};
-    let tierUps = [];
-    let cancelCountUp = null;
-    let swipeLocked = false;
-    let lastCardUndo = null;
-    const startRetryAgain = () => {
-      if (againCards.length === 0) return;
-      if (cancelCountUp) {
-        cancelCountUp();
-        cancelCountUp = null;
-      }
-      activeCards = [...againCards];
-      idx = 0;
-      flipped = false;
-      showHint = false;
-      showNotes = false;
-      totalXp = 0;
-      goodCount = 0;
-      combo = 0;
-      maxCombo = 0;
-      finished = false;
-      progressUpdates = {};
-      againCards = [];
-      lessonStats = {};
-      tierUps = [];
-      render3();
-    };
-    const doFlip = () => {
-      if (flipped) return;
-      soundEngine.playFlip();
-      flipped = true;
-      const inner2 = root.querySelector(".study-card-inner");
-      if (inner2) {
-        inner2.classList.add("is-flipped");
-        window.setTimeout(() => render3(), 240);
-      } else {
-        render3();
-      }
-    };
-    const rate = async (rating) => {
-      const card = activeCards[idx];
-      if (!card) return;
-      lastCardUndo = {
-        idx,
-        cardId: card.id,
-        prevProg: progressUpdates[card.id],
-        totalXp,
-        goodCount,
-        combo,
-        maxCombo,
-        againLen: againCards.length
-      };
-      const prev = progressUpdates[card.id] ?? progressMap[card.id];
-      progressUpdates[card.id] = computeSm2Next(
-        prev,
-        card.id,
-        "flashcard",
-        rating,
-        /* @__PURE__ */ new Date(),
-        resolveFlashcardMasteryOptions(card.lesson_id, mod)
-      );
-      const xp = rating === 1 ? 2 : rating === 2 ? 6 : rating === 3 ? 10 : 12;
-      totalXp += xp;
-      const ls = lessonStats[card.lesson_id] || {
-        lessonId: card.lesson_id,
-        lessonTitle: card.lessonTitle,
-        unitTitle: card.unitTitle,
-        correct: 0,
-        total: 0
-      };
-      ls.total += 1;
-      if (rating >= 2) ls.correct += 1;
-      lessonStats[card.lesson_id] = ls;
-      if (rating >= 2) {
-        goodCount += 1;
-        combo += 1;
-        if (combo > maxCombo) maxCombo = combo;
-        soundEngine.playCorrect(combo);
-        if (isComboMilestone(combo)) {
-          soundEngine.playComboMilestone(combo);
-          celebrate.combo(combo);
-          showComboToast(comboMilestoneLabel(combo));
-        }
-      } else {
-        combo = 0;
-        againCards.push(card);
-        soundEngine.playWrong();
-      }
-      if (idx + 1 >= activeCards.length) {
-        finished = true;
-        const perfect = goodCount === activeCards.length && activeCards.length > 0;
-        await callbacks.onRecordReview({
-          progressUpdates,
-          xpEarned: totalXp,
-          answeredCount: activeCards.length,
-          correctCount: goodCount,
-          sessionCompleted: true,
-          maxCombo
-        });
-        const mergedAfter = { ...progressMap, ...progressUpdates };
-        tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
-        const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
-        const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
-        if (levelAfter > levelBefore) {
-          soundEngine.playLevelUp();
-          celebrate.levelUp();
-        } else {
-          soundEngine.playSessionComplete(perfect);
-          celebrate.session(perfect);
-        }
-        if (tierUps.length > 0) {
-          window.setTimeout(() => soundEngine.playTierUp(), 900);
-        }
-        render3();
-        return;
-      }
-      idx += 1;
-      flipped = false;
-      showHint = false;
-      showNotes = false;
-      typedAnswer = "";
-      render3();
-      if (!zenMode) showFloatingXp(root.querySelector("[data-xp-pill]"), xp);
-    };
-    const undoLastRating = () => {
-      if (!lastCardUndo || finished) return;
-      const u = lastCardUndo;
-      if (u.prevProg === void 0) delete progressUpdates[u.cardId];
-      else progressUpdates[u.cardId] = u.prevProg;
-      idx = u.idx;
-      totalXp = u.totalXp;
-      goodCount = u.goodCount;
-      combo = u.combo;
-      maxCombo = u.maxCombo;
-      againCards.length = u.againLen;
-      flipped = true;
-      lastCardUndo = null;
-      render3();
-    };
-    const onKeyDown = (e) => {
-      if (!root.isConnected) {
-        document.removeEventListener("keydown", onKeyDown);
-        return;
-      }
-      const tag = e.target?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") {
-        if (e.key === "Enter" && !flipped) {
-          e.preventDefault();
-          doFlip();
-        }
-        return;
-      }
-      if (finished || swipeLocked) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && lastCardUndo) {
-        e.preventDefault();
-        undoLastRating();
-        return;
-      }
-      const card = activeCards[idx];
-      if (card && (e.key === "n" || e.key === "N")) {
-        const notes = lessonNotesById?.[card.lesson_id];
-        if (notes && (notes.summary_md?.trim() || (notes.glossary?.length ?? 0) > 0)) {
-          showNotes = !showNotes;
-          render3();
-          return;
-        }
-      }
-      if (!flipped && (e.key === "h" || e.key === "H") && card?.hint) {
-        showHint = !showHint;
-        render3();
-        return;
-      }
-      if (e.key === " " || e.key === "Enter") {
-        if (!flipped) {
-          e.preventDefault();
-          doFlip();
-        }
-        return;
-      }
-      if (flipped && ["1", "2", "3", "4"].includes(e.key)) {
-        e.preventDefault();
-        void rate(Number(e.key));
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    const render3 = () => {
-      if (finished) {
-        const pct2 = activeCards.length > 0 ? Math.round(goodCount / activeCards.length * 100) : 0;
-        const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
-        const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
-        const leveledUp = levelAfter > levelBefore;
-        const hitDailyGoal = Boolean(profileBefore) && profileBefore.xp_today < profileBefore.daily_xp_goal && profileBefore.xp_today + totalXp >= profileBefore.daily_xp_goal;
-        const breakdown = Object.values(lessonStats).sort(
-          (a2, b) => a2.correct / Math.max(1, a2.total) - b.correct / Math.max(1, b.total)
-        );
-        root.innerHTML = `
-        <div class="study-session-shell">
-          <div class="study-complete-card taro-card animate-pop-in">
-            ${leveledUp ? `<div class="study-celebration-pill is-level">Level up! You're now level ${levelAfter}</div>` : ""}
-            ${hitDailyGoal ? `<div class="study-celebration-pill is-goal">Daily goal hit!</div>` : ""}
-            <div class="study-complete-kicker">${pct2 === 100 ? "Perfect deck" : "Deck complete"}</div>
-            <h2 class="study-complete-title">${escapeHtml(title)}</h2>
-            <div class="study-stat-row">
-              <div class="study-stat-box study-stat-in" style="animation-delay:0ms"><div class="study-stat-num" data-xp-countup>+0</div><div class="study-stat-label">XP earned</div></div>
-              <div class="study-stat-box study-stat-in" style="animation-delay:90ms"><div class="study-stat-num">${pct2}%</div><div class="study-stat-label">${goodCount}/${activeCards.length} recalled</div></div>
-              <div class="study-stat-box study-stat-in" style="animation-delay:180ms"><div class="study-stat-num">${maxCombo}x</div><div class="study-stat-label">Best streak</div></div>
-            </div>
-            ${tierUps.length > 0 ? `<div class="study-tierup-box animate-pop-in">
-                    <div class="study-tierup-head">${tierUps.length === 1 ? "Lesson levelled up" : `${tierUps.length} lessons levelled up`}</div>
-                    ${tierUps.slice(0, 4).map(
-          (u) => `<div class="study-tierup-row">
-                          <span>${escapeHtml(u.lessonTitle)}</span>
-                          <span>${TIER_LABELS[u.from]} → <strong>${TIER_LABELS[u.to]}</strong></span>
-                        </div>`
-        ).join("")}
-                  </div>` : ""}
-            ${breakdown.length > 1 ? `<div class="study-breakdown-box">
-                    <div class="study-section-label">By topic, weakest first</div>
-                    ${breakdown.map((b) => {
-          const bpct = Math.round(b.correct / Math.max(1, b.total) * 100);
-          const barColor = bpct >= 80 ? "#1FBB74" : bpct >= 50 ? "#FFB700" : "#FA5130";
-          return `<div class="study-breakdown-row">
-                          <div class="study-breakdown-info">
-                            <div class="study-breakdown-unit taro-muted">${escapeHtml(b.unitTitle)}</div>
-                            <div class="study-breakdown-title">${escapeHtml(b.lessonTitle)}</div>
-                            <div class="study-progress-track"><div class="study-progress-fill" style="width:${bpct}%;background:${barColor}"></div></div>
-                          </div>
-                          <span class="study-breakdown-pct" style="color:${barColor}">${b.correct}/${b.total} (${bpct}%)</span>
-                        </div>`;
-        }).join("")}
-                  </div>` : ""}
-            <div class="study-row-end">
-              ${againCards.length > 0 ? `<button type="button" class="taro-btn" data-retry-again>Retry missed (${againCards.length})</button>` : ""}
-              ${nextLessonHint ? `<button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-next-lesson>${escapeHtml(nextLessonHint.label)}</button>` : ""}
-              <button type="button" class="taro-btn${nextLessonHint ? "" : " taro-btn-primary"}" data-done>${nextLessonHint ? "Done for now" : "Back to module"}</button>
-            </div>
-          </div>
-        </div>
-      `;
-        cancelCountUp = animateCountUp(root.querySelector("[data-xp-countup]"), totalXp);
-        root.querySelector("[data-retry-again]")?.addEventListener("click", () => startRetryAgain());
-        root.querySelector("[data-next-lesson]")?.addEventListener("click", () => nextLessonHint?.onLaunch());
-        root.querySelector("[data-done]")?.addEventListener("click", () => callbacks.onClose());
-        return;
-      }
-      const card = activeCards[idx];
-      const prog = progressUpdates[card.id] ?? progressMap[card.id];
-      const pct = Math.round((idx + (flipped ? 0.5 : 0)) / Math.max(1, activeCards.length) * 100);
-      const currentNotes = lessonNotesById?.[card.lesson_id];
-      const hasNotes = Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
-      const cloze = parseFlashcardCloze(card.front);
-      const frontMarkdown = cloze.hasCloze ? cloze.promptHtmlText : card.front;
-      const backMarkdown = cloze.hasCloze ? `${cloze.answerHtmlText}${card.back && card.back.trim() !== cloze.blanks.join(", ") ? `
-
-${card.back}` : ""}` : card.back;
-      root.innerHTML = `
-      <div class="study-session-shell${zenMode ? " is-zen" : ""}">
-        <div class="study-session-topbar">
-          <button type="button" class="taro-btn" data-exit>Close</button>
-          <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
-          <div class="study-session-counters">
-            ${lastCardUndo ? `<button type="button" class="taro-btn" data-fc-undo title="Undo last rating (Ctrl+Z)">Undo</button>` : ""}
-            <button type="button" class="taro-btn${typeMode ? " taro-btn-primary" : ""}" data-fc-type-toggle title="Type your answer before flipping">Type</button>
-            <button type="button" class="taro-btn${zenMode ? " taro-btn-primary" : ""}" data-fc-zen title="Toggle Zen mode">Zen</button>
-            ${hasNotes ? `<button type="button" class="taro-btn${showNotes ? " taro-btn-primary" : ""}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>` : ""}
-            <span class="study-pill">${idx + 1}/${activeCards.length}</span>
-            ${!zenMode && combo >= 2 ? `<span class="study-pill is-combo">${combo}x</span>` : ""}
-            ${!zenMode ? `<span class="study-pill" data-xp-pill>+${totalXp} XP</span>` : ""}
-          </div>
-        </div>
-        ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ""}
-
-        <div class="study-perspective" data-swipe-stage>
-          <div class="study-swipe-stamp" data-swipe-stamp></div>
-          <div class="study-card-inner${flipped ? " is-flipped" : ""}" data-card-inner>
-            <div class="study-card-face study-card-front taro-card" data-flip-surface>
-              <div class="study-q-meta">
-                <span class="study-badge">${cloze.hasCloze ? "Cloze card" : "Flashcard"}</span>
-                <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
-              </div>
-              <div class="study-card-body-center">
-                <div class="study-card-side-label">Front</div>
-                <div class="study-prose study-card-prose">${renderRichHtml(frontMarkdown, { inline: false, glossary })}</div>
-              </div>
-              ${typeMode && !flipped ? `<div style="margin:8px 0">
-                      <input type="text" class="taro-input" placeholder="Type your recall before flipping (Enter to flip)..." value="${escapeHtml(typedAnswer)}" data-fc-typed />
-                    </div>` : ""}
-              ${card.hint ? `<div class="study-hint-wrap">
-                      <button type="button" class="study-ghost-btn" data-hint>${showHint ? "Hide hint" : "Show hint (H)"}</button>
-                      ${showHint ? `<div class="study-hint-box">${renderRichHtml(card.hint, { inline: true, glossary })}</div>` : ""}
-                    </div>` : ""}
-              <div class="study-flip-cta">
-                <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-flip>Flip card (Space)</button>
-              </div>
-            </div>
-
-            <div class="study-card-face study-card-back taro-card">
-              <div class="study-q-meta">
-                <span class="study-badge is-good">Answer</span>
-                <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
-              </div>
-              <div class="study-card-front-recap taro-muted">${renderRichHtml(frontMarkdown, { inline: true, glossary })}</div>
-              ${typeMode && typedAnswer.trim() ? `<div class="study-hint-box" style="margin-bottom:8px"><strong>Your answer:</strong> ${escapeHtml(typedAnswer)}</div>` : ""}
-              <div class="study-card-body-center">
-                <div class="study-prose study-card-prose">${renderRichHtml(backMarkdown, { inline: false, glossary })}</div>
-              </div>
-              <div class="study-swipe-hint taro-muted">Swipe: ← Again · ↓ Hard · → Good · ↑ Easy</div>
-            </div>
-          </div>
-        </div>
-
-        ${flipped ? `<div class="study-srs-grid animate-pop-in">
-                <button type="button" class="study-srs-btn is-again study-btn-pop" data-rate="1"><span>1 · Again</span><small>${formatIntervalPreview(prog, 1)}</small></button>
-                <button type="button" class="study-srs-btn is-hard study-btn-pop" data-rate="2"><span>2 · Hard</span><small>${formatIntervalPreview(prog, 2)}</small></button>
-                <button type="button" class="study-srs-btn is-good study-btn-pop" data-rate="3"><span>3 · Good</span><small>${formatIntervalPreview(prog, 3)}</small></button>
-                <button type="button" class="study-srs-btn is-easy study-btn-pop" data-rate="4"><span>4 · Easy</span><small>${formatIntervalPreview(prog, 4)}</small></button>
-              </div>` : ""}
-        <div class="study-meta-mount"></div>
-      </div>
-    `;
-      root.querySelector(".study-meta-mount")?.appendChild(
-        renderBookmarkAndNoteStrip(
-          card.id,
-          "flashcard",
-          progressMap,
-          callbacks.onUpdateItemMeta,
-          render3,
-          flipped ? card.back : card.front
-        )
-      );
-      root.querySelector("[data-exit]")?.addEventListener("click", () => callbacks.onClose());
-      root.querySelector("[data-fc-undo]")?.addEventListener("click", () => undoLastRating());
-      root.querySelector("[data-fc-type-toggle]")?.addEventListener("click", () => {
-        typeMode = !typeMode;
-        render3();
-      });
-      root.querySelector("[data-fc-zen]")?.addEventListener("click", () => {
-        zenMode = !zenMode;
-        render3();
-      });
-      root.querySelector("[data-fc-typed]")?.addEventListener("input", (e) => {
-        typedAnswer = e.target.value;
-      });
-      root.querySelector("[data-toggle-notes]")?.addEventListener("click", () => {
-        showNotes = !showNotes;
-        render3();
-      });
-      root.querySelector("[data-close-notes]")?.addEventListener("click", () => {
-        showNotes = false;
-        render3();
-      });
-      root.querySelector("[data-hint]")?.addEventListener("click", (e) => {
-        e.stopPropagation();
-        showHint = !showHint;
-        render3();
-      });
-      root.querySelector("[data-flip]")?.addEventListener("click", (e) => {
-        e.stopPropagation();
-        doFlip();
-      });
-      root.querySelector("[data-flip-surface]")?.addEventListener("click", (e) => {
-        if (flipped) return;
-        const target = e.target;
-        if (target?.closest("button, a, input, textarea, .study-tip-term")) return;
-        doFlip();
-      });
-      root.querySelectorAll("[data-rate]").forEach((btn) => {
-        btn.addEventListener("click", () => void rate(Number(btn.dataset.rate)));
-      });
-      if (flipped) {
-        const stage = root.querySelector("[data-swipe-stage]");
-        const stamp = root.querySelector("[data-swipe-stamp]");
-        if (stage && stamp) {
-          const SWIPE_THRESHOLD = 78;
-          let active = false;
-          let startX = 0;
-          let startY = 0;
-          let dx = 0;
-          let dy = 0;
-          let lockedAxis = "none";
-          stage.addEventListener("touchstart", (e) => {
-            if (swipeLocked || e.touches.length !== 1) return;
-            const t = e.target;
-            if (t?.closest("button, input, textarea, a, .study-tip-term")) return;
-            active = true;
-            lockedAxis = "none";
-            dx = 0;
-            dy = 0;
-            startX = e.touches[0].clientX;
-            startY = e.touches[0].clientY;
-          }, { passive: true });
-          stage.addEventListener("touchmove", (e) => {
-            if (!active || e.touches.length !== 1) return;
-            const rawDx = e.touches[0].clientX - startX;
-            const rawDy = e.touches[0].clientY - startY;
-            if (lockedAxis === "none") {
-              if (Math.hypot(rawDx, rawDy) < 12) return;
-              lockedAxis = Math.abs(rawDx) >= Math.abs(rawDy) ? "x" : "y";
-            }
-            dx = lockedAxis === "x" ? rawDx : rawDx * 0.18;
-            dy = lockedAxis === "y" ? rawDy : rawDy * 0.18;
-            stage.style.transition = "none";
-            stage.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(${dx * 0.035}deg)`;
-            const ratio = Math.min(1, Math.max(Math.abs(dx), Math.abs(dy)) / SWIPE_THRESHOLD);
-            let label = "";
-            let cls = "";
-            if (lockedAxis === "x") {
-              label = dx > 0 ? "GOOD" : "AGAIN";
-              cls = dx > 0 ? "is-good" : "is-again";
-            } else {
-              label = dy < 0 ? "EASY" : "HARD";
-              cls = dy < 0 ? "is-easy" : "is-hard";
-            }
-            stamp.textContent = label;
-            stamp.className = `study-swipe-stamp is-visible ${cls}`;
-            stamp.style.opacity = String(Math.min(1, ratio * 1.15));
-          }, { passive: true });
-          stage.addEventListener("touchend", () => {
-            if (!active) return;
-            active = false;
-            let chosen = null;
-            let flyX = 0;
-            let flyY = 0;
-            if (lockedAxis === "x" && Math.abs(dx) >= SWIPE_THRESHOLD) {
-              chosen = dx > 0 ? 3 : 1;
-              flyX = dx > 0 ? 340 : -340;
-            } else if (lockedAxis === "y" && Math.abs(dy) >= SWIPE_THRESHOLD) {
-              chosen = dy < 0 ? 4 : 2;
-              flyY = dy < 0 ? -300 : 300;
-            }
-            stage.style.transition = "transform 160ms ease-out";
-            if (chosen) {
-              swipeLocked = true;
-              stage.style.transform = `translate3d(${flyX}px, ${flyY}px, 0) rotate(${flyX * 0.04}deg)`;
-              const ratingToApply = chosen;
-              window.setTimeout(() => {
-                swipeLocked = false;
-                void rate(ratingToApply);
-              }, 150);
-            } else {
-              stage.style.transform = "";
-              stamp.className = "study-swipe-stamp";
-              stamp.style.opacity = "0";
-            }
-          });
-        }
-      }
-    };
-    render3();
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      if (cancelCountUp) cancelCountUp();
-    };
-  }
-  function renderMockExamSession(root, opts) {
-    const { taro, title, allQuestions, progressMap, glossary, mod, callbacks } = opts;
-    let phase = "setup";
-    let desiredCount = Math.min(15, allQuestions.length);
-    let desiredMinutes = Math.max(5, Math.min(60, Math.round(desiredCount * 1.2)));
-    let examQuestions = [];
-    let answers = {};
-    let flagged = /* @__PURE__ */ new Set();
-    let idx = 0;
-    let secondsLeft = 0;
-    let timerId = null;
-    let graded = null;
-    const stopTimer = () => {
-      if (timerId !== null) {
-        window.clearInterval(timerId);
-        timerId = null;
-      }
-    };
-    const finishExam = async () => {
-      stopTimer();
-      graded = gradeMockExam(examQuestions, answers);
-      phase = "results";
-      const progressUpdates = {};
-      for (const row of graded.perQuestion) {
-        if (row.question.synthesized) continue;
-        const prev = progressMap[row.question.id] ?? createEmptyProgress(row.question.id, "question");
-        progressUpdates[row.question.id] = computeSm2Next(
-          prev,
-          row.question.id,
-          "question",
-          row.correct ? 3 : 1,
-          /* @__PURE__ */ new Date(),
-          resolveQuestionMasteryOptions(row.question, mod)
-        );
-      }
-      const xpEarned = Math.max(10, graded.correct * 12 + (graded.passed ? 25 : 0));
-      const durationSec = Math.max(1, desiredMinutes * 60 - secondsLeft);
-      soundEngine.playSessionComplete(graded.pct === 100);
-      await callbacks.onRecordReview({
-        progressUpdates,
-        xpEarned,
-        answeredCount: graded.total,
-        correctCount: graded.correct,
-        sessionCompleted: true,
-        maxCombo: graded.correct,
-        questionOutcomes: graded.perQuestion.map((r) => ({
-          type: r.question.type,
-          tags: r.question.tags || [],
-          correct: r.correct
-        })),
-        examRecord: {
-          id: `exam_${Date.now().toString(36)}`,
-          moduleId: mod?.id || "module",
-          moduleTitle: mod?.title || title,
-          date: (/* @__PURE__ */ new Date()).toISOString(),
-          correct: graded.correct,
-          total: graded.total,
-          pct: graded.pct,
-          passed: graded.passed,
-          durationSec
-        }
-      });
-      render3();
-    };
-    const startExam = () => {
-      examQuestions = shuffle(allQuestions).slice(0, Math.max(1, Math.min(desiredCount, allQuestions.length)));
-      answers = {};
-      for (const q of examQuestions) {
-        const init = createInitialAnswer(q);
-        if (init) answers[q.id] = init;
-      }
-      flagged = /* @__PURE__ */ new Set();
-      idx = 0;
-      secondsLeft = desiredMinutes * 60;
-      phase = "running";
-      stopTimer();
-      timerId = window.setInterval(() => {
-        if (!root.isConnected) {
-          stopTimer();
-          return;
-        }
-        secondsLeft -= 1;
-        const timerEl = root.querySelector("[data-exam-timer]");
-        if (timerEl) {
-          timerEl.textContent = formatSeconds(secondsLeft);
-          if (secondsLeft <= 60) timerEl.classList.add("is-urgent");
-        }
-        if (secondsLeft <= 0) {
-          void finishExam();
-        }
-      }, 1e3);
-      render3();
-    };
-    const render3 = () => {
-      if (phase === "setup") {
-        root.innerHTML = `
-        <div class="study-session-shell">
-          <div class="study-complete-card taro-card">
-            <div class="study-complete-kicker">Timed Mock Exam</div>
-            <h2 class="study-complete-title">${escapeHtml(title)}</h2>
-            <p class="taro-muted">No immediate feedback until you submit. Results update your spaced-repetition schedule and show weak units.</p>
-            <div class="study-form-grid">
-              <label class="study-field">
-                <span>Number of questions (max ${allQuestions.length})</span>
-                <input type="number" class="taro-input" min="1" max="${allQuestions.length}" value="${desiredCount}" data-exam-count />
-              </label>
-              <label class="study-field">
-                <span>Time limit (minutes)</span>
-                <input type="number" class="taro-input" min="1" max="180" value="${desiredMinutes}" data-exam-mins />
-              </label>
-            </div>
-            <div class="study-row-end">
-              <button type="button" class="taro-btn" data-exit>Cancel</button>
-              <button type="button" class="taro-btn taro-btn-primary" data-start>Start timed exam</button>
-            </div>
-          </div>
-        </div>
-      `;
-        root.querySelector("[data-exit]")?.addEventListener("click", () => callbacks.onClose());
-        root.querySelector("[data-start]")?.addEventListener("click", () => {
-          const c2 = Number(root.querySelector("[data-exam-count]")?.value || desiredCount);
-          const m = Number(root.querySelector("[data-exam-mins]")?.value || desiredMinutes);
-          desiredCount = Math.max(1, Math.min(allQuestions.length, Math.round(c2) || 10));
-          desiredMinutes = Math.max(1, Math.min(180, Math.round(m) || 15));
-          startExam();
-        });
-        return;
-      }
-      if (phase === "results" && graded) {
-        root.innerHTML = `
-        <div class="study-session-shell">
-          <div class="study-complete-card taro-card">
-            <div class="study-complete-kicker">Mock exam results</div>
-            <div class="study-exam-grade-row">
-              <h2 class="study-complete-title">${graded.pct}% (${graded.correct}/${graded.total})</h2>
-              <span class="study-badge ${graded.passed ? "is-good" : "is-warn"}">${graded.passed ? "Passed (70%+)" : "Needs review"}</span>
-            </div>
-            <div class="study-section-label">Breakdown by unit</div>
-            <div class="study-unit-breakdown">
-              ${graded.byUnit.map(
-          (u) => `<div class="study-breakdown-row">
-                    <span>${escapeHtml(u.unitTitle)}</span>
-                    <span class="study-breakdown-bar"><span style="width:${u.pct}%"></span></span>
-                    <strong>${u.correct}/${u.total} (${u.pct}%)</strong>
-                  </div>`
-        ).join("")}
-            </div>
-            <div class="study-section-label">Question review</div>
-            <div class="study-exam-review-list">
-              ${graded.perQuestion.map(
-          (row, i2) => `<div class="study-exam-review-item ${row.correct ? "is-correct" : "is-wrong"}">
-                    <div class="study-exam-review-head">
-                      <span><strong>Q${i2 + 1}</strong> · ${escapeHtml(row.question.lessonTitle)}</span>
-                      <span class="study-badge ${row.correct ? "is-good" : "is-danger"}">${row.correct ? "Correct" : "Missed"}</span>
-                    </div>
-                    <div class="study-prose">${renderRichHtml(row.question.payload.prompt, { inline: true, glossary })}</div>
-                    <div class="study-missed-a"><strong>Correct answer:</strong> ${escapeHtml(summarizeCorrectAnswer(row.question))}</div>
-                    <div class="taro-muted">${renderRichHtml(row.question.payload.explanation || "", { inline: true, glossary })}</div>
-                  </div>`
-        ).join("")}
-            </div>
-            <div class="study-row-end">
-              <button type="button" class="taro-btn taro-btn-primary" data-done>Back to module</button>
-            </div>
-          </div>
-        </div>
-      `;
-        root.querySelector("[data-done]")?.addEventListener("click", () => callbacks.onClose());
-        return;
-      }
-      const q = examQuestions[idx];
-      const answeredCount = examQuestions.filter((eq) => isAnswerComplete(eq, answers[eq.id])).length;
-      const isFlagged = flagged.has(q.id);
-      root.innerHTML = `
-      <div class="study-session-shell">
-        <div class="study-session-topbar">
-          <button type="button" class="taro-btn" data-abort>Quit</button>
-          <span class="study-pill ${secondsLeft <= 60 ? "is-urgent" : ""}" data-exam-timer>${formatSeconds(secondsLeft)}</span>
-          <span class="study-pill">${answeredCount}/${examQuestions.length} answered</span>
-          <button type="button" class="taro-btn taro-btn-primary" data-submit-exam>Submit exam</button>
-        </div>
-        <div class="study-exam-nav">
-          ${examQuestions.map((eq, i2) => {
-        const done = isAnswerComplete(eq, answers[eq.id]);
-        const fl = flagged.has(eq.id);
-        let cls = "study-nav-dot";
-        if (i2 === idx) cls += " is-current";
-        if (done) cls += " is-answered";
-        if (fl) cls += " is-flagged";
-        return `<button type="button" class="${cls}" data-jump="${i2}">${i2 + 1}</button>`;
-      }).join("")}
-        </div>
-        <div class="study-session-card taro-card">
-          <div class="study-q-meta">
-            <span class="study-badge">Question ${idx + 1} of ${examQuestions.length}</span>
-            <span class="taro-muted">${escapeHtml(q.unitTitle)} / ${escapeHtml(q.lessonTitle)}</span>
-            <button type="button" class="study-ghost-btn${isFlagged ? " is-starred" : ""}" data-flag>
-              ${isFlagged ? "⚑ Flagged" : "⚐ Flag"}
-            </button>
-          </div>
-          <div class="study-q-body"></div>
-          <div class="study-session-footer">
-            <button type="button" class="taro-btn" data-prev ${idx === 0 ? "disabled" : ""}>Previous</button>
-            <button type="button" class="taro-btn taro-btn-primary" data-next>${idx + 1 >= examQuestions.length ? "Review & submit" : "Next question"}</button>
-          </div>
-        </div>
-      </div>
-    `;
-      const bodyMount = root.querySelector(".study-q-body");
-      renderQuestionInteractive(bodyMount, q, answers[q.id], glossary, {
-        locked: false,
-        showTruth: false,
-        onChange: (next) => {
-          answers[q.id] = next;
-          render3();
-        }
-      });
-      root.querySelector("[data-abort]")?.addEventListener("click", async () => {
-        const ok = await taro.ui.confirm("Leave this mock exam? Unsubmitted answers will be lost.");
-        if (ok) {
-          stopTimer();
-          callbacks.onClose();
-        }
-      });
-      root.querySelector("[data-flag]")?.addEventListener("click", () => {
-        if (flagged.has(q.id)) flagged.delete(q.id);
-        else flagged.add(q.id);
-        render3();
-      });
-      root.querySelectorAll("[data-jump]").forEach((b) => {
-        b.addEventListener("click", () => {
-          idx = Number(b.dataset.jump);
-          render3();
-        });
-      });
-      root.querySelector("[data-prev]")?.addEventListener("click", () => {
-        if (idx > 0) {
-          idx -= 1;
-          render3();
-        }
-      });
-      root.querySelector("[data-next]")?.addEventListener("click", async () => {
-        if (idx + 1 < examQuestions.length) {
-          idx += 1;
-          render3();
-        } else {
-          const unanswered = examQuestions.length - answeredCount;
-          const msg = unanswered > 0 ? `Submit mock exam now? ${unanswered} question${unanswered === 1 ? "" : "s"} left unanswered.` : "Submit mock exam for grading?";
-          if (await taro.ui.confirm(msg)) void finishExam();
-        }
-      });
-      root.querySelector("[data-submit-exam]")?.addEventListener("click", async () => {
-        const unanswered = examQuestions.length - answeredCount;
-        const msg = unanswered > 0 ? `Submit mock exam now? ${unanswered} question${unanswered === 1 ? "" : "s"} left unanswered.` : "Submit mock exam for grading?";
-        if (await taro.ui.confirm(msg)) void finishExam();
-      });
-    };
-    render3();
-    return stopTimer;
-  }
-  function renderFeynmanSession(root, opts) {
-    const { lessons, glossary, onComplete, onClose } = opts;
-    let idx = 0;
-    let draftText = "";
-    let revealed = false;
-    let checkedTerms = /* @__PURE__ */ new Set();
-    let totalCovered = 0;
-    let finished = false;
-    const render3 = () => {
-      if (finished || lessons.length === 0) {
-        root.innerHTML = `
-        <div class="study-session-shell">
-          <div class="study-complete-card taro-card animate-pop-in">
-            <div class="study-complete-kicker">Teach-Back complete</div>
-            <h2 class="study-complete-title">Feynman Session</h2>
-            <p class="taro-muted">Explaining ideas in plain words exposes subtle gaps faster than re-reading. You covered ${totalCovered} key concept${totalCovered === 1 ? "" : "s"}.</p>
-            <div class="study-row-end" style="margin-top:14px">
-              <button type="button" class="taro-btn taro-btn-primary" data-feynman-done>Back to module</button>
-            </div>
-          </div>
-        </div>
-      `;
-        root.querySelector("[data-feynman-done]")?.addEventListener("click", onClose);
-        return;
-      }
-      const entry = lessons[idx];
-      const keyTerms = (entry.lesson.glossary || []).slice(0, 8);
-      const pct = Math.round((idx + (revealed ? 0.5 : 0)) / Math.max(1, lessons.length) * 100);
-      root.innerHTML = `
-      <div class="study-session-shell">
-        <div class="study-session-topbar">
-          <button type="button" class="taro-btn" data-exit>Close</button>
-          <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
-          <span class="study-pill">Feynman · ${idx + 1}/${lessons.length}</span>
-        </div>
-        <div class="study-session-card taro-card">
-          <div class="study-q-meta">
-            <span class="study-badge is-good">Teach-Back</span>
-            <span class="taro-muted">${escapeHtml(entry.unitTitle)}</span>
-          </div>
-          <h3 style="margin:6px 0">${escapeHtml(entry.lesson.title)}</h3>
-          ${entry.lesson.subtitle ? `<p class="taro-muted" style="margin:0 0 10px">${escapeHtml(entry.lesson.subtitle)}</p>` : ""}
-          <p class="taro-muted">Pretend you are teaching this topic to a teammate in plain English. Write down the core mechanism, common pitfalls, and any key rules before comparing.</p>
-          <textarea class="taro-input study-json-area" rows="6" placeholder="Explain ${escapeHtml(entry.lesson.title)} in your own words..." data-feynman-text ${revealed ? "disabled" : ""}>${escapeHtml(draftText)}</textarea>
-          ${!revealed ? `<div class="study-row-end" style="margin-top:12px">
-                  <button type="button" class="taro-btn taro-btn-primary" data-feynman-reveal ${draftText.trim().length < 10 ? "disabled" : ""}>Compare with notes</button>
-                </div>` : `<div class="study-feynman-compare">
-                  ${keyTerms.length > 0 ? `<div class="study-feynman-checklist">
-                          <div class="study-section-label">Tick the key concepts you explained clearly (${checkedTerms.size}/${keyTerms.length})</div>
-                          ${keyTerms.map(
-        (g2, gi) => `<button type="button" class="study-opt-btn${checkedTerms.has(gi) ? " is-selected is-correct" : ""}" data-feynman-term="${gi}">
-                                <span class="study-opt-key">${checkedTerms.has(gi) ? "✓" : gi + 1}</span>
-                                <span class="study-opt-text"><strong>${escapeHtml(g2.term)}</strong>: ${escapeHtml(g2.info)}</span>
-                              </button>`
-      ).join("")}
-                        </div>` : ""}
-                  ${entry.lesson.summary_md?.trim() ? `<div class="study-feynman-notes">
-                          <div class="study-section-label">Reference Cheat Sheet</div>
-                          <div class="study-prose">${renderRichHtml(entry.lesson.summary_md, { inline: false, glossary })}</div>
-                        </div>` : ""}
-                  <div class="study-row-end" style="margin-top:12px">
-                    <button type="button" class="taro-btn taro-btn-primary" data-feynman-next>${idx + 1 >= lessons.length ? "Finish Teach-Back" : "Next topic"}</button>
-                  </div>
-                </div>`}
-        </div>
-      </div>
-    `;
-      root.querySelector("[data-exit]")?.addEventListener("click", onClose);
-      root.querySelector("[data-feynman-text]")?.addEventListener("input", (e) => {
-        draftText = e.target.value;
-        const btn = root.querySelector("[data-feynman-reveal]");
-        if (btn) btn.disabled = draftText.trim().length < 10;
-      });
-      root.querySelector("[data-feynman-reveal]")?.addEventListener("click", () => {
-        revealed = true;
-        soundEngine.playFlip();
-        render3();
-      });
-      root.querySelectorAll("[data-feynman-term]").forEach((b) => {
-        b.addEventListener("click", () => {
-          const gi = Number(b.dataset.feynmanTerm);
-          if (checkedTerms.has(gi)) checkedTerms.delete(gi);
-          else checkedTerms.add(gi);
-          soundEngine.playSelect();
-          render3();
-        });
-      });
-      root.querySelector("[data-feynman-next]")?.addEventListener("click", async () => {
-        totalCovered += Math.max(1, checkedTerms.size);
-        if (idx + 1 >= lessons.length) {
-          finished = true;
-          const xp = Math.max(15, totalCovered * 8);
-          soundEngine.playSessionComplete(true);
-          celebrate.session(true);
-          await onComplete(xp, totalCovered);
-          render3();
-          return;
-        }
-        idx += 1;
-        draftText = "";
-        revealed = false;
-        checkedTerms = /* @__PURE__ */ new Set();
-        render3();
-      });
-    };
-    render3();
-    return () => {
-    };
-  }
-  function renderMatchRaceSession(root, opts) {
-    const { title, bestTimeMs, onComplete, onClose } = opts;
-    const pickedPairs = shuffle(opts.pairs).slice(0, 6);
-    let tiles = shuffle([
-      ...pickedPairs.map((p, i2) => ({ tileId: `a_${i2}`, pairId: p.id, side: "a", text: p.front.slice(0, 95) })),
-      ...pickedPairs.map((p, i2) => ({ tileId: `b_${i2}`, pairId: p.id, side: "b", text: p.back.slice(0, 110) }))
-    ]);
-    let selectedId = null;
-    let wrongIds = /* @__PURE__ */ new Set();
-    const matchedPairIds = /* @__PURE__ */ new Set();
-    let penaltyMs = 0;
-    let mistakes = 0;
-    const startMs = performance.now();
-    let finalMs = 0;
-    let finished = false;
-    const timerId = window.setInterval(() => {
-      if (finished || !root.isConnected) {
-        window.clearInterval(timerId);
-        return;
-      }
-      const el = root.querySelector("[data-race-timer]");
-      if (el) {
-        const sec = ((performance.now() - startMs + penaltyMs) / 1e3).toFixed(1);
-        el.textContent = `${sec}s`;
-      }
-    }, 100);
-    const stopTimer = () => window.clearInterval(timerId);
-    const render3 = () => {
-      if (finished) {
-        const sec = (finalMs / 1e3).toFixed(1);
-        const isNewBest = !bestTimeMs || finalMs < bestTimeMs;
-        root.innerHTML = `
-        <div class="study-session-shell">
-          <div class="study-complete-card taro-card animate-pop-in">
-            ${isNewBest ? `<div class="study-celebration-pill is-mastery">New personal best!</div>` : ""}
-            <div class="study-complete-kicker">Match Race cleared</div>
-            <h2 class="study-complete-title">${escapeHtml(title)}</h2>
-            <div class="study-stat-row">
-              <div class="study-stat-box"><div class="study-stat-num">${sec}s</div><div class="study-stat-label">Final time</div></div>
-              <div class="study-stat-box"><div class="study-stat-num">${mistakes}</div><div class="study-stat-label">Mistakes (+${mistakes}s)</div></div>
-              <div class="study-stat-box"><div class="study-stat-num">${bestTimeMs ? `${(Math.min(bestTimeMs, finalMs) / 1e3).toFixed(1)}s` : `${sec}s`}</div><div class="study-stat-label">Best time</div></div>
-            </div>
-            <div class="study-row-end" style="margin-top:14px">
-              <button type="button" class="taro-btn taro-btn-primary" data-race-done>Back to module</button>
-            </div>
-          </div>
-        </div>
-      `;
-        root.querySelector("[data-race-done]")?.addEventListener("click", onClose);
-        return;
-      }
-      const elapsedSec = ((performance.now() - startMs + penaltyMs) / 1e3).toFixed(1);
-      root.innerHTML = `
-      <div class="study-session-shell">
-        <div class="study-session-topbar">
-          <button type="button" class="taro-btn" data-exit>Close</button>
-          <span class="taro-muted" style="font-size:12px;font-weight:700">Match all ${pickedPairs.length} pairs · +1s per miss</span>
-          <div class="study-session-counters">
-            ${bestTimeMs ? `<span class="study-pill">Best: ${(bestTimeMs / 1e3).toFixed(1)}s</span>` : ""}
-            <span class="study-pill is-mastery-pill" data-race-timer>${elapsedSec}s</span>
-          </div>
-        </div>
-        <div class="study-race-grid">
-          ${tiles.map((t) => {
-        const matched = matchedPairIds.has(t.pairId);
-        const selected = selectedId === t.tileId;
-        const wrong = wrongIds.has(t.tileId);
-        return `<button type="button" class="study-race-tile${matched ? " is-matched" : ""}${selected ? " is-selected" : ""}${wrong ? " is-wrong" : ""}" data-race-tile="${t.tileId}" ${matched ? "disabled" : ""}>
-                ${escapeHtml(t.text)}
-              </button>`;
-      }).join("")}
-        </div>
-      </div>
-    `;
-      root.querySelector("[data-exit]")?.addEventListener("click", () => {
-        stopTimer();
-        onClose();
-      });
-      root.querySelectorAll("[data-race-tile]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const tid = btn.dataset.raceTile || "";
-          const tile = tiles.find((x) => x.tileId === tid);
-          if (!tile || matchedPairIds.has(tile.pairId)) return;
-          if (selectedId === tid) {
-            selectedId = null;
-            render3();
-            return;
-          }
-          if (!selectedId) {
-            selectedId = tid;
-            soundEngine.playSelect();
-            render3();
-            return;
-          }
-          const first = tiles.find((x) => x.tileId === selectedId);
-          if (!first) {
-            selectedId = tid;
-            render3();
-            return;
-          }
-          if (first.pairId === tile.pairId && first.side !== tile.side) {
-            matchedPairIds.add(tile.pairId);
-            selectedId = null;
-            soundEngine.playCorrect(matchedPairIds.size);
-            if (matchedPairIds.size >= pickedPairs.length) {
-              finished = true;
-              stopTimer();
-              finalMs = Math.round(performance.now() - startMs + penaltyMs);
-              const xp = Math.max(15, 35 - mistakes * 3);
-              soundEngine.playSessionComplete(mistakes === 0);
-              celebrate.session(mistakes === 0);
-              await onComplete(finalMs, xp);
-            }
-            render3();
-          } else {
-            mistakes += 1;
-            penaltyMs += 1e3;
-            wrongIds = /* @__PURE__ */ new Set([first.tileId, tile.tileId]);
-            selectedId = null;
-            soundEngine.playWrong();
-            render3();
-            window.setTimeout(() => {
-              wrongIds = /* @__PURE__ */ new Set();
-              if (!finished) render3();
-            }, 420);
-          }
-        });
-      });
-    };
-    render3();
-    return stopTimer;
-  }
-
-  // plugins/study/src/guideAndCram.ts
-  function renderStudyGuideView(container, opts) {
-    const { taro, mod, glossary, onBack } = opts;
-    const totalLessonCount = mod.units.reduce((acc, u) => acc + u.lessons.length, 0);
-    let unitFilter = opts.initialUnitId || (totalLessonCount > 6 && mod.units.length > 1 ? mod.units[0].id : "all");
-    let lessonFilter = opts.initialLessonId || "all";
-    let includeCards = Boolean(opts.initialLessonId) || totalLessonCount <= 8;
-    let compactPrint = false;
-    let query = "";
-    const PAGE_SIZE = 5;
-    let visibleLessonLimit = PAGE_SIZE;
-    let searchTimer = null;
-    const lessonHtmlCache = /* @__PURE__ */ new Map();
-    const renderLessonArticle = (l) => {
-      const key = `${l.id}|${includeCards ? 1 : 0}`;
-      const cached = lessonHtmlCache.get(key);
-      if (cached !== void 0) return cached;
-      const html2 = `<article class="study-guide-lesson taro-card">
-      <h3 class="study-guide-lesson-title">${escapeHtml(l.title)}</h3>
-      ${l.subtitle ? `<div class="study-guide-subtitle taro-muted">${escapeHtml(l.subtitle)}</div>` : ""}
-      ${l.summary_md?.trim() ? `<div class="study-prose">${renderRichHtml(l.summary_md, { inline: false, glossary })}</div>` : `<p class="taro-muted">No cheat sheet notes written for this lesson yet.</p>`}
-      ${l.glossary && l.glossary.length > 0 ? `<div class="study-guide-section">
-              <h4>Key Terms &amp; Syntax</h4>
-              <div class="study-glossary-table-wrap">
-                <table class="study-glossary-table">
-                  <thead><tr><th>Term</th><th>Explanation</th><th>Syntax</th></tr></thead>
-                  <tbody>
-                    ${l.glossary.map(
-        (g2) => `<tr>
-                          <td><code>${escapeHtml(g2.term)}</code></td>
-                          <td>${escapeHtml(g2.info)}</td>
-                          <td>${g2.syntax ? `<code>${escapeHtml(g2.syntax)}</code>` : ""}</td>
-                        </tr>`
-      ).join("")}
-                  </tbody>
-                </table>
-              </div>
-            </div>` : ""}
-      ${includeCards && l.flashcards.length > 0 ? `<div class="study-guide-section">
-              <h4>Quick Q&amp;A Recap (${l.flashcards.length})</h4>
-              <div class="study-qa-list">
-                ${l.flashcards.map(
-        (fc) => `<div class="study-qa-item">
-                      <div class="study-qa-q"><strong>Q:</strong> ${renderRichHtml(fc.front, { inline: true, glossary })}</div>
-                      <div class="study-qa-a"><strong>A:</strong> ${renderRichHtml(fc.back, { inline: true, glossary })}</div>
-                    </div>`
-      ).join("")}
-              </div>
-            </div>` : ""}
-    </article>`;
-      lessonHtmlCache.set(key, html2);
-      return html2;
-    };
-    const searchHayByLessonId = /* @__PURE__ */ new Map();
-    for (const u of mod.units) {
-      for (const l of u.lessons) {
-        searchHayByLessonId.set(
-          l.id,
-          [
-            u.title,
-            l.title,
-            l.subtitle || "",
-            l.summary_md || "",
-            ...(l.glossary || []).map((g2) => `${g2.term} ${g2.info}`),
-            ...l.flashcards.map((fc) => `${fc.front} ${fc.back}`)
-          ].join(" ").toLowerCase()
-        );
-      }
-    }
-    const getFilteredUnits = () => {
-      const q = query.trim().toLowerCase();
-      const out = [];
-      for (const u of mod.units) {
-        if (!q && unitFilter !== "all" && u.id !== unitFilter) continue;
-        const lessons = [];
-        for (const l of u.lessons) {
-          if (!q && lessonFilter !== "all" && l.id !== lessonFilter) continue;
-          if (q && !(searchHayByLessonId.get(l.id) || "").includes(q)) continue;
-          lessons.push(l);
-        }
-        if (lessons.length > 0) out.push({ ...u, lessons });
-      }
-      return out;
-    };
-    const flatLessons = [];
-    for (const u of mod.units) {
-      for (const l of u.lessons) {
-        flatLessons.push({ unitId: u.id, lessonId: l.id, title: l.title });
-      }
-    }
-    const renderContent = () => {
-      const contentHost = container.querySelector("[data-guide-content]");
-      if (!contentHost) return;
-      const units = getFilteredUnits();
-      const activeUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
-      const singleLessonObj = !query.trim() && lessonFilter !== "all" && activeUnit ? activeUnit.lessons.find((l) => l.id === lessonFilter) : void 0;
-      const flatIdx = singleLessonObj ? flatLessons.findIndex((x) => x.lessonId === singleLessonObj.id) : -1;
-      const prevLesson = flatIdx > 0 ? flatLessons[flatIdx - 1] : null;
-      const nextLesson = flatIdx >= 0 && flatIdx + 1 < flatLessons.length ? flatLessons[flatIdx + 1] : null;
-      const totalMatchingLessons = units.reduce((acc, u) => acc + u.lessons.length, 0);
-      let renderedCount = 0;
-      const chunks = [];
-      for (const u of units) {
-        if (renderedCount >= visibleLessonLimit) break;
-        const slice = [];
-        for (const l of u.lessons) {
-          if (renderedCount >= visibleLessonLimit) break;
-          slice.push(l);
-          renderedCount += 1;
-        }
-        if (slice.length === 0) continue;
-        chunks.push(`<section class="study-guide-unit">
-        <h2 class="study-guide-unit-title">${escapeHtml(u.title)}</h2>
-        ${u.description ? `<p class="taro-muted">${escapeHtml(u.description)}</p>` : ""}
-        ${slice.map((l) => renderLessonArticle(l)).join("")}
-      </section>`);
-      }
-      const remaining = Math.max(0, totalMatchingLessons - renderedCount);
-      contentHost.innerHTML = `
-      ${units.length === 0 ? `<div class="study-empty taro-card">No matching lessons found in this module.</div>` : chunks.join("")}
-      ${remaining > 0 ? `<div class="study-guide-more taro-card study-no-print" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:12px 14px">
-              <span class="taro-muted">Showing ${renderedCount} of ${totalMatchingLessons} lessons to keep scrolling fast.</span>
-              <div class="study-btn-group">
-                <button type="button" class="taro-btn taro-btn-primary" data-show-more>Show next ${Math.min(PAGE_SIZE, remaining)}</button>
-                <button type="button" class="taro-btn" data-show-all>Load all (${remaining} more)</button>
-              </div>
-            </div>` : ""}
-      ${singleLessonObj && (prevLesson || nextLesson) ? `<div class="study-guide-nav study-no-print">
-              ${prevLesson ? `<button type="button" class="taro-btn" data-nav-lesson="${escapeHtml(prevLesson.unitId)}|${escapeHtml(prevLesson.lessonId)}">← ${escapeHtml(prevLesson.title)}</button>` : `<span></span>`}
-              ${nextLesson ? `<button type="button" class="taro-btn taro-btn-primary" data-nav-lesson="${escapeHtml(nextLesson.unitId)}|${escapeHtml(nextLesson.lessonId)}">${escapeHtml(nextLesson.title)} →</button>` : `<span></span>`}
-            </div>` : ""}
-    `;
-      contentHost.querySelector("[data-show-more]")?.addEventListener("click", () => {
-        visibleLessonLimit += PAGE_SIZE;
-        renderContent();
-      });
-      contentHost.querySelector("[data-show-all]")?.addEventListener("click", () => {
-        visibleLessonLimit = Math.max(totalMatchingLessons, 9999);
-        renderContent();
-      });
-      contentHost.querySelectorAll("[data-nav-lesson]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const [uId, lId] = (btn.dataset.navLesson || "").split("|");
-          unitFilter = uId;
-          lessonFilter = lId;
-          visibleLessonLimit = PAGE_SIZE;
-          renderShell();
-          window.scrollTo?.({ top: 0, behavior: "smooth" });
-        });
-      });
-    };
-    const renderShell = () => {
-      const activeUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
-      container.innerHTML = `
-      <div class="study-guide-shell study-print-sheet${compactPrint ? " is-compact-sheet" : ""}">
-        <div class="study-guide-controls taro-card study-no-print">
-          <div class="study-guide-row">
-            ${onBack ? `<button type="button" class="taro-btn" data-back>Back</button>` : ""}
-            <select class="taro-input study-select" data-unit-filter>
-              <option value="all" ${unitFilter === "all" ? "selected" : ""}>All units (${mod.units.length})</option>
-              ${mod.units.map(
-        (u) => `<option value="${escapeHtml(u.id)}" ${unitFilter === u.id ? "selected" : ""}>${escapeHtml(u.title)} (${u.lessons.length})</option>`
-      ).join("")}
-            </select>
-            ${activeUnit ? `<select class="taro-input study-select" data-lesson-filter>
-                    <option value="all" ${lessonFilter === "all" ? "selected" : ""}>All lessons in unit (${activeUnit.lessons.length})</option>
-                    ${activeUnit.lessons.map(
-        (l) => `<option value="${escapeHtml(l.id)}" ${lessonFilter === l.id ? "selected" : ""}>${escapeHtml(l.title)}</option>`
-      ).join("")}
-                  </select>` : ""}
-            <input type="search" class="taro-input study-search-input" placeholder="Search all notes..." value="${escapeHtml(query)}" data-guide-search />
-          </div>
-          <div class="study-guide-row study-guide-actions">
-            <label class="study-check-label">
-              <input type="checkbox" ${includeCards ? "checked" : ""} data-toggle-cards />
-              <span>Include flashcard Q&amp;A recap</span>
-            </label>
-            <label class="study-check-label">
-              <input type="checkbox" ${compactPrint ? "checked" : ""} data-toggle-compact />
-              <span>2-column A4 cram sheet</span>
-            </label>
-            <div class="study-btn-group">
-              <button type="button" class="taro-btn" data-print-guide>Print / PDF</button>
-              <button type="button" class="taro-btn" data-copy-md>Copy Markdown</button>
-              <button type="button" class="taro-btn taro-btn-primary" data-download-md>Download .md</button>
-            </div>
-          </div>
-        </div>
-        <div data-guide-content></div>
-      </div>
-    `;
-      container.querySelector("[data-back]")?.addEventListener("click", () => onBack?.());
-      container.querySelector("[data-unit-filter]")?.addEventListener("change", (e) => {
-        unitFilter = e.target.value;
-        lessonFilter = "all";
-        visibleLessonLimit = PAGE_SIZE;
-        renderShell();
-      });
-      container.querySelector("[data-lesson-filter]")?.addEventListener("change", (e) => {
-        lessonFilter = e.target.value;
-        visibleLessonLimit = PAGE_SIZE;
-        renderContent();
-      });
-      container.querySelector("[data-guide-search]")?.addEventListener("input", (e) => {
-        query = e.target.value;
-        visibleLessonLimit = PAGE_SIZE;
-        if (searchTimer !== null) window.clearTimeout(searchTimer);
-        searchTimer = window.setTimeout(() => {
-          searchTimer = null;
-          renderContent();
-        }, 180);
-      });
-      container.querySelector("[data-toggle-cards]")?.addEventListener("change", (e) => {
-        includeCards = e.target.checked;
-        renderContent();
-      });
-      container.querySelector("[data-toggle-compact]")?.addEventListener("change", (e) => {
-        compactPrint = e.target.checked;
-        container.querySelector(".study-guide-shell")?.classList.toggle("is-compact-sheet", compactPrint);
-      });
-      const buildMd = () => {
-        const units = getFilteredUnits();
-        const curUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
-        const singleLessonObj = !query.trim() && lessonFilter !== "all" && curUnit ? curUnit.lessons.find((l) => l.id === lessonFilter) : void 0;
-        return exportStudyGuideToMarkdown({
-          mod,
-          units: singleLessonObj ? void 0 : units,
-          singleLesson: singleLessonObj && curUnit ? { unit: curUnit, lesson: singleLessonObj } : void 0,
-          includeFlashcards: includeCards
-        });
-      };
-      container.querySelector("[data-print-guide]")?.addEventListener("click", () => {
-        visibleLessonLimit = 9999;
-        renderContent();
-        window.print();
-      });
-      container.querySelector("[data-copy-md]")?.addEventListener("click", async () => {
-        const res = await taro.ui.copyText(buildMd());
-        await taro.ui.toast(res.ok ? "Copied Markdown study guide" : "Could not copy Markdown", res.ok ? "success" : "error");
-      });
-      container.querySelector("[data-download-md]")?.addEventListener("click", async () => {
-        const curUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
-        const singleLessonObj = !query.trim() && lessonFilter !== "all" && curUnit ? curUnit.lessons.find((l) => l.id === lessonFilter) : void 0;
-        const name = `${slugify(singleLessonObj?.title || mod.title, "study-guide")}-guide.md`;
-        await downloadOrCopyFile(taro, name, buildMd(), "text/markdown;charset=utf-8");
-      });
-      renderContent();
-    };
-    renderShell();
-  }
-  function renderCramView(container, opts) {
-    const { mod, progressMap, glossary, onToggleStar, onUnsuspend } = opts;
-    let query = "";
-    let filter = "all";
-    let revealAll = false;
-    const revealedIds = /* @__PURE__ */ new Set();
-    const buildEntries = () => {
-      const entries2 = [];
-      for (const u of mod.units) {
-        for (const l of u.lessons) {
-          for (const fc of l.flashcards) {
-            const p = progressMap[fc.id];
-            entries2.push({
-              kind: "flashcard",
-              id: fc.id,
-              unitTitle: u.title,
-              lessonTitle: l.title,
-              front: fc.front,
-              back: fc.back,
-              starred: Boolean(p?.bookmarked),
-              weak: isItemMistake(p),
-              leech: isItemLeech(p),
-              suspended: Boolean(p?.suspended),
-              note: p?.user_note || "",
-              mastery: p?.mastery_score ?? 0
-            });
-          }
-          for (const q of l.questions) {
-            const p = progressMap[q.id];
-            const enriched = { ...q, lessonTitle: l.title, unitTitle: u.title, unitId: u.id };
-            entries2.push({
-              kind: "question",
-              id: q.id,
-              unitTitle: u.title,
-              lessonTitle: l.title,
-              qType: q.type,
-              prompt: q.payload.prompt,
-              answer: summarizeCorrectAnswer(enriched),
-              explanation: q.payload.explanation || "",
-              starred: Boolean(p?.bookmarked),
-              weak: isItemMistake(p),
-              leech: isItemLeech(p),
-              suspended: Boolean(p?.suspended),
-              note: p?.user_note || "",
-              mastery: p?.mastery_score ?? 0
-            });
-          }
-          (l.glossary || []).forEach((g2, gIdx) => {
-            entries2.push({
-              kind: "glossary",
-              id: `gl_${l.id}_${gIdx}`,
-              unitTitle: u.title,
-              lessonTitle: l.title,
-              term: g2.term,
-              info: g2.info,
-              syntax: g2.syntax
-            });
-          });
-        }
-      }
-      return entries2;
-    };
-    const render3 = () => {
-      const qLower = query.trim().toLowerCase();
-      const all = buildEntries();
-      const filtered = all.filter((e) => {
-        if (filter === "flashcards" && e.kind !== "flashcard") return false;
-        if (filter === "questions" && e.kind !== "question") return false;
-        if (filter === "glossary" && e.kind !== "glossary") return false;
-        if (filter === "starred" && (e.kind === "glossary" || !e.starred)) return false;
-        if (filter === "weak" && (e.kind === "glossary" || !e.weak)) return false;
-        if (filter === "leeches" && (e.kind === "glossary" || !e.leech)) return false;
-        if (filter === "suspended" && (e.kind === "glossary" || !e.suspended)) return false;
-        if (!qLower) return true;
-        if (e.kind === "flashcard") {
-          return `${e.unitTitle} ${e.lessonTitle} ${e.front} ${e.back} ${e.note}`.toLowerCase().includes(qLower);
-        }
-        if (e.kind === "question") {
-          return `${e.unitTitle} ${e.lessonTitle} ${e.prompt} ${e.answer} ${e.explanation} ${e.note}`.toLowerCase().includes(qLower);
-        }
-        return `${e.unitTitle} ${e.lessonTitle} ${e.term} ${e.info} ${e.syntax || ""}`.toLowerCase().includes(qLower);
-      });
-      const pills = [
-        { id: "all", label: "All" },
-        { id: "weak", label: "Mistake Notebook" },
-        { id: "leeches", label: "Leeches" },
-        { id: "starred", label: "Starred" },
-        { id: "questions", label: "Questions" },
-        { id: "flashcards", label: "Flashcards" },
-        { id: "glossary", label: "Glossary" },
-        { id: "suspended", label: "Suspended" }
-      ];
-      container.innerHTML = `
-      <div class="study-cram-shell">
-        <div class="taro-card study-cram-bar">
-          <div class="study-guide-row">
-            <input type="search" class="taro-input study-search-input" placeholder="Search flashcards, questions, glossary..." value="${escapeHtml(query)}" data-cram-search />
-            <button type="button" class="taro-btn" data-toggle-reveal>${revealAll ? "Hide answers" : "Reveal all answers"}</button>
-          </div>
-          <div class="study-pill-row">
-            ${pills.map(
-        (p) => `<button type="button" class="study-filter-pill${filter === p.id ? " is-active" : ""}" data-cram-filter="${p.id}">${p.label}</button>`
-      ).join("")}
-            <span class="taro-muted study-cram-count">${filtered.length} shown</span>
-          </div>
-        </div>
-
-        ${filtered.length === 0 ? `<div class="study-empty taro-card">No matching items.</div>` : `<div class="study-cram-list">
-                ${filtered.slice(0, 120).map((e) => {
-        const isOpen = revealAll || revealedIds.has(e.id);
-        if (e.kind === "glossary") {
-          return `<div class="taro-card study-cram-card">
-                        <div class="study-q-meta"><span class="study-badge">Glossary</span><span class="taro-muted">${escapeHtml(e.lessonTitle)}</span></div>
-                        <div class="study-cram-term"><code>${escapeHtml(e.term)}</code></div>
-                        <div class="study-prose">${escapeHtml(e.info)}</div>
-                        ${e.syntax ? `<pre class="study-cram-syntax"><code>${escapeHtml(e.syntax)}</code></pre>` : ""}
-                      </div>`;
-        }
-        if (e.kind === "flashcard") {
-          return `<div class="taro-card study-cram-card">
-                        <div class="study-q-meta">
-                          <span class="study-badge">Flashcard</span>
-                          <span class="taro-muted">${escapeHtml(e.lessonTitle)} · ${e.mastery}%</span>
-                          <button type="button" class="study-ghost-btn${e.starred ? " is-starred" : ""}" data-star-id="${escapeHtml(e.id)}" data-star-type="flashcard">${e.starred ? "★" : "☆"}</button>
-                          ${e.leech ? `<span class="study-badge is-danger">Leech</span>` : ""}
-                          ${e.suspended && onUnsuspend ? `<button type="button" class="study-ghost-btn" data-unsuspend-id="${escapeHtml(e.id)}" data-unsuspend-type="flashcard">Unsuspend</button>` : ""}
-                        </div>
-                        <div class="study-prose">${renderRichHtml(e.front, { inline: true, glossary })}</div>
-                        ${e.note ? `<div class="study-personal-note-preview">${escapeHtml(e.note)}</div>` : ""}
-                        ${isOpen ? `<div class="study-cram-answer">${renderRichHtml(e.back, { inline: false, glossary })}</div>` : `<button type="button" class="study-ghost-btn" data-reveal-id="${escapeHtml(e.id)}">Show answer</button>`}
-                      </div>`;
-        }
-        return `<div class="taro-card study-cram-card">
-                      <div class="study-q-meta">
-                        <span class="study-badge">${escapeHtml(e.qType.replace("_", " "))}</span>
-                        <span class="taro-muted">${escapeHtml(e.lessonTitle)} · ${e.mastery}%</span>
-                        <button type="button" class="study-ghost-btn${e.starred ? " is-starred" : ""}" data-star-id="${escapeHtml(e.id)}" data-star-type="question">${e.starred ? "★" : "☆"}</button>
-                        ${e.leech ? `<span class="study-badge is-danger">Leech</span>` : ""}
-                        ${e.suspended && onUnsuspend ? `<button type="button" class="study-ghost-btn" data-unsuspend-id="${escapeHtml(e.id)}" data-unsuspend-type="question">Unsuspend</button>` : ""}
-                      </div>
-                      <div class="study-prose">${renderRichHtml(e.prompt, { inline: true, glossary })}</div>
-                      ${e.note ? `<div class="study-personal-note-preview">${escapeHtml(e.note)}</div>` : ""}
-                      ${isOpen ? `<div class="study-cram-answer">
-                              <div><strong>Answer:</strong> ${escapeHtml(e.answer)}</div>
-                              ${e.explanation ? `<div class="taro-muted">${renderRichHtml(e.explanation, { inline: true, glossary })}</div>` : ""}
-                            </div>` : `<button type="button" class="study-ghost-btn" data-reveal-id="${escapeHtml(e.id)}">Show answer</button>`}
-                    </div>`;
-      }).join("")}
-              </div>`}
-      </div>
-    `;
-      container.querySelector("[data-cram-search]")?.addEventListener("input", (e) => {
-        query = e.target.value;
-        render3();
-        const inp = container.querySelector("[data-cram-search]");
-        if (inp) {
-          inp.focus();
-          inp.setSelectionRange(query.length, query.length);
-        }
-      });
-      container.querySelector("[data-toggle-reveal]")?.addEventListener("click", () => {
-        revealAll = !revealAll;
-        render3();
-      });
-      container.querySelectorAll("[data-cram-filter]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          filter = btn.dataset.cramFilter;
-          render3();
-        });
-      });
-      container.querySelectorAll("[data-reveal-id]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          revealedIds.add(btn.dataset.revealId || "");
-          render3();
-        });
-      });
-      container.querySelectorAll("[data-star-id]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          await onToggleStar(btn.dataset.starId || "", btn.dataset.starType);
-          render3();
-        });
-      });
-      container.querySelectorAll("[data-unsuspend-id]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          if (!onUnsuspend) return;
-          await onUnsuspend(btn.dataset.unsuspendId || "", btn.dataset.unsuspendType);
-          render3();
-        });
-      });
-    };
-    render3();
-  }
-
   // plugins/study/src/engineeringLabs.ts
   var VULKAN_SCENARIOS = [
     {
@@ -37975,6 +35154,3935 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
     render3();
   }
 
+  // plugins/study/src/visualLearning.ts
+  function add3(a2, b) {
+    return [a2[0] + b[0], a2[1] + b[1], a2[2] + b[2]];
+  }
+  function sub3(a2, b) {
+    return [a2[0] - b[0], a2[1] - b[1], a2[2] - b[2]];
+  }
+  function cross3(a2, b) {
+    return [a2[1] * b[2] - a2[2] * b[1], a2[2] * b[0] - a2[0] * b[2], a2[0] * b[1] - a2[1] * b[0]];
+  }
+  function dot3(a2, b) {
+    return a2[0] * b[0] + a2[1] * b[1] + a2[2] * b[2];
+  }
+  function norm3(v) {
+    const len = Math.hypot(v[0], v[1], v[2]) || 1;
+    return [v[0] / len, v[1] / len, v[2] / len];
+  }
+  function rotateXYZ(p, rx, ry, rz) {
+    let [x, y, z] = p;
+    if (rx) {
+      const c2 = Math.cos(rx), s = Math.sin(rx);
+      [y, z] = [y * c2 - z * s, y * s + z * c2];
+    }
+    if (ry) {
+      const c2 = Math.cos(ry), s = Math.sin(ry);
+      [x, z] = [x * c2 + z * s, -x * s + z * c2];
+    }
+    if (rz) {
+      const c2 = Math.cos(rz), s = Math.sin(rz);
+      [x, y] = [x * c2 - y * s, x * s + y * c2];
+    }
+    return [x, y, z];
+  }
+  function hexToRgb(hex) {
+    const h = (hex || "#8A52F7").replace("#", "").trim();
+    if (h.length === 3) {
+      return [parseInt(h[0] + h[0], 16) || 138, parseInt(h[1] + h[1], 16) || 82, parseInt(h[2] + h[2], 16) || 247];
+    }
+    if (h.length >= 6) {
+      return [parseInt(h.slice(0, 2), 16) || 138, parseInt(h.slice(2, 4), 16) || 82, parseInt(h.slice(4, 6), 16) || 247];
+    }
+    return [138, 82, 247];
+  }
+  function buildMeshForKind(kind) {
+    if (kind === "cube") {
+      const s = 0.7;
+      return {
+        verts: [
+          [-s, -s, -s],
+          [s, -s, -s],
+          [s, s, -s],
+          [-s, s, -s],
+          [-s, -s, s],
+          [s, -s, s],
+          [s, s, s],
+          [-s, s, s]
+        ],
+        faces: [
+          [4, 5, 6, 7],
+          [1, 0, 3, 2],
+          [5, 1, 2, 6],
+          [0, 4, 7, 3],
+          [3, 7, 6, 2],
+          [0, 1, 5, 4]
+        ]
+      };
+    }
+    if (kind === "pyramid") {
+      const s = 0.8;
+      return {
+        verts: [[-s, -0.6, -s], [s, -0.6, -s], [s, -0.6, s], [-s, -0.6, s], [0, 0.9, 0]],
+        faces: [[0, 1, 2, 3], [3, 2, 4], [2, 1, 4], [1, 0, 4], [0, 3, 4]]
+      };
+    }
+    if (kind === "plane") {
+      const s = 1.4;
+      return {
+        verts: [[-s, 0, -s], [s, 0, -s], [s, 0, s], [-s, 0, s]],
+        faces: [[0, 3, 2, 1], [0, 1, 2, 3]]
+      };
+    }
+    if (kind === "sphere") {
+      const stacks = 8;
+      const slices = 12;
+      const r = 0.75;
+      const verts2 = [];
+      const faces = [];
+      for (let i2 = 0; i2 <= stacks; i2++) {
+        const phi = i2 / stacks * Math.PI;
+        for (let j2 = 0; j2 <= slices; j2++) {
+          const theta = j2 / slices * Math.PI * 2;
+          verts2.push([
+            r * Math.sin(phi) * Math.cos(theta),
+            r * Math.cos(phi),
+            r * Math.sin(phi) * Math.sin(theta)
+          ]);
+        }
+      }
+      const stride = slices + 1;
+      for (let i2 = 0; i2 < stacks; i2++) {
+        for (let j2 = 0; j2 < slices; j2++) {
+          const a2 = i2 * stride + j2;
+          const b = a2 + 1;
+          const c2 = a2 + stride + 1;
+          const d = a2 + stride;
+          faces.push([a2, d, c2, b]);
+        }
+      }
+      return { verts: verts2, faces };
+    }
+    return null;
+  }
+  function mountScene3dVisual(host, visual) {
+    const initYaw = (visual.camera?.yaw ?? 34) * Math.PI / 180;
+    const initPitch = (visual.camera?.pitch ?? 24) * Math.PI / 180;
+    const initDist = Math.max(2.2, Math.min(14, visual.camera?.distance ?? 4.6));
+    const fovDeg = Math.max(25, Math.min(110, visual.camera?.fov ?? 52));
+    const lightDir = norm3(visual.light ?? [1.1, 1.5, 1.2]);
+    const hasAnim = visual.objects.some((o) => Boolean(o.spin));
+    let yaw = initYaw;
+    let pitch = initPitch;
+    let dist = initDist;
+    let wireframeOverride = false;
+    let playing = hasAnim;
+    let animTime = 0;
+    let rafId = 0;
+    let lastTs = 0;
+    host.innerHTML = `
+    <div class="study-visual-card">
+      <div class="study-visual-toolbar">
+        <span class="study-visual-kicker">Interactive 3D · Drag to orbit</span>
+        <div class="study-btn-group">
+          ${hasAnim ? `<button type="button" class="taro-btn study-mini-btn" data-3d-play>${playing ? "Pause" : "Play"}</button>` : ""}
+          <button type="button" class="taro-btn study-mini-btn" data-3d-wire>Wireframe</button>
+          <button type="button" class="taro-btn study-mini-btn" data-3d-zoom-in>+</button>
+          <button type="button" class="taro-btn study-mini-btn" data-3d-zoom-out>-</button>
+          <button type="button" class="taro-btn study-mini-btn" data-3d-reset>Reset</button>
+        </div>
+      </div>
+      <canvas class="study-visual-canvas" width="560" height="280"></canvas>
+      ${visual.caption ? `<div class="study-visual-caption taro-muted">${escapeHtml(visual.caption)}</div>` : ""}
+    </div>
+  `;
+    const canvas = host.querySelector("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const project = (p, w, h) => {
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+      const x1 = p[0] * cy - p[2] * sy;
+      const z1 = p[0] * sy + p[2] * cy;
+      const y2 = p[1] * cp - z1 * sp;
+      const z2 = p[1] * sp + z1 * cp;
+      const cz = z2 + dist;
+      if (cz <= 0.2) return null;
+      const scale = h * 0.52 / Math.tan(fovDeg * Math.PI / 360);
+      return { sx: w / 2 + x1 / cz * scale, sy: h / 2 - y2 / cz * scale, z: cz };
+    };
+    const drawFrame = () => {
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(0, 0, w, h);
+      const queue = [];
+      const pushLine = (a2, b, color, width = 1.5, arrow = false, label) => {
+        const pa = project(a2, w, h);
+        const pb = project(b, w, h);
+        if (!pa || !pb) return;
+        queue.push({
+          z: (pa.z + pb.z) / 2,
+          draw: () => {
+            ctx.strokeStyle = color;
+            ctx.lineWidth = width;
+            ctx.beginPath();
+            ctx.moveTo(pa.sx, pa.sy);
+            ctx.lineTo(pb.sx, pb.sy);
+            ctx.stroke();
+            if (arrow) {
+              const ang = Math.atan2(pb.sy - pa.sy, pb.sx - pa.sx);
+              const sz = 9;
+              ctx.fillStyle = color;
+              ctx.beginPath();
+              ctx.moveTo(pb.sx, pb.sy);
+              ctx.lineTo(pb.sx - sz * Math.cos(ang - 0.42), pb.sy - sz * Math.sin(ang - 0.42));
+              ctx.lineTo(pb.sx - sz * Math.cos(ang + 0.42), pb.sy - sz * Math.sin(ang + 0.42));
+              ctx.closePath();
+              ctx.fill();
+            }
+            if (label) {
+              ctx.fillStyle = "#f8fafc";
+              ctx.font = "bold 12px monospace";
+              ctx.fillText(label, pb.sx + 6, pb.sy - 4);
+            }
+          }
+        });
+      };
+      for (const obj of visual.objects) {
+        if (obj.kind === "grid") {
+          const y = obj.pos?.[1] ?? -0.8;
+          for (let i2 = -3; i2 <= 3; i2++) {
+            pushLine([i2 * 0.7, y, -2.1], [i2 * 0.7, y, 2.1], "rgba(148,163,184,0.22)", 1);
+            pushLine([-2.1, y, i2 * 0.7], [2.1, y, i2 * 0.7], "rgba(148,163,184,0.22)", 1);
+          }
+          continue;
+        }
+        if (obj.kind === "axes") {
+          const o = obj.pos ?? [0, 0, 0];
+          const s = typeof obj.scale === "number" ? obj.scale : 1.6;
+          pushLine(o, add3(o, [s, 0, 0]), "#ef4444", 2, true, "X");
+          pushLine(o, add3(o, [0, s, 0]), "#22c55e", 2, true, "Y");
+          pushLine(o, add3(o, [0, 0, s]), "#3b82f6", 2, true, "Z");
+          continue;
+        }
+        if (obj.kind === "vector" || obj.kind === "line") {
+          const from = obj.from ?? [0, 0, 0];
+          const to = obj.to ?? [1, 1, 0];
+          pushLine(from, to, obj.color || "#f59e0b", obj.kind === "vector" ? 2.6 : 1.8, obj.kind === "vector", obj.label);
+          continue;
+        }
+        if (obj.kind === "point") {
+          const pt2 = project(obj.pos ?? [0, 0, 0], w, h);
+          if (pt2) {
+            queue.push({
+              z: pt2.z,
+              draw: () => {
+                ctx.fillStyle = obj.color || "#f43f5e";
+                ctx.beginPath();
+                ctx.arc(pt2.sx, pt2.sy, 5, 0, Math.PI * 2);
+                ctx.fill();
+                if (obj.label) {
+                  ctx.fillStyle = "#f8fafc";
+                  ctx.font = "bold 12px monospace";
+                  ctx.fillText(obj.label, pt2.sx + 7, pt2.sy - 5);
+                }
+              }
+            });
+          }
+          continue;
+        }
+        const mesh = buildMeshForKind(obj.kind);
+        if (!mesh) continue;
+        const pos = obj.pos ?? [0, 0, 0];
+        const baseRot = obj.rot ?? [0, 0, 0];
+        const spinVec = obj.spin === true ? [0.25, 0.85, 0] : Array.isArray(obj.spin) ? obj.spin : [0, 0, 0];
+        const rx = baseRot[0] * Math.PI / 180 + spinVec[0] * animTime;
+        const ry = baseRot[1] * Math.PI / 180 + spinVec[1] * animTime;
+        const rz = baseRot[2] * Math.PI / 180 + spinVec[2] * animTime;
+        const sc = Array.isArray(obj.scale) ? obj.scale : typeof obj.scale === "number" ? [obj.scale, obj.scale, obj.scale] : [1, 1, 1];
+        const worldVerts = mesh.verts.map((v) => {
+          const scaled = [v[0] * sc[0], v[1] * sc[1], v[2] * sc[2]];
+          const rotated = rotateXYZ(scaled, rx, ry, rz);
+          return add3(rotated, pos);
+        });
+        const [r, g2, b] = hexToRgb(obj.color || "#8A52F7");
+        const isWire = wireframeOverride || Boolean(obj.wireframe);
+        for (const face of mesh.faces) {
+          const pts3 = face.map((idx) => worldVerts[idx]);
+          const proj = pts3.map((p) => project(p, w, h));
+          if (proj.some((p) => !p)) continue;
+          const p2 = proj;
+          const avgZ = p2.reduce((acc, p) => acc + p.z, 0) / p2.length;
+          const n = norm3(cross3(sub3(pts3[1], pts3[0]), sub3(pts3[2], pts3[0])));
+          const diff = Math.max(0, dot3(n, lightDir));
+          const shade = 0.28 + 0.72 * diff;
+          queue.push({
+            z: avgZ,
+            draw: () => {
+              ctx.beginPath();
+              ctx.moveTo(p2[0].sx, p2[0].sy);
+              for (let k = 1; k < p2.length; k++) ctx.lineTo(p2[k].sx, p2[k].sy);
+              ctx.closePath();
+              if (!isWire) {
+                ctx.fillStyle = `rgb(${Math.round(r * shade)},${Math.round(g2 * shade)},${Math.round(b * shade)})`;
+                ctx.fill();
+                ctx.strokeStyle = "rgba(15,23,42,0.45)";
+                ctx.lineWidth = 1;
+                ctx.stroke();
+              } else {
+                ctx.strokeStyle = obj.color || "#38bdf8";
+                ctx.lineWidth = 1.4;
+                ctx.stroke();
+              }
+            }
+          });
+        }
+        if (obj.label) {
+          const lp = project(add3(pos, [0, 1.05 * sc[1], 0]), w, h);
+          if (lp) {
+            queue.push({
+              z: lp.z - 0.1,
+              draw: () => {
+                ctx.fillStyle = "#f8fafc";
+                ctx.font = "bold 12px monospace";
+                ctx.fillText(obj.label, lp.sx - 18, lp.sy);
+              }
+            });
+          }
+        }
+      }
+      queue.sort((a2, b) => b.z - a2.z);
+      for (const item of queue) item.draw();
+      if (visual.camera?.ndc) {
+        ctx.fillStyle = "rgba(226,232,240,0.75)";
+        ctx.font = "11px monospace";
+        ctx.fillText(
+          visual.camera.ndc === "vulkan" ? "Vulkan NDC: Z[0,1] Y-down" : "OpenGL NDC: Z[-1,1] Y-up",
+          10,
+          18
+        );
+      }
+    };
+    const tick = (ts) => {
+      if (!canvas.isConnected) {
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = 0;
+        return;
+      }
+      if (playing) {
+        const dt2 = lastTs ? Math.min(0.05, (ts - lastTs) / 1e3) : 0.016;
+        animTime += dt2;
+        drawFrame();
+        rafId = requestAnimationFrame(tick);
+      } else {
+        rafId = 0;
+      }
+      lastTs = ts;
+    };
+    let dragging = false;
+    let lx = 0;
+    let ly = 0;
+    canvas.addEventListener("pointerdown", (e) => {
+      dragging = true;
+      lx = e.clientX;
+      ly = e.clientY;
+      canvas.setPointerCapture?.(e.pointerId);
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - lx;
+      const dy = e.clientY - ly;
+      lx = e.clientX;
+      ly = e.clientY;
+      yaw += dx * 0.01;
+      pitch = Math.max(-1.45, Math.min(1.45, pitch + dy * 0.01));
+      drawFrame();
+    });
+    const endDrag = () => {
+      dragging = false;
+    };
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", endDrag);
+    host.querySelector("[data-3d-wire]")?.addEventListener("click", (e) => {
+      wireframeOverride = !wireframeOverride;
+      e.currentTarget.classList.toggle("is-active", wireframeOverride);
+      drawFrame();
+    });
+    host.querySelector("[data-3d-zoom-in]")?.addEventListener("click", () => {
+      dist = Math.max(2.2, dist - 0.6);
+      drawFrame();
+    });
+    host.querySelector("[data-3d-zoom-out]")?.addEventListener("click", () => {
+      dist = Math.min(14, dist + 0.6);
+      drawFrame();
+    });
+    host.querySelector("[data-3d-reset]")?.addEventListener("click", () => {
+      yaw = initYaw;
+      pitch = initPitch;
+      dist = initDist;
+      drawFrame();
+    });
+    host.querySelector("[data-3d-play]")?.addEventListener("click", (e) => {
+      playing = !playing;
+      e.currentTarget.textContent = playing ? "Pause" : "Play";
+      if (playing && !rafId) {
+        lastTs = 0;
+        rafId = requestAnimationFrame(tick);
+      }
+    });
+    drawFrame();
+    if (playing) rafId = requestAnimationFrame(tick);
+  }
+  function buildDiagram2dSvgContent(visual, opts) {
+    const W2 = opts?.width ?? 440;
+    const H2 = opts?.height ?? 260;
+    const PAD = 28;
+    const [xMin, xMax] = visual.x_range ?? [-5, 5];
+    const [yMin, yMax] = visual.y_range ?? [-3, 3];
+    const dx = Math.max(1e-4, xMax - xMin);
+    const dy = Math.max(1e-4, yMax - yMin);
+    const toSvg = (x, y) => [
+      PAD + (x - xMin) / dx * (W2 - PAD * 2),
+      H2 - PAD - (y - yMin) / dy * (H2 - PAD * 2)
+    ];
+    const fromSvg = (sx, sy) => [
+      xMin + (sx - PAD) / (W2 - PAD * 2) * dx,
+      yMin + (H2 - PAD - sy) / (H2 - PAD * 2) * dy
+    ];
+    const parts = [];
+    if (visual.grid !== false) {
+      const stepX = dx <= 2 ? 0.25 : dx <= 12 ? 1 : Math.ceil(dx / 10);
+      const stepY = dy <= 2 ? 0.25 : dy <= 12 ? 1 : Math.ceil(dy / 8);
+      for (let x = Math.ceil(xMin / stepX) * stepX; x <= xMax + 1e-6; x += stepX) {
+        const [sx] = toSvg(x, yMin);
+        parts.push(`<line x1="${sx.toFixed(1)}" y1="${PAD}" x2="${sx.toFixed(1)}" y2="${H2 - PAD}" stroke="var(--taro-border)" stroke-opacity="0.5" stroke-width="1" />`);
+      }
+      for (let y = Math.ceil(yMin / stepY) * stepY; y <= yMax + 1e-6; y += stepY) {
+        const [, sy] = toSvg(xMin, y);
+        parts.push(`<line x1="${PAD}" y1="${sy.toFixed(1)}" x2="${W2 - PAD}" y2="${sy.toFixed(1)}" stroke="var(--taro-border)" stroke-opacity="0.5" stroke-width="1" />`);
+      }
+    }
+    if (visual.axes !== false) {
+      if (yMin <= 0 && yMax >= 0) {
+        const [, sy0] = toSvg(0, 0);
+        parts.push(`<line x1="${PAD}" y1="${sy0.toFixed(1)}" x2="${W2 - PAD}" y2="${sy0.toFixed(1)}" stroke="var(--taro-muted)" stroke-width="1.6" />`);
+        parts.push(`<text x="${W2 - PAD + 6}" y="${(sy0 + 4).toFixed(1)}" fill="var(--taro-muted)" font-size="11" font-family="monospace">x</text>`);
+      }
+      if (xMin <= 0 && xMax >= 0) {
+        const [sx0] = toSvg(0, 0);
+        parts.push(`<line x1="${sx0.toFixed(1)}" y1="${PAD}" x2="${sx0.toFixed(1)}" y2="${H2 - PAD}" stroke="var(--taro-muted)" stroke-width="1.6" />`);
+        parts.push(`<text x="${(sx0 + 5).toFixed(1)}" y="${PAD - 6}" fill="var(--taro-muted)" font-size="11" font-family="monospace">y</text>`);
+      }
+    }
+    for (const s of visual.shapes || []) {
+      const col = s.color || "#8A52F7";
+      const dash = s.dashed ? ' stroke-dasharray="4 3"' : "";
+      if (s.kind === "rect") {
+        const [x1, y1] = toSvg(s.x ?? 0, (s.y ?? 0) + (s.h ?? 1));
+        const [x2, y2] = toSvg((s.x ?? 0) + (s.w ?? 1), s.y ?? 0);
+        parts.push(`<rect x="${Math.min(x1, x2).toFixed(1)}" y="${Math.min(y1, y2).toFixed(1)}" width="${Math.abs(x2 - x1).toFixed(1)}" height="${Math.abs(y2 - y1).toFixed(1)}" rx="5" fill="${s.fill || "rgba(138,82,247,0.14)"}" stroke="${col}" stroke-width="1.8"${dash} />`);
+        if (s.label) {
+          parts.push(`<text x="${((x1 + x2) / 2).toFixed(1)}" y="${((y1 + y2) / 2 + 4).toFixed(1)}" text-anchor="middle" fill="var(--taro-text)" font-size="11" font-weight="700">${escapeHtml(s.label)}</text>`);
+        }
+      } else if (s.kind === "circle") {
+        const [cx, cy] = toSvg(s.x ?? 0, s.y ?? 0);
+        const [rxPt] = toSvg((s.x ?? 0) + (s.r ?? 0.5), s.y ?? 0);
+        const rPx = Math.max(4, Math.abs(rxPt - cx));
+        parts.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rPx.toFixed(1)}" fill="${s.fill || "rgba(46,151,245,0.14)"}" stroke="${col}" stroke-width="1.8"${dash} />`);
+        if (s.label) {
+          parts.push(`<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" fill="var(--taro-text)" font-size="11" font-weight="700">${escapeHtml(s.label)}</text>`);
+        }
+      } else if (s.kind === "line") {
+        const [x1, y1] = toSvg(s.x ?? 0, s.y ?? 0);
+        const [x2, y2] = toSvg(s.x2 ?? 1, s.y2 ?? 1);
+        parts.push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${col}" stroke-width="2"${dash} />`);
+        if (s.label) {
+          parts.push(`<text x="${((x1 + x2) / 2 + 5).toFixed(1)}" y="${((y1 + y2) / 2 - 4).toFixed(1)}" fill="var(--taro-text)" font-size="11">${escapeHtml(s.label)}</text>`);
+        }
+      } else if (s.kind === "poly" && s.points && s.points.length >= 2) {
+        const ptsStr = s.points.map(([px, py]) => toSvg(px, py).map((n) => n.toFixed(1)).join(",")).join(" ");
+        parts.push(`<polygon points="${ptsStr}" fill="${s.fill || "rgba(31,187,116,0.16)"}" stroke="${col}" stroke-width="1.8"${dash} />`);
+      }
+    }
+    for (const v of visual.vectors || []) {
+      const [x1, y1] = toSvg(v.from?.[0] ?? 0, v.from?.[1] ?? 0);
+      const [x2, y2] = toSvg(v.to[0], v.to[1]);
+      const col = v.color || "#2E97F5";
+      const ang = Math.atan2(y2 - y1, x2 - x1);
+      const ah = 9;
+      const ax1 = x2 - ah * Math.cos(ang - 0.42);
+      const ay1 = y2 - ah * Math.sin(ang - 0.42);
+      const ax2 = x2 - ah * Math.cos(ang + 0.42);
+      const ay2 = y2 - ah * Math.sin(ang + 0.42);
+      parts.push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${col}" stroke-width="2.4" />`);
+      parts.push(`<polygon points="${x2.toFixed(1)},${y2.toFixed(1)} ${ax1.toFixed(1)},${ay1.toFixed(1)} ${ax2.toFixed(1)},${ay2.toFixed(1)}" fill="${col}" />`);
+      if (v.label) {
+        parts.push(`<text x="${(x2 + 6).toFixed(1)}" y="${(y2 - 5).toFixed(1)}" fill="${col}" font-size="12" font-weight="700" font-family="monospace">${escapeHtml(v.label)}</text>`);
+      }
+    }
+    for (const pt2 of visual.points || []) {
+      const [sx, sy] = toSvg(pt2.x, pt2.y);
+      const col = pt2.color || "#FF4785";
+      parts.push(`<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="4.5" fill="${col}" />`);
+      if (pt2.label) {
+        parts.push(`<text x="${(sx + 7).toFixed(1)}" y="${(sy - 5).toFixed(1)}" fill="var(--taro-text)" font-size="11" font-weight="700" font-family="monospace">${escapeHtml(pt2.label)}</text>`);
+      }
+    }
+    if (opts?.extraSvg) parts.push(opts.extraSvg);
+    const svg2 = `<svg viewBox="0 0 ${W2} ${H2}" class="study-visual-svg" role="img" aria-label="Interactive diagram">${parts.join("")}</svg>`;
+    return { svg: svg2, toSvg, fromSvg };
+  }
+  function runWebGL2FragmentShader(canvas, fragCode, opts) {
+    const gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true });
+    if (!gl) return { ok: false, error: "WebGL2 is not available in this browser." };
+    const vsSrc = `#version 300 es
+in vec2 a_pos;
+out vec2 v_uv;
+void main() {
+  v_uv = a_pos * 0.5 + 0.5;
+  gl_Position = vec4(a_pos, 0.0, 1.0);
+}`;
+    const compile = (type, src) => {
+      const sh = gl.createShader(type);
+      if (!sh) return "Could not allocate shader.";
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(sh) || "Shader compile error";
+        gl.deleteShader(sh);
+        return log;
+      }
+      return sh;
+    };
+    const vs = compile(gl.VERTEX_SHADER, vsSrc);
+    if (typeof vs === "string") return { ok: false, error: vs };
+    const fs = compile(gl.FRAGMENT_SHADER, fragCode);
+    if (typeof fs === "string") {
+      gl.deleteShader(vs);
+      return { ok: false, error: fs };
+    }
+    const prog = gl.createProgram();
+    if (!prog) {
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      return { ok: false, error: "Could not create WebGL2 program." };
+    }
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      const log = gl.getProgramInfoLog(prog) || "Shader link error";
+      gl.deleteProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      return { ok: false, error: log };
+    }
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, "a_pos");
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.useProgram(prog);
+    const uTime = gl.getUniformLocation(prog, "u_time");
+    const uRes = gl.getUniformLocation(prog, "u_res");
+    if (uTime) gl.uniform1f(uTime, opts?.timeSec ?? 0);
+    if (uRes) gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    let samples;
+    if (opts?.sampleUvs && opts.sampleUvs.length > 0) {
+      samples = opts.sampleUvs.map(([u, v]) => {
+        const px = Math.max(0, Math.min(canvas.width - 1, Math.floor(u * canvas.width)));
+        const py = Math.max(0, Math.min(canvas.height - 1, Math.floor(v * canvas.height)));
+        const out = new Uint8Array(4);
+        gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+        return [out[0] / 255, out[1] / 255, out[2] / 255, out[3] / 255];
+      });
+    }
+    gl.deleteBuffer(buf);
+    gl.deleteProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return { ok: true, samples };
+  }
+  function compareShaderSamples(got, expected, tolerance = 0.08) {
+    const total = Math.min(got.length, expected.length);
+    const perPoint = [];
+    let passed = 0;
+    for (let i2 = 0; i2 < total; i2++) {
+      const g2 = got[i2];
+      const e = expected[i2];
+      const ok = Math.abs(g2[0] - e[0]) <= tolerance && Math.abs(g2[1] - e[1]) <= tolerance && Math.abs(g2[2] - e[2]) <= tolerance;
+      perPoint.push(ok);
+      if (ok) passed += 1;
+    }
+    return { passed, total, ok: total > 0 && passed === total, perPoint };
+  }
+  function mountShaderVisual(host, visual) {
+    host.innerHTML = `
+    <div class="study-visual-card">
+      <div class="study-visual-toolbar">
+        <span class="study-visual-kicker">Live WebGL2 Shader</span>
+      </div>
+      <canvas class="study-visual-canvas" width="320" height="180"></canvas>
+      ${visual.caption ? `<div class="study-visual-caption taro-muted">${escapeHtml(visual.caption)}</div>` : ""}
+    </div>
+  `;
+    const canvas = host.querySelector("canvas");
+    const res = runWebGL2FragmentShader(canvas, visual.code, { timeSec: 0 });
+    if (!res.ok) {
+      host.innerHTML = `<div class="study-visual-card"><div class="taro-muted">${escapeHtml(res.error || "Shader preview unavailable")}</div></div>`;
+    }
+  }
+  function mountMemoryVisual(host, visual) {
+    const rule = visual.rule || "std140";
+    const layout = computeStructLayout(visual.fields, rule);
+    host.innerHTML = `
+    <div class="study-visual-card">
+      <div class="study-visual-toolbar">
+        <span class="study-visual-kicker">Memory Layout (${escapeHtml(rule)}) · ${layout.totalSize} bytes (align ${layout.structAlign})</span>
+      </div>
+      <div class="study-mem-bar">
+        ${layout.fields.map(
+      (r) => `${r.paddingBefore > 0 ? `<span class="study-mem-cell is-pad" title="Padding: ${r.paddingBefore}B">${r.paddingBefore}B pad</span>` : ""}<span class="study-mem-cell" title="${escapeHtml(r.name)} (${escapeHtml(r.type)}) @ +${r.offset}B">${escapeHtml(r.name)} (${r.size}B)</span>`
+    ).join("")}
+        ${layout.trailingPadding > 0 ? `<span class="study-mem-cell is-pad" title="Tail padding: ${layout.trailingPadding}B">${layout.trailingPadding}B tail</span>` : ""}
+      </div>
+      ${visual.caption ? `<div class="study-visual-caption taro-muted">${escapeHtml(visual.caption)}</div>` : ""}
+    </div>
+  `;
+  }
+  function mountQuestionVisual(host, visual) {
+    if (!visual) {
+      host.innerHTML = "";
+      return;
+    }
+    if (visual.kind === "scene3d") {
+      mountScene3dVisual(host, visual);
+    } else if (visual.kind === "diagram2d") {
+      const { svg: svg2 } = buildDiagram2dSvgContent(visual);
+      host.innerHTML = `
+      <div class="study-visual-card">
+        ${svg2}
+        ${visual.caption ? `<div class="study-visual-caption taro-muted">${escapeHtml(visual.caption)}</div>` : ""}
+      </div>
+    `;
+    } else if (visual.kind === "shader") {
+      mountShaderVisual(host, visual);
+    } else if (visual.kind === "memory") {
+      mountMemoryVisual(host, visual);
+    }
+  }
+
+  // plugins/study/src/sessionViews.ts
+  function speakTextOffline(text3) {
+    try {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+      window.speechSynthesis.cancel();
+      const cleaned = text3.replace(/[`*_#[\]()]/g, " ").replace(/\s+/g, " ").trim();
+      if (!cleaned) return;
+      const utt = new SpeechSynthesisUtterance(cleaned);
+      utt.rate = 1;
+      window.speechSynthesis.speak(utt);
+    } catch {
+    }
+  }
+  function createInitialAnswer(q) {
+    if (q.type === "multi_mcq") {
+      return { kind: "multi_option", indices: [] };
+    }
+    if (q.type === "short_answer") {
+      return { kind: "short_answer", text: "" };
+    }
+    if (q.type === "numeric") {
+      return { kind: "numeric", raw: "" };
+    }
+    if (q.type === "cloze") {
+      const p = q.payload;
+      return { kind: "cloze", slots: p.blanks.map(() => null), bank: shuffle(p.word_bank) };
+    }
+    if (q.type === "match_pairs") {
+      const p = q.payload;
+      const rightOrder = shuffle(p.pairs.map((pair, origIdx) => ({ origIdx, text: pair.right })));
+      return { kind: "match", mapping: {}, rightOrder };
+    }
+    if (q.type === "order_steps") {
+      const p = q.payload;
+      const pool = shuffle(p.steps.map((text3, origIdx) => ({ origIdx, text: text3 })));
+      return { kind: "order", selected: [], pool };
+    }
+    if (q.type === "spot_bug") {
+      return { kind: "spot_bug", line: null, lines: [], reason: null };
+    }
+    if (q.type === "parsons") {
+      const p = q.payload;
+      const pool = shuffle([
+        ...p.lines.map((l) => ({ text: l.text, isDistractor: false })),
+        ...(p.distractors || []).map((d) => ({ text: d, isDistractor: true }))
+      ]);
+      return { kind: "parsons", selected: [], pool };
+    }
+    if (q.type === "trace_table") {
+      return { kind: "trace_table", cells: {} };
+    }
+    if (q.type === "classify") {
+      return { kind: "classify", placements: {} };
+    }
+    if (q.type === "complexity") {
+      return { kind: "complexity", time_worst: "", space: "", time_best: "", time_avg: "" };
+    }
+    if (q.type === "bit_builder") {
+      const p = q.payload;
+      return { kind: "bit_builder", value: (p.initial || 0) >>> 0 };
+    }
+    if (q.type === "code_cloze") {
+      const p = q.payload;
+      return { kind: "code_cloze", values: p.blanks.map(() => "") };
+    }
+    if (q.type === "kata") {
+      const p = q.payload;
+      return { kind: "kata", code: p.starter || "" };
+    }
+    if (q.type === "vulkan_barrier") {
+      return {
+        kind: "vulkan_barrier",
+        srcStage: "NONE",
+        srcAccess: "NONE",
+        dstStage: "NONE",
+        dstAccess: "NONE",
+        oldLayout: "UNDEFINED",
+        newLayout: "GENERAL"
+      };
+    }
+    if (q.type === "graph_traverse") {
+      return { kind: "graph_traverse", order: [] };
+    }
+    if (q.type === "vector_canvas") {
+      return { kind: "vector_canvas", point: null };
+    }
+    if (q.type === "shader_challenge") {
+      const p = q.payload;
+      return { kind: "shader_challenge", code: p.starter || "" };
+    }
+    if (q.type === "hotspot") {
+      return { kind: "hotspot", selectedIds: [] };
+    }
+    return void 0;
+  }
+  function renderQuestionInteractive(container, q, ans, glossary, opts) {
+    const rich = (md, inline = true) => renderRichHtml(md, { inline, glossary });
+    const payload = q.payload;
+    let html2 = `<div class="study-q-prompt">${rich(payload.prompt || "", false)}</div>`;
+    if (payload.visual) {
+      html2 += `<div data-q-visual></div>`;
+    }
+    if ((q.type === "mcq" || q.type === "multi_mcq" || q.type === "predict_output" || q.type === "true_false" || q.type === "short_answer" || q.type === "numeric" || q.type === "complexity") && payload.code) {
+      const lang = payload.code_lang || "";
+      html2 += `<div class="study-code-block">${lang ? `<div class="study-code-lang">${escapeHtml(lang)}</div>` : ""}<pre><code class="hljs">${highlightCode(payload.code, lang)}</code></pre></div>`;
+    }
+    if (q.type === "code_review") {
+      const p = q.payload;
+      const diffLines = p.diff.split("\n");
+      html2 += `<div class="study-diff-block">${diffLines.map((line) => {
+        const cls = line.startsWith("+") ? "is-add" : line.startsWith("-") ? "is-del" : "is-ctx";
+        return `<div class="study-diff-line ${cls}"><code>${escapeHtml(line || " ")}</code></div>`;
+      }).join("")}</div>`;
+    }
+    if (q.type === "mcq" || q.type === "predict_output" || q.type === "code_review") {
+      const p = q.payload;
+      const picked = ans?.kind === "option" ? ans.index : -1;
+      html2 += `<div class="study-options-list">`;
+      p.options.forEach((opt, idx) => {
+        let cls = "study-opt-btn";
+        if (picked === idx) cls += " is-selected";
+        if (opts.showTruth) {
+          if (idx === p.correct_index) cls += " is-correct";
+          else if (picked === idx && idx !== p.correct_index) cls += " is-wrong";
+        }
+        html2 += `<button type="button" class="${cls}" data-opt-idx="${idx}" ${opts.locked ? "disabled" : ""}>
+        <span class="study-opt-key">${idx + 1}</span>
+        <span class="study-opt-text">${rich(opt, true)}</span>
+      </button>`;
+      });
+      html2 += `</div>`;
+    } else if (q.type === "multi_mcq") {
+      const p = q.payload;
+      const picked = new Set(ans?.kind === "multi_option" ? ans.indices : []);
+      const correctSet = new Set(p.correct_indices);
+      html2 += `<div class="study-match-hint taro-muted">Select all options that apply (${p.correct_indices.length} correct).</div>`;
+      html2 += `<div class="study-options-list">`;
+      p.options.forEach((opt, idx) => {
+        let cls = "study-opt-btn";
+        if (picked.has(idx)) cls += " is-selected";
+        if (opts.showTruth) {
+          if (correctSet.has(idx)) cls += " is-correct";
+          else if (picked.has(idx) && !correctSet.has(idx)) cls += " is-wrong";
+        }
+        html2 += `<button type="button" class="${cls}" data-multi-idx="${idx}" ${opts.locked ? "disabled" : ""}>
+        <span class="study-opt-key">${picked.has(idx) ? "✓" : idx + 1}</span>
+        <span class="study-opt-text">${rich(opt, true)}</span>
+      </button>`;
+      });
+      html2 += `</div>`;
+    } else if (q.type === "short_answer") {
+      const p = q.payload;
+      const val = ans?.kind === "short_answer" ? ans.text : "";
+      html2 += `<div class="study-short-wrap">
+      <input type="text" class="taro-input study-short-input" placeholder="${escapeHtml(p.placeholder || "Type your answer...")}" value="${escapeHtml(val)}" data-short-inp ${opts.locked ? "disabled" : ""} />
+      ${opts.showTruth ? `<div class="taro-muted" style="font-size:12px;margin-top:6px">Accepted: <code>${escapeHtml(p.answers.join(" / "))}</code></div>` : ""}
+    </div>`;
+    } else if (q.type === "numeric") {
+      const p = q.payload;
+      const val = ans?.kind === "numeric" ? ans.raw : "";
+      html2 += `<div class="study-numeric-wrap">
+      <input type="text" inputmode="decimal" class="taro-input study-short-input" placeholder="Enter a number..." value="${escapeHtml(val)}" data-num-inp ${opts.locked ? "disabled" : ""} />
+      ${p.unit ? `<span class="study-pill">${escapeHtml(p.unit)}</span>` : ""}
+    </div>`;
+      if (opts.showTruth) {
+        const tol = typeof p.tolerance === "number" && p.tolerance > 0 ? ` (±${p.tolerance})` : typeof p.tolerance_pct === "number" && p.tolerance_pct > 0 ? ` (±${p.tolerance_pct}%)` : "";
+        html2 += `<div class="taro-muted" style="font-size:12px;margin-top:6px">Expected: <strong>${p.expected}${p.unit ? ` ${escapeHtml(p.unit)}` : ""}</strong>${tol}</div>`;
+      }
+    } else if (q.type === "true_false") {
+      const p = q.payload;
+      const picked = ans?.kind === "bool" ? ans.value : null;
+      const choices = [
+        { label: "True", val: true, key: "1" },
+        { label: "False", val: false, key: "2" }
+      ];
+      html2 += `<div class="study-tf-grid">`;
+      for (const c2 of choices) {
+        let cls = "study-opt-btn";
+        if (picked === c2.val) cls += " is-selected";
+        if (opts.showTruth) {
+          if (c2.val === p.correct) cls += " is-correct";
+          else if (picked === c2.val && c2.val !== p.correct) cls += " is-wrong";
+        }
+        html2 += `<button type="button" class="${cls}" data-bool="${c2.val ? "1" : "0"}" ${opts.locked ? "disabled" : ""}>
+        <span class="study-opt-key">${c2.key}</span>
+        <span class="study-opt-text">${c2.label}</span>
+      </button>`;
+      }
+      html2 += `</div>`;
+    } else if (q.type === "cloze") {
+      const p = q.payload;
+      const state = ans?.kind === "cloze" ? ans : { kind: "cloze", slots: p.blanks.map(() => null), bank: p.word_bank };
+      const usedBankIdx = new Set(state.slots.filter((s) => s !== null));
+      const renderedTemplate = escapeHtml(p.template).replace(/\{\{(\d+)\}\}/g, (_2, numStr) => {
+        const slotIdx = Number(numStr);
+        const bankIdx = state.slots[slotIdx] ?? null;
+        const word = bankIdx !== null ? state.bank[bankIdx] : null;
+        let cls = "study-cloze-slot";
+        if (word) cls += " is-filled";
+        if (opts.showTruth) {
+          cls += word === p.blanks[slotIdx] ? " is-correct" : " is-wrong";
+        }
+        return `<button type="button" class="${cls}" data-cloze-slot="${slotIdx}" ${opts.locked ? "disabled" : ""}>${word ? escapeHtml(word) : `blank ${slotIdx + 1}`}</button>`;
+      });
+      html2 += `<div class="study-cloze-box${p.code_lang ? " is-mono" : ""}">${renderedTemplate}</div>`;
+      html2 += `<div class="study-word-bank">`;
+      state.bank.forEach((word, bIdx) => {
+        const used = usedBankIdx.has(bIdx);
+        html2 += `<button type="button" class="study-chip-btn${used ? " is-used" : ""}" data-bank-idx="${bIdx}" ${opts.locked || used ? "disabled" : ""}>${escapeHtml(word)}</button>`;
+      });
+      html2 += `</div>`;
+    } else if (q.type === "match_pairs") {
+      const p = q.payload;
+      const state = ans?.kind === "match" ? ans : {
+        kind: "match",
+        mapping: {},
+        rightOrder: p.pairs.map((pair, origIdx) => ({ origIdx, text: pair.right }))
+      };
+      const activeLeft = container.__matchActiveLeft ?? null;
+      const matchedRights = /* @__PURE__ */ new Map();
+      for (const [lStr, rOrig] of Object.entries(state.mapping)) {
+        matchedRights.set(rOrig, Number(lStr));
+      }
+      const pairColors = ["#8A52F7", "#2E97F5", "#1FBB74", "#FF4785", "#FFB700", "#FA5130", "#5765F5"];
+      html2 += `<div class="study-match-hint taro-muted">Select an item on the left, then its match on the right. Tap a paired item to clear it.</div>`;
+      html2 += `<div class="study-match-grid">`;
+      html2 += `<div class="study-match-col">`;
+      p.pairs.forEach((pair, lIdx) => {
+        const pairedRightOrig = state.mapping[lIdx];
+        const isPaired = pairedRightOrig !== void 0;
+        const pColor = pairColors[lIdx % pairColors.length];
+        let cls = "study-match-btn";
+        if (activeLeft === lIdx) cls += " is-selected";
+        if (isPaired) cls += " is-paired";
+        if (opts.showTruth && isPaired) {
+          cls += p.pairs[pairedRightOrig]?.right === pair.right ? " is-correct" : " is-wrong";
+        }
+        const badge = isPaired ? `<span class="study-match-badge is-filled" style="background:${pColor};border-color:${pColor};color:#fff">${lIdx + 1}</span>` : `<span class="study-match-badge is-empty">${lIdx + 1}</span>`;
+        html2 += `<button type="button" class="${cls}" data-match-left="${lIdx}" ${opts.locked ? "disabled" : ""}>
+        ${badge}<span class="study-match-text">${rich(pair.left, true)}</span>
+      </button>`;
+      });
+      html2 += `</div><div class="study-match-col">`;
+      state.rightOrder.forEach((rItem) => {
+        const ownerLeft = matchedRights.get(rItem.origIdx);
+        const isPaired = ownerLeft !== void 0;
+        const pColor = isPaired ? pairColors[ownerLeft % pairColors.length] : "";
+        let cls = "study-match-btn";
+        if (isPaired) cls += " is-paired";
+        if (opts.showTruth && isPaired) {
+          cls += p.pairs[ownerLeft]?.right === rItem.text ? " is-correct" : " is-wrong";
+        }
+        const badge = isPaired ? `<span class="study-match-badge is-filled" style="background:${pColor};border-color:${pColor};color:#fff">${ownerLeft + 1}</span>` : `<span class="study-match-badge is-empty">·</span>`;
+        html2 += `<button type="button" class="${cls}" data-match-right="${rItem.origIdx}" ${opts.locked ? "disabled" : ""}>
+        ${badge}<span class="study-match-text">${rich(rItem.text, true)}</span>
+      </button>`;
+      });
+      html2 += `</div></div>`;
+    } else if (q.type === "order_steps") {
+      const p = q.payload;
+      const state = ans?.kind === "order" ? ans : { kind: "order", selected: [], pool: p.steps.map((text3, origIdx) => ({ origIdx, text: text3 })) };
+      const pickedSet = new Set(state.selected);
+      html2 += `<div class="study-order-zone">`;
+      html2 += `<div class="study-order-label taro-muted">Your order (${state.selected.length}/${p.steps.length})</div>`;
+      if (state.selected.length === 0) {
+        html2 += `<div class="study-order-empty taro-muted">Tap steps below in sequence from first to last.</div>`;
+      } else {
+        html2 += `<div class="study-order-list">`;
+        state.selected.forEach((poolIdx, pos) => {
+          const stepText = state.pool[poolIdx]?.text || "";
+          let cls = "study-order-item is-picked";
+          if (opts.showTruth) {
+            cls += stepText === p.steps[pos] ? " is-correct" : " is-wrong";
+          }
+          html2 += `<button type="button" class="${cls}" data-order-remove="${pos}" ${opts.locked ? "disabled" : ""}>
+          <span class="study-opt-key">${pos + 1}</span>
+          <span class="study-opt-text">${rich(stepText, true)}</span>
+        </button>`;
+        });
+        html2 += `</div>`;
+      }
+      html2 += `</div><div class="study-order-pool">`;
+      state.pool.forEach((entry, poolIdx) => {
+        if (pickedSet.has(poolIdx)) return;
+        html2 += `<button type="button" class="study-order-item" data-order-add="${poolIdx}" ${opts.locked ? "disabled" : ""}>
+        <span class="study-opt-text">${rich(entry.text, true)}</span>
+      </button>`;
+      });
+      html2 += `</div>`;
+    } else if (q.type === "spot_bug") {
+      const p = q.payload;
+      const expectedLines = getExpectedBuggyLines(p);
+      const isMulti = expectedLines.length > 1;
+      const expectedSet = new Set(expectedLines);
+      const state = ans?.kind === "spot_bug" ? ans : { kind: "spot_bug", line: null, lines: [], reason: null };
+      const pickedSet = new Set(isMulti ? state.lines || [] : state.line !== null ? [state.line] : []);
+      const lines = p.code.split("\n");
+      const lang = p.code_lang || "";
+      if (isMulti) {
+        html2 += `<div class="study-match-hint taro-muted">Select all ${expectedLines.length} buggy lines (${pickedSet.size}/${expectedLines.length} selected).</div>`;
+      }
+      html2 += `<div class="study-spot-code">`;
+      lines.forEach((lineText, idx) => {
+        const lineNo = idx + 1;
+        let cls = "study-code-line-btn";
+        if (pickedSet.has(lineNo)) cls += " is-selected";
+        if (opts.showTruth) {
+          if (expectedSet.has(lineNo)) cls += " is-correct";
+          else if (pickedSet.has(lineNo) && !expectedSet.has(lineNo)) cls += " is-wrong";
+        }
+        html2 += `<button type="button" class="${cls}" data-bug-line="${lineNo}" ${opts.locked ? "disabled" : ""}>
+        <span class="study-line-no">${lineNo}</span>
+        <code class="study-line-code hljs">${highlightCode(lineText || " ", lang)}</code>
+      </button>`;
+      });
+      html2 += `</div>`;
+      if (opts.showTruth && p.fixed_line) {
+        html2 += `<div class="study-valid-box" style="margin-top:8px"><strong>Fixed line:</strong> <code>${escapeHtml(p.fixed_line)}</code></div>`;
+      }
+      if (Array.isArray(p.reasons) && p.reasons.length >= 2 && typeof p.correct_reason_index === "number") {
+        html2 += `<div class="study-reason-heading">Why is that line buggy?</div><div class="study-options-list">`;
+        p.reasons.forEach((reasonText, rIdx) => {
+          let cls = "study-opt-btn";
+          if (state.reason === rIdx) cls += " is-selected";
+          if (opts.showTruth) {
+            if (rIdx === p.correct_reason_index) cls += " is-correct";
+            else if (state.reason === rIdx && rIdx !== p.correct_reason_index) cls += " is-wrong";
+          }
+          html2 += `<button type="button" class="${cls}" data-bug-reason="${rIdx}" ${opts.locked ? "disabled" : ""}>
+          <span class="study-opt-key">${rIdx + 1}</span>
+          <span class="study-opt-text">${rich(reasonText, true)}</span>
+        </button>`;
+        });
+        html2 += `</div>`;
+      }
+    } else if (q.type === "parsons") {
+      const p = q.payload;
+      const state = ans?.kind === "parsons" ? ans : { kind: "parsons", selected: [], pool: p.lines.map((l) => ({ text: l.text })) };
+      const usedSet = new Set(state.selected.map((s) => s.poolIdx));
+      const lang = p.code_lang || "";
+      html2 += `<div class="study-order-zone">
+      <div class="study-order-label taro-muted">Your code (${state.selected.length}/${p.lines.length} lines)${p.distractors?.length ? " · Leave distractors unused" : ""}</div>`;
+      if (state.selected.length === 0) {
+        html2 += `<div class="study-order-empty taro-muted">Tap code lines below in order, then adjust indentation with ← / →.</div>`;
+      } else {
+        html2 += `<div class="study-order-list">`;
+        state.selected.forEach((sel, pos) => {
+          const text3 = state.pool[sel.poolIdx]?.text || "";
+          const exp = p.lines[pos];
+          let cls = "study-parsons-row is-picked";
+          if (opts.showTruth && exp) {
+            cls += text3 === exp.text && sel.indent === exp.indent ? " is-correct" : " is-wrong";
+          }
+          html2 += `<div class="${cls}">
+          <div class="study-parsons-code" style="padding-left:${sel.indent * 18}px">
+            <code class="hljs">${highlightCode(text3, lang)}</code>
+          </div>
+          <div class="study-parsons-ctrls">
+            <button type="button" class="taro-btn" data-parsons-indent="${pos}|-1" ${opts.locked || sel.indent <= 0 ? "disabled" : ""} title="Outdent">←</button>
+            <button type="button" class="taro-btn" data-parsons-indent="${pos}|1" ${opts.locked || sel.indent >= 4 ? "disabled" : ""} title="Indent">→</button>
+            <button type="button" class="taro-btn" data-parsons-rm="${pos}" ${opts.locked ? "disabled" : ""} title="Remove line">×</button>
+          </div>
+        </div>`;
+        });
+        html2 += `</div>`;
+      }
+      html2 += `</div><div class="study-order-pool">`;
+      state.pool.forEach((entry, poolIdx) => {
+        if (usedSet.has(poolIdx)) return;
+        html2 += `<button type="button" class="study-order-item" data-parsons-add="${poolIdx}" ${opts.locked ? "disabled" : ""}>
+        <code class="hljs">${highlightCode(entry.text, lang)}</code>
+      </button>`;
+      });
+      html2 += `</div>`;
+    } else if (q.type === "trace_table") {
+      const p = q.payload;
+      const state = ans?.kind === "trace_table" ? ans : { kind: "trace_table", cells: {} };
+      const lang = p.code_lang || "";
+      html2 += `<div class="study-code-block">${lang ? `<div class="study-code-lang">${escapeHtml(lang)}</div>` : ""}<pre><code class="hljs">${highlightCode(p.code, lang)}</code></pre></div>`;
+      html2 += `<div class="study-glossary-table-wrap"><table class="study-trace-table">
+      <thead><tr><th>Step</th>${p.columns.map((c2) => `<th><code>${escapeHtml(c2)}</code></th>`).join("")}</tr></thead>
+      <tbody>
+        ${p.rows.map((row, rIdx) => {
+        const given = new Set(row.given || []);
+        return `<tr>
+              <td class="study-trace-lbl">${escapeHtml(row.label)}</td>
+              ${p.columns.map((col) => {
+          const key = `${rIdx}|${col}`;
+          if (given.has(col)) {
+            return `<td class="study-trace-given"><code>${escapeHtml(row.cells[col] ?? "")}</code></td>`;
+          }
+          const val = state.cells[key] ?? "";
+          const expected = row.cells[col] ?? "";
+          const ok = val.trim().toLowerCase() === expected.trim().toLowerCase();
+          const cls = opts.showTruth ? ok ? " is-correct" : " is-wrong" : "";
+          return `<td><input type="text" class="taro-input study-trace-inp${cls}" value="${escapeHtml(val)}" data-trace-cell="${escapeHtml(key)}" ${opts.locked ? "disabled" : ""} />${opts.showTruth && !ok ? `<div class="study-trace-ans">${escapeHtml(expected)}</div>` : ""}</td>`;
+        }).join("")}
+            </tr>`;
+      }).join("")}
+      </tbody>
+    </table></div>`;
+    } else if (q.type === "classify") {
+      const p = q.payload;
+      const state = ans?.kind === "classify" ? ans : { kind: "classify", placements: {} };
+      const activeItem = container.__classifyActiveItem ?? null;
+      const bucketColors = ["#8A52F7", "#2E97F5", "#1FBB74", "#FFB700", "#FF4785", "#FA5130"];
+      html2 += `<div class="study-match-hint taro-muted">Tap an item below, then tap the category bucket it belongs to.</div>`;
+      html2 += `<div class="study-classify-buckets">`;
+      p.buckets.forEach((bName, bIdx) => {
+        const bCol = bucketColors[bIdx % bucketColors.length];
+        const placedIndices = p.items.map((_2, idx) => idx).filter((idx) => state.placements[idx] === bIdx);
+        html2 += `<div class="study-classify-bucket" style="border-top:3px solid ${bCol}" data-classify-bucket="${bIdx}">
+        <div class="study-classify-bucket-head">${escapeHtml(bName)} (${placedIndices.length})</div>
+        <div class="study-classify-bucket-items">
+          ${placedIndices.map((idx) => {
+          const it2 = p.items[idx];
+          let cls = "study-chip-btn is-placed";
+          if (opts.showTruth) cls += it2.bucket === bIdx ? " is-correct" : " is-wrong";
+          return `<button type="button" class="${cls}" data-classify-unplace="${idx}" ${opts.locked ? "disabled" : ""}>${escapeHtml(it2.text)}</button>`;
+        }).join("")}
+        </div>
+      </div>`;
+      });
+      html2 += `</div><div class="study-classify-pool">`;
+      p.items.forEach((it2, idx) => {
+        if (state.placements[idx] !== void 0) return;
+        html2 += `<button type="button" class="study-chip-btn${activeItem === idx ? " is-selected" : ""}" data-classify-item="${idx}" ${opts.locked ? "disabled" : ""}>
+        ${escapeHtml(it2.text)}${it2.code ? ` <code>${escapeHtml(it2.code)}</code>` : ""}
+      </button>`;
+      });
+      html2 += `</div>`;
+    } else if (q.type === "complexity") {
+      const p = q.payload;
+      const state = ans?.kind === "complexity" ? ans : { kind: "complexity", time_worst: "", space: "", time_best: "", time_avg: "" };
+      const choices = Array.from(
+        /* @__PURE__ */ new Set([
+          ...p.choices || STANDARD_BIG_O_CHOICES,
+          p.time_worst,
+          p.space,
+          ...p.time_best ? [p.time_best] : [],
+          ...p.time_avg ? [p.time_avg] : []
+        ])
+      );
+      const renderRow = (field, label, expected) => {
+        const picked = state[field] || "";
+        return `<div class="study-complexity-group">
+        <div class="study-section-label">${label}</div>
+        <div class="study-word-bank">
+          ${choices.map((ch2) => {
+          let cls = "study-chip-btn";
+          if (picked === ch2) cls += " is-selected";
+          if (opts.showTruth) {
+            if (ch2 === expected) cls += " is-correct";
+            else if (picked === ch2 && ch2 !== expected) cls += " is-wrong";
+          }
+          return `<button type="button" class="${cls}" data-cplx="${field}|${escapeHtml(ch2)}" ${opts.locked ? "disabled" : ""}>${escapeHtml(ch2)}</button>`;
+        }).join("")}
+        </div>
+      </div>`;
+      };
+      if (p.time_best) html2 += renderRow("time_best", "Best-case time", p.time_best);
+      if (p.time_avg) html2 += renderRow("time_avg", "Average-case time", p.time_avg);
+      html2 += renderRow("time_worst", "Worst-case time", p.time_worst);
+      html2 += renderRow("space", "Auxiliary space", p.space);
+    } else if (q.type === "bit_builder") {
+      const p = q.payload;
+      const val = (ans?.kind === "bit_builder" ? ans.value : p.initial || 0) >>> 0;
+      const bin2 = val.toString(2).padStart(p.bits, "0").slice(-p.bits);
+      const expBin = (p.expected >>> 0).toString(2).padStart(p.bits, "0").slice(-p.bits);
+      html2 += `<div class="study-bit-grid" style="grid-template-columns:repeat(${Math.min(16, p.bits)}, minmax(0, 1fr))">`;
+      for (let i2 = 0; i2 < p.bits; i2++) {
+        const bitPos = p.bits - 1 - i2;
+        const isOn = bin2[i2] === "1";
+        const lbl = p.labels?.[i2];
+        let cls = `study-bit-cell${isOn ? " is-on is-exp" : ""}`;
+        if (opts.showTruth) {
+          cls += bin2[i2] === expBin[i2] ? " is-correct" : " is-wrong";
+        }
+        html2 += `<button type="button" class="${cls}" data-bb-flip="${bitPos}" ${opts.locked ? "disabled" : ""} title="Bit ${bitPos}${lbl ? `: ${lbl}` : ""}">
+        <div>${bin2[i2]}</div>
+        ${lbl ? `<div style="font-size:9px;opacity:0.8">${escapeHtml(lbl.slice(0, 5))}</div>` : ""}
+      </button>`;
+      }
+      html2 += `</div>`;
+      const mask = p.bits === 32 ? 4294967295 : (1 << p.bits) - 1;
+      const masked = (val & mask) >>> 0;
+      html2 += `<div class="taro-muted" style="font-size:12px;margin-top:6px">Current: <code>0b${bin2}</code> · <code>0x${masked.toString(16).toUpperCase().padStart(p.bits / 4, "0")}</code> · Decimal <strong>${masked}</strong></div>`;
+    } else if (q.type === "code_cloze") {
+      const p = q.payload;
+      const vals = ans?.kind === "code_cloze" ? ans.values : p.blanks.map(() => "");
+      const renderedCode = escapeHtml(p.template).replace(/\{\{(\d+)\}\}/g, (_2, nStr) => {
+        const i2 = Number(nStr);
+        const cur = vals[i2] || "";
+        const ok = cur.trim() === (p.blanks[i2] || "").trim();
+        const cls = opts.showTruth ? ok ? " is-correct" : " is-wrong" : "";
+        return `<input type="text" class="taro-input study-inline-code-inp${cls}" value="${escapeHtml(cur)}" placeholder="..." data-ccloze-idx="${i2}" ${opts.locked ? "disabled" : ""} />`;
+      });
+      html2 += `<div class="study-code-block"><pre><code class="hljs">${renderedCode}</code></pre></div>`;
+      if (p.word_bank && p.word_bank.length > 0 && !opts.locked) {
+        html2 += `<div class="study-word-bank">${p.word_bank.map((w) => `<button type="button" class="study-chip-btn" data-ccloze-chip="${escapeHtml(w)}">${escapeHtml(w)}</button>`).join("")}</div>`;
+      }
+    } else if (q.type === "kata") {
+      const p = q.payload;
+      const code = ans?.kind === "kata" ? ans.code : p.starter || "";
+      html2 += `<div data-kata-editor></div>`;
+      if (opts.showTruth) {
+        html2 += `<div class="study-section-label" style="margin-top:10px">Diff vs Reference (- yours, + reference)</div>${renderLineDiffHtml(code, p.reference)}`;
+        html2 += `<div class="study-code-block" style="margin-top:8px"><div class="study-code-head"><span class="study-code-lang-pill">Reference Solution (${escapeHtml(p.code_lang || "code")})</span></div><pre><code class="hljs">${highlightCode(p.reference, p.code_lang)}</code></pre></div>`;
+        if (p.checklist && p.checklist.length > 0) {
+          html2 += `<div class="study-hint-box" style="margin-top:6px"><strong>Self-check:</strong><ul>${p.checklist.map((c2) => `<li>${escapeHtml(c2)}</li>`).join("")}</ul></div>`;
+        }
+      }
+    } else if (q.type === "vulkan_barrier") {
+      const p = q.payload;
+      const state = ans?.kind === "vulkan_barrier" ? ans : {
+        kind: "vulkan_barrier",
+        srcStage: "NONE",
+        srcAccess: "NONE",
+        dstStage: "NONE",
+        dstAccess: "NONE",
+        oldLayout: "UNDEFINED",
+        newLayout: "GENERAL"
+      };
+      const stageOpts = Array.from(
+        /* @__PURE__ */ new Set([
+          "NONE",
+          "TRANSFER",
+          "COMPUTE_SHADER",
+          "VERTEX_INPUT",
+          "VERTEX_SHADER",
+          "EARLY_FRAGMENT_TESTS",
+          "FRAGMENT_SHADER",
+          "LATE_FRAGMENT_TESTS",
+          "COLOR_ATTACHMENT_OUTPUT",
+          "BOTTOM_OF_PIPE",
+          "ALL_COMMANDS",
+          ...p.expected_src_stage,
+          ...p.expected_dst_stage
+        ])
+      );
+      const accessOpts = Array.from(
+        /* @__PURE__ */ new Set([
+          "NONE",
+          "TRANSFER_WRITE",
+          "SHADER_READ",
+          "SHADER_WRITE",
+          "SHADER_SAMPLED_READ",
+          "SHADER_STORAGE_READ",
+          "SHADER_STORAGE_WRITE",
+          "COLOR_ATTACHMENT_WRITE",
+          "DEPTH_STENCIL_ATTACHMENT_WRITE",
+          "MEMORY_READ",
+          "MEMORY_WRITE",
+          ...p.expected_src_access,
+          ...p.expected_dst_access
+        ])
+      );
+      const layoutOpts = Array.from(
+        /* @__PURE__ */ new Set([
+          "UNDEFINED",
+          "TRANSFER_DST_OPTIMAL",
+          "SHADER_READ_ONLY_OPTIMAL",
+          "COLOR_ATTACHMENT_OPTIMAL",
+          "DEPTH_STENCIL_ATTACHMENT_OPTIMAL",
+          "DEPTH_STENCIL_READ_ONLY_OPTIMAL",
+          "PRESENT_SRC_KHR",
+          "GENERAL",
+          ...p.expected_old_layout ? [p.expected_old_layout] : [],
+          ...p.expected_new_layout ? [p.expected_new_layout] : []
+        ])
+      );
+      const selHtml = (field, label, cur, list, ok) => `<label class="study-field"><span>${label}</span><select class="taro-input${opts.showTruth ? ok ? " is-correct" : " is-wrong" : ""}" data-vkb="${field}" ${opts.locked ? "disabled" : ""}>${list.map((v) => `<option value="${escapeHtml(v)}" ${cur === v ? "selected" : ""}>${escapeHtml(v)}</option>`).join("")}</select></label>`;
+      html2 += `<div class="study-form-grid" style="margin-top:8px">
+      ${selHtml("srcStage", "srcStageMask", state.srcStage, stageOpts, p.expected_src_stage.includes(state.srcStage))}
+      ${selHtml("srcAccess", "srcAccessMask", state.srcAccess, accessOpts, p.expected_src_access.includes(state.srcAccess))}
+      ${selHtml("dstStage", "dstStageMask", state.dstStage, stageOpts, p.expected_dst_stage.includes(state.dstStage))}
+      ${selHtml("dstAccess", "dstAccessMask", state.dstAccess, accessOpts, p.expected_dst_access.includes(state.dstAccess))}
+      ${p.is_image ? `${selHtml("oldLayout", "oldLayout", state.oldLayout, layoutOpts, !p.expected_old_layout || state.oldLayout === p.expected_old_layout)}
+             ${selHtml("newLayout", "newLayout", state.newLayout, layoutOpts, !p.expected_new_layout || state.newLayout === p.expected_new_layout)}` : ""}
+    </div>`;
+    } else if (q.type === "graph_traverse") {
+      const p = q.payload;
+      const order = ans?.kind === "graph_traverse" ? ans.order : [];
+      const nodeById = new Map(p.nodes.map((n) => [n.id, n]));
+      const edgesSvg = p.edges.map(([aId, bId, w]) => {
+        const a2 = nodeById.get(aId);
+        const b = nodeById.get(bId);
+        if (!a2 || !b) return "";
+        const mx = (a2.x + b.x) / 2;
+        const my = (a2.y + b.y) / 2 - 4;
+        return `<line x1="${a2.x}" y1="${a2.y}" x2="${b.x}" y2="${b.y}" stroke="var(--taro-border)" stroke-width="2" />${w !== void 0 ? `<text x="${mx}" y="${my}" fill="var(--taro-muted)" font-size="10" text-anchor="middle">${w}</text>` : ""}`;
+      }).join("");
+      const nodesSvg = p.nodes.map((n) => {
+        const pos = order.indexOf(n.id);
+        const picked = pos >= 0;
+        let fill = "var(--taro-surface)";
+        let stroke = "var(--taro-accent)";
+        let textCol = "var(--taro-text)";
+        if (picked) {
+          fill = "#8A52F7";
+          textCol = "#ffffff";
+        }
+        if (opts.showTruth && picked) {
+          fill = p.expected_order[pos] === n.id ? "#1FBB74" : "#FA5130";
+          stroke = fill;
+        }
+        return `<g class="study-graph-node" data-graph-node="${escapeHtml(n.id)}" style="cursor:${opts.locked ? "default" : "pointer"}">
+          <circle cx="${n.x}" cy="${n.y}" r="18" fill="${fill}" stroke="${stroke}" stroke-width="2.5" />
+          <text x="${n.x}" y="${n.y + 4}" fill="${textCol}" font-size="12" font-weight="700" text-anchor="middle">${escapeHtml(n.label || n.id)}</text>
+          ${picked ? `<circle cx="${n.x + 15}" cy="${n.y - 14}" r="8" fill="#FFB700" /><text x="${n.x + 15}" y="${n.y - 11}" fill="#111" font-size="9" font-weight="800" text-anchor="middle">${pos + 1}</text>` : ""}
+        </g>`;
+      }).join("");
+      html2 += `<div class="study-graph-wrap">
+      <svg viewBox="0 0 320 185" class="study-lab-svg">${edgesSvg}${nodesSvg}</svg>
+      <div class="study-graph-bar">
+        <span class="taro-muted" style="font-size:12px">Order (${order.length}/${p.expected_order.length}): <strong>${order.length ? escapeHtml(order.join(" -> ")) : "Click nodes above"}</strong></span>
+        ${!opts.locked && order.length > 0 ? `<button type="button" class="taro-btn" data-graph-clear>Reset</button>` : ""}
+      </div>
+    </div>`;
+    } else if (q.type === "vector_canvas") {
+      const p = q.payload;
+      const pt2 = ans?.kind === "vector_canvas" ? ans.point : null;
+      const origin = p.origin ?? [0, 0];
+      const mode = p.mode || "vector";
+      const xRange = p.x_range ?? [-5, 5];
+      const yRange = p.y_range ?? [-5, 5];
+      const extraParts = [];
+      const baseDiag = buildDiagram2dSvgContent(
+        {
+          kind: "diagram2d",
+          x_range: xRange,
+          y_range: yRange,
+          grid: true,
+          axes: true,
+          vectors: p.given_vectors,
+          points: p.given_points
+        },
+        { width: 440, height: 280 }
+      );
+      if (pt2) {
+        const [ox, oy] = baseDiag.toSvg(origin[0], origin[1]);
+        const [tx, ty] = baseDiag.toSvg(pt2[0], pt2[1]);
+        const col = opts.showTruth ? gradeQuestion(q, ans) ? "#1FBB74" : "#FA5130" : "#8A52F7";
+        if (mode === "vector") {
+          const ang = Math.atan2(ty - oy, tx - ox);
+          const ah = 10;
+          extraParts.push(`<line x1="${ox.toFixed(1)}" y1="${oy.toFixed(1)}" x2="${tx.toFixed(1)}" y2="${ty.toFixed(1)}" stroke="${col}" stroke-width="3" />`);
+          extraParts.push(`<polygon points="${tx.toFixed(1)},${ty.toFixed(1)} ${(tx - ah * Math.cos(ang - 0.4)).toFixed(1)},${(ty - ah * Math.sin(ang - 0.4)).toFixed(1)} ${(tx - ah * Math.cos(ang + 0.4)).toFixed(1)},${(ty - ah * Math.sin(ang + 0.4)).toFixed(1)}" fill="${col}" />`);
+        }
+        extraParts.push(`<circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="6" fill="${col}" stroke="#fff" stroke-width="2" />`);
+      }
+      if (opts.showTruth) {
+        const [ox, oy] = baseDiag.toSvg(origin[0], origin[1]);
+        const [ex, ey] = baseDiag.toSvg(p.expected[0], p.expected[1]);
+        if (mode === "vector") {
+          extraParts.push(`<line x1="${ox.toFixed(1)}" y1="${oy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="#1FBB74" stroke-width="2.5" stroke-dasharray="5 3" />`);
+        }
+        extraParts.push(`<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="6" fill="none" stroke="#1FBB74" stroke-width="2.5" />`);
+      }
+      const finalDiag = buildDiagram2dSvgContent(
+        {
+          kind: "diagram2d",
+          x_range: xRange,
+          y_range: yRange,
+          grid: true,
+          axes: true,
+          vectors: p.given_vectors,
+          points: p.given_points
+        },
+        { width: 440, height: 280, extraSvg: extraParts.join("") }
+      );
+      const mag = pt2 ? Math.hypot(pt2[0] - origin[0], pt2[1] - origin[1]).toFixed(2) : "-";
+      const deg = pt2 ? Math.round(Math.atan2(pt2[1] - origin[1], pt2[0] - origin[0]) * 180 / Math.PI) : 0;
+      html2 += `<div class="study-visual-card">
+      <div class="study-visual-toolbar">
+        <span class="study-visual-kicker">${mode === "vector" ? "Click or drag to place vector" : "Click or drag to plot point"}</span>
+        <span class="taro-muted" style="font-size:12px;font-family:monospace">${pt2 ? `(${pt2[0]}, ${pt2[1]})${mode === "vector" ? ` · |v|=${mag} · ${deg}°` : ""}` : "Not placed yet"}</span>
+      </div>
+      <div data-vec-canvas-wrap style="cursor:${opts.locked ? "default" : "crosshair"}">${finalDiag.svg}</div>
+    </div>`;
+    } else if (q.type === "shader_challenge") {
+      const p = q.payload;
+      const st2 = ans?.kind === "shader_challenge" ? ans : { kind: "shader_challenge", code: p.starter || "" };
+      html2 += `<div class="study-visual-card">
+      <div class="study-shader-compare">
+        <div class="study-shader-pane">
+          <div class="study-section-label">Target Output</div>
+          <canvas class="study-visual-canvas" width="220" height="140" data-shader-ref></canvas>
+        </div>
+        <div class="study-shader-pane">
+          <div class="study-section-label">Your Shader Output</div>
+          <canvas class="study-visual-canvas" width="220" height="140" data-shader-user></canvas>
+        </div>
+      </div>
+      <div data-shader-q-editor style="margin-top:8px"></div>
+      <div class="study-row-end" style="margin-top:8px">
+        ${st2.detail ? `<span class="taro-muted" style="font-size:12px;margin-right:auto">${escapeHtml(st2.detail)}</span>` : ""}
+        ${!opts.locked ? `<button type="button" class="taro-btn" data-shader-test>Compile &amp; Test</button>` : ""}
+      </div>
+      ${opts.showTruth ? `<div class="study-code-block" style="margin-top:8px"><div class="study-code-head"><span class="study-code-lang-pill">Reference GLSL</span></div><pre><code class="hljs">${highlightCode(p.reference, "glsl")}</code></pre></div>` : ""}
+    </div>`;
+    } else if (q.type === "hotspot") {
+      const p = q.payload;
+      const picked = new Set(ans?.kind === "hotspot" ? ans.selectedIds : []);
+      const correctSet = new Set(p.correct_ids);
+      const diagBase = buildDiagram2dSvgContent(p.diagram, { width: 440, height: 260 });
+      const regionsSvg = p.regions.map((reg) => {
+        const [cx, cy] = diagBase.toSvg(reg.x, reg.y);
+        const r = reg.r ?? 18;
+        const isSel = picked.has(reg.id);
+        const isRight = correctSet.has(reg.id);
+        let fill = isSel ? "rgba(138,82,247,0.34)" : "rgba(138,82,247,0.12)";
+        let stroke = isSel ? "#8A52F7" : "var(--taro-accent)";
+        if (opts.showTruth) {
+          if (isSel && isRight) {
+            fill = "rgba(31,187,116,0.35)";
+            stroke = "#1FBB74";
+          } else if (isSel && !isRight) {
+            fill = "rgba(250,81,48,0.35)";
+            stroke = "#FA5130";
+          } else if (!isSel && isRight) {
+            fill = "rgba(255,183,0,0.35)";
+            stroke = "#FFB700";
+          }
+        }
+        return `<g data-hotspot-id="${escapeHtml(reg.id)}" style="cursor:${opts.locked ? "default" : "pointer"}">
+          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="2.4" />
+          ${reg.label ? `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" fill="var(--taro-text)" font-size="11" font-weight="700">${escapeHtml(reg.label)}</text>` : ""}
+        </g>`;
+      }).join("");
+      const fullDiag = buildDiagram2dSvgContent(p.diagram, { width: 440, height: 260, extraSvg: regionsSvg });
+      html2 += `<div class="study-visual-card">
+      <div class="study-visual-toolbar">
+        <span class="study-visual-kicker">Click ${p.correct_ids.length > 1 ? `${p.correct_ids.length} target regions` : "the target region"} on the diagram</span>
+        <span class="taro-muted" style="font-size:12px">${picked.size} selected</span>
+      </div>
+      ${fullDiag.svg}
+    </div>`;
+    }
+    container.innerHTML = html2;
+    const visHost = container.querySelector("[data-q-visual]");
+    if (visHost && payload.visual) {
+      mountQuestionVisual(visHost, payload.visual);
+    }
+    if (q.type === "shader_challenge") {
+      const p = q.payload;
+      const refCanvas = container.querySelector("[data-shader-ref]");
+      const userCanvas = container.querySelector("[data-shader-user]");
+      const code = ans?.kind === "shader_challenge" ? ans.code : p.starter || "";
+      if (refCanvas) runWebGL2FragmentShader(refCanvas, p.reference, { timeSec: 0 });
+      if (userCanvas && code.trim()) runWebGL2FragmentShader(userCanvas, code, { timeSec: 0 });
+    }
+    if (opts.locked) return;
+    container.querySelectorAll("[data-opt-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        soundEngine.playSelect();
+        opts.onChange({ kind: "option", index: Number(btn.dataset.optIdx) });
+      });
+    });
+    container.querySelectorAll("[data-bool]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        soundEngine.playSelect();
+        opts.onChange({ kind: "bool", value: btn.dataset.bool === "1" });
+      });
+    });
+    container.querySelectorAll("[data-bank-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (ans?.kind !== "cloze") return;
+        const bIdx = Number(btn.dataset.bankIdx);
+        const nextSlots = [...ans.slots];
+        const emptyIdx = nextSlots.findIndex((s) => s === null);
+        if (emptyIdx === -1) return;
+        soundEngine.playSelect();
+        nextSlots[emptyIdx] = bIdx;
+        opts.onChange({ kind: "cloze", slots: nextSlots, bank: ans.bank });
+      });
+    });
+    container.querySelectorAll("[data-cloze-slot]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (ans?.kind !== "cloze") return;
+        const slotIdx = Number(btn.dataset.clozeSlot);
+        if (ans.slots[slotIdx] === null) return;
+        const nextSlots = [...ans.slots];
+        nextSlots[slotIdx] = null;
+        opts.onChange({ kind: "cloze", slots: nextSlots, bank: ans.bank });
+      });
+    });
+    container.querySelectorAll("[data-match-left]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (ans?.kind !== "match") return;
+        const lIdx = Number(btn.dataset.matchLeft);
+        if (ans.mapping[lIdx] !== void 0) {
+          const nextMap = { ...ans.mapping };
+          delete nextMap[lIdx];
+          container.__matchActiveLeft = lIdx;
+          opts.onChange({ ...ans, mapping: nextMap });
+          return;
+        }
+        soundEngine.playSelect();
+        container.__matchActiveLeft = container.__matchActiveLeft === lIdx ? null : lIdx;
+        renderQuestionInteractive(container, q, ans, glossary, opts);
+      });
+    });
+    container.querySelectorAll("[data-match-right]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (ans?.kind !== "match") return;
+        const rOrig = Number(btn.dataset.matchRight);
+        const activeLeft = container.__matchActiveLeft ?? null;
+        const nextMap = { ...ans.mapping };
+        for (const [k, v] of Object.entries(nextMap)) {
+          if (v === rOrig) {
+            delete nextMap[Number(k)];
+            if (activeLeft === null) {
+              opts.onChange({ ...ans, mapping: nextMap });
+              return;
+            }
+          }
+        }
+        if (activeLeft === null) return;
+        soundEngine.playSelect();
+        nextMap[activeLeft] = rOrig;
+        container.__matchActiveLeft = null;
+        opts.onChange({ ...ans, mapping: nextMap });
+      });
+    });
+    container.querySelectorAll("[data-order-add]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (ans?.kind !== "order") return;
+        soundEngine.playSelect();
+        const poolIdx = Number(btn.dataset.orderAdd);
+        opts.onChange({ ...ans, selected: [...ans.selected, poolIdx] });
+      });
+    });
+    container.querySelectorAll("[data-order-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (ans?.kind !== "order") return;
+        const pos = Number(btn.dataset.orderRemove);
+        const next = [...ans.selected];
+        next.splice(pos, 1);
+        opts.onChange({ ...ans, selected: next });
+      });
+    });
+    container.querySelectorAll("[data-bug-line]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = q.payload;
+        const expected = getExpectedBuggyLines(p);
+        const cur = ans?.kind === "spot_bug" ? ans : { kind: "spot_bug", line: null, lines: [], reason: null };
+        const lineNo = Number(btn.dataset.bugLine);
+        soundEngine.playSelect();
+        if (expected.length > 1) {
+          const set = new Set(cur.lines || []);
+          if (set.has(lineNo)) set.delete(lineNo);
+          else set.add(lineNo);
+          const arr = Array.from(set).sort((a2, b) => a2 - b);
+          opts.onChange({ ...cur, line: arr[0] ?? null, lines: arr });
+        } else {
+          opts.onChange({ ...cur, line: lineNo, lines: [lineNo] });
+        }
+      });
+    });
+    container.querySelectorAll("[data-bug-reason]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cur = ans?.kind === "spot_bug" ? ans : { kind: "spot_bug", line: null, lines: [], reason: null };
+        soundEngine.playSelect();
+        opts.onChange({ ...cur, reason: Number(btn.dataset.bugReason) });
+      });
+    });
+    container.querySelectorAll("[data-multi-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cur = ans?.kind === "multi_option" ? ans.indices : [];
+        const idx = Number(btn.dataset.multiIdx);
+        const set = new Set(cur);
+        if (set.has(idx)) set.delete(idx);
+        else set.add(idx);
+        soundEngine.playSelect();
+        opts.onChange({ kind: "multi_option", indices: Array.from(set).sort((a2, b) => a2 - b) });
+      });
+    });
+    container.querySelector("[data-short-inp]")?.addEventListener("input", (e) => {
+      opts.onChange({ kind: "short_answer", text: e.target.value });
+    });
+    container.querySelector("[data-num-inp]")?.addEventListener("input", (e) => {
+      opts.onChange({ kind: "numeric", raw: e.target.value });
+    });
+    container.querySelectorAll("[data-parsons-add]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (ans?.kind !== "parsons") return;
+        soundEngine.playSelect();
+        const poolIdx = Number(btn.dataset.parsonsAdd);
+        opts.onChange({ ...ans, selected: [...ans.selected, { poolIdx, indent: 0 }] });
+      });
+    });
+    container.querySelectorAll("[data-parsons-rm]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (ans?.kind !== "parsons") return;
+        const pos = Number(btn.dataset.parsonsRm);
+        const next = [...ans.selected];
+        next.splice(pos, 1);
+        opts.onChange({ ...ans, selected: next });
+      });
+    });
+    container.querySelectorAll("[data-parsons-indent]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (ans?.kind !== "parsons") return;
+        const [posStr, deltaStr] = (btn.dataset.parsonsIndent || "").split("|");
+        const pos = Number(posStr);
+        const delta = Number(deltaStr);
+        const next = ans.selected.map(
+          (s, i2) => i2 === pos ? { ...s, indent: Math.max(0, Math.min(4, s.indent + delta)) } : s
+        );
+        soundEngine.playSelect();
+        opts.onChange({ ...ans, selected: next });
+      });
+    });
+    container.querySelectorAll("[data-trace-cell]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const cur = ans?.kind === "trace_table" ? ans.cells : {};
+        const key = inp.dataset.traceCell || "";
+        opts.onChange({ kind: "trace_table", cells: { ...cur, [key]: inp.value } });
+      });
+    });
+    container.querySelectorAll("[data-classify-item]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.classifyItem);
+        soundEngine.playSelect();
+        container.__classifyActiveItem = container.__classifyActiveItem === idx ? null : idx;
+        renderQuestionInteractive(container, q, ans, glossary, opts);
+      });
+    });
+    container.querySelectorAll("[data-classify-bucket]").forEach((bEl) => {
+      bEl.addEventListener("click", (e) => {
+        if (e.target?.closest?.("[data-classify-unplace]")) return;
+        const activeItem = container.__classifyActiveItem ?? null;
+        if (activeItem === null) return;
+        const bIdx = Number(bEl.dataset.classifyBucket);
+        const cur = ans?.kind === "classify" ? ans.placements : {};
+        soundEngine.playSelect();
+        container.__classifyActiveItem = null;
+        opts.onChange({ kind: "classify", placements: { ...cur, [activeItem]: bIdx } });
+      });
+    });
+    container.querySelectorAll("[data-classify-unplace]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const idx = Number(btn.dataset.classifyUnplace);
+        const cur = ans?.kind === "classify" ? { ...ans.placements } : {};
+        delete cur[idx];
+        opts.onChange({ kind: "classify", placements: cur });
+      });
+    });
+    container.querySelectorAll("[data-cplx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [field, val] = (btn.dataset.cplx || "").split("|");
+        const cur = ans?.kind === "complexity" ? ans : { kind: "complexity", time_worst: "", space: "", time_best: "", time_avg: "" };
+        soundEngine.playSelect();
+        opts.onChange({ ...cur, [field]: val });
+      });
+    });
+    container.querySelectorAll("[data-bb-flip]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const bitPos = Number(btn.dataset.bbFlip);
+        const cur = ans?.kind === "bit_builder" ? ans.value : q.payload.initial || 0;
+        soundEngine.playSelect();
+        opts.onChange({ kind: "bit_builder", value: (cur ^ 1 << bitPos) >>> 0 });
+      });
+    });
+    container.querySelectorAll("[data-ccloze-idx]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const p = q.payload;
+        const cur = ans?.kind === "code_cloze" ? [...ans.values] : p.blanks.map(() => "");
+        cur[Number(inp.dataset.cclozeIdx)] = inp.value;
+        opts.onChange({ kind: "code_cloze", values: cur });
+      });
+    });
+    container.querySelectorAll("[data-ccloze-chip]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = q.payload;
+        const cur = ans?.kind === "code_cloze" ? [...ans.values] : p.blanks.map(() => "");
+        const empty = cur.findIndex((v) => !v.trim());
+        if (empty === -1) return;
+        cur[empty] = btn.dataset.cclozeChip || "";
+        soundEngine.playSelect();
+        opts.onChange({ kind: "code_cloze", values: cur });
+      });
+    });
+    const kataEdHost = container.querySelector("[data-kata-editor]");
+    if (kataEdHost && q.type === "kata") {
+      const p = q.payload;
+      const code = ans?.kind === "kata" ? ans.code : p.starter || "";
+      mountCodeEditor(kataEdHost, {
+        value: code,
+        lang: p.code_lang || "cpp",
+        placeholder: "Write your solution from scratch (Tab indents, Ctrl+/ comments)...",
+        minHeightPx: 170,
+        disabled: opts.locked,
+        onChange: (next) => {
+          opts.onChange({ kind: "kata", code: next });
+        }
+      });
+    }
+    container.querySelectorAll("[data-vkb]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const cur = ans?.kind === "vulkan_barrier" ? ans : {
+          kind: "vulkan_barrier",
+          srcStage: "NONE",
+          srcAccess: "NONE",
+          dstStage: "NONE",
+          dstAccess: "NONE",
+          oldLayout: "UNDEFINED",
+          newLayout: "GENERAL"
+        };
+        soundEngine.playSelect();
+        opts.onChange({ ...cur, [sel.dataset.vkb || "srcStage"]: sel.value });
+      });
+    });
+    container.querySelectorAll("[data-graph-node]").forEach((g2) => {
+      g2.addEventListener("click", () => {
+        const nodeId = g2.getAttribute("data-graph-node") || "";
+        if (!nodeId) return;
+        const cur = ans?.kind === "graph_traverse" ? [...ans.order] : [];
+        const existingIdx = cur.indexOf(nodeId);
+        if (existingIdx >= 0) {
+          cur.splice(existingIdx, 1);
+        } else {
+          cur.push(nodeId);
+        }
+        soundEngine.playSelect();
+        opts.onChange({ kind: "graph_traverse", order: cur });
+      });
+    });
+    container.querySelector("[data-graph-clear]")?.addEventListener("click", () => {
+      opts.onChange({ kind: "graph_traverse", order: [] });
+    });
+    if (q.type === "vector_canvas") {
+      const p = q.payload;
+      const wrap = container.querySelector("[data-vec-canvas-wrap]");
+      const svgEl = wrap?.querySelector("svg");
+      if (svgEl) {
+        const xRange = p.x_range ?? [-5, 5];
+        const yRange = p.y_range ?? [-5, 5];
+        const step = p.step ?? 0.5;
+        const { fromSvg } = buildDiagram2dSvgContent(
+          { kind: "diagram2d", x_range: xRange, y_range: yRange },
+          { width: 440, height: 280 }
+        );
+        const pickFromEvent = (e) => {
+          const rect = svgEl.getBoundingClientRect();
+          if (!rect.width || !rect.height) return;
+          const sx = (e.clientX - rect.left) / rect.width * 440;
+          const sy = (e.clientY - rect.top) / rect.height * 280;
+          const [rx, ry] = fromSvg(sx, sy);
+          const snap = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v / step) * step));
+          const nx = Number(snap(rx, xRange[0], xRange[1]).toFixed(2));
+          const ny = Number(snap(ry, yRange[0], yRange[1]).toFixed(2));
+          opts.onChange({ kind: "vector_canvas", point: [nx, ny] });
+        };
+        let dragging = false;
+        svgEl.addEventListener("pointerdown", (e) => {
+          dragging = true;
+          soundEngine.playSelect();
+          pickFromEvent(e);
+        });
+        svgEl.addEventListener("pointermove", (e) => {
+          if (dragging) pickFromEvent(e);
+        });
+        const stop = () => {
+          dragging = false;
+        };
+        svgEl.addEventListener("pointerup", stop);
+        svgEl.addEventListener("pointerleave", stop);
+      }
+    }
+    if (q.type === "shader_challenge") {
+      const p = q.payload;
+      const edHost = container.querySelector("[data-shader-q-editor]");
+      const curCode = ans?.kind === "shader_challenge" ? ans.code : p.starter || "";
+      if (edHost) {
+        mountCodeEditor(edHost, {
+          value: curCode,
+          lang: "glsl",
+          minHeightPx: 148,
+          disabled: opts.locked,
+          onChange: (next) => {
+            opts.onChange({ kind: "shader_challenge", code: next });
+          }
+        });
+      }
+      container.querySelector("[data-shader-test]")?.addEventListener("click", () => {
+        const refCanvas = container.querySelector("[data-shader-ref]");
+        const userCanvas = container.querySelector("[data-shader-user]");
+        const uvs = p.sample_uvs && p.sample_uvs.length > 0 ? p.sample_uvs : [
+          [0.5, 0.5],
+          [0.2, 0.2],
+          [0.8, 0.2],
+          [0.2, 0.8],
+          [0.8, 0.8]
+        ];
+        const latestCode = ans?.kind === "shader_challenge" ? ans.code : curCode;
+        if (!refCanvas || !userCanvas) return;
+        const refRes = runWebGL2FragmentShader(refCanvas, p.reference, { timeSec: 0, sampleUvs: uvs });
+        const userRes = runWebGL2FragmentShader(userCanvas, latestCode, { timeSec: 0, sampleUvs: uvs });
+        if (!userRes.ok) {
+          opts.onChange({
+            kind: "shader_challenge",
+            code: latestCode,
+            passed: false,
+            detail: `Compile error: ${userRes.error || "Failed"}`
+          });
+          return;
+        }
+        if (!refRes.ok || !refRes.samples || !userRes.samples) {
+          opts.onChange({
+            kind: "shader_challenge",
+            code: latestCode,
+            passed: false,
+            detail: refRes.error || "WebGL2 sampling unavailable"
+          });
+          return;
+        }
+        const cmp = compareShaderSamples(userRes.samples, refRes.samples, p.tolerance ?? 0.08);
+        opts.onChange({
+          kind: "shader_challenge",
+          code: latestCode,
+          passed: cmp.ok,
+          detail: cmp.ok ? `Matched ${cmp.passed}/${cmp.total} sample UVs!` : `Matched ${cmp.passed}/${cmp.total} sample UVs. Keep tweaking.`
+        });
+      });
+    }
+    if (q.type === "hotspot") {
+      const p = q.payload;
+      const multi = p.correct_ids.length > 1;
+      container.querySelectorAll("[data-hotspot-id]").forEach((g2) => {
+        g2.addEventListener("click", () => {
+          const id = g2.getAttribute("data-hotspot-id") || "";
+          if (!id) return;
+          soundEngine.playSelect();
+          const cur = ans?.kind === "hotspot" ? [...ans.selectedIds] : [];
+          if (multi) {
+            const i2 = cur.indexOf(id);
+            if (i2 >= 0) cur.splice(i2, 1);
+            else cur.push(id);
+            opts.onChange({ kind: "hotspot", selectedIds: cur });
+          } else {
+            opts.onChange({ kind: "hotspot", selectedIds: [id] });
+          }
+        });
+      });
+    }
+  }
+  function renderBookmarkAndNoteStrip(itemId, itemType, progressMap, onUpdate, rerender, speakSource) {
+    const wrap = document.createElement("div");
+    wrap.className = "study-item-meta-strip";
+    const prog = progressMap[itemId];
+    const isStarred = Boolean(prog?.bookmarked);
+    const isSuspended = Boolean(prog?.suspended);
+    const isLeech = isItemLeech(prog);
+    const note = prog?.user_note || "";
+    let editingNote = false;
+    const paint = () => {
+      wrap.innerHTML = `
+      <div class="study-meta-actions">
+        <button type="button" class="study-ghost-btn${isStarred ? " is-starred" : ""}" data-star>
+          ${isStarred ? "★ Starred" : "☆ Star"}
+        </button>
+        <button type="button" class="study-ghost-btn" data-toggle-note>
+          ${note ? "Edit note" : "+ Note"}
+        </button>
+        ${speakSource ? `<button type="button" class="study-ghost-btn" data-speak title="Read aloud (offline TTS)">Read aloud</button>` : ""}
+        <button type="button" class="study-ghost-btn" data-bury title="Skip this item until tomorrow">Bury</button>
+        <button type="button" class="study-ghost-btn${isSuspended ? " is-starred" : ""}" data-suspend title="Exclude from reviews until unsuspended">
+          ${isSuspended ? "Unsuspend" : "Suspend"}
+        </button>
+        ${isLeech ? `<span class="study-badge is-danger" title="Missed 4+ times: consider adding a mnemonic note or editing this item">Leech</span>` : ""}
+      </div>
+      ${!editingNote && note ? `<div class="study-personal-note-preview">${escapeHtml(note)}</div>` : ""}
+      ${editingNote ? `<div class="study-note-editor">
+              <textarea class="taro-input study-note-textarea" rows="2" placeholder="Private note or mnemonic visible only to you...">${escapeHtml(note)}</textarea>
+              <div class="study-row-end">
+                <button type="button" class="taro-btn" data-cancel-note>Cancel</button>
+                <button type="button" class="taro-btn taro-btn-primary" data-save-note>Save note</button>
+              </div>
+            </div>` : ""}
+    `;
+      wrap.querySelector("[data-star]")?.addEventListener("click", async () => {
+        const next = !Boolean(progressMap[itemId]?.bookmarked);
+        await onUpdate(itemId, itemType, { bookmarked: next });
+        rerender();
+      });
+      wrap.querySelector("[data-speak]")?.addEventListener("click", () => {
+        if (speakSource) speakTextOffline(speakSource);
+      });
+      wrap.querySelector("[data-bury]")?.addEventListener("click", async () => {
+        const tomorrow = /* @__PURE__ */ new Date();
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        await onUpdate(itemId, itemType, { buried_until: getTodayLocalDateStr(tomorrow) });
+        rerender();
+      });
+      wrap.querySelector("[data-suspend]")?.addEventListener("click", async () => {
+        const next = !Boolean(progressMap[itemId]?.suspended);
+        await onUpdate(itemId, itemType, { suspended: next });
+        rerender();
+      });
+      wrap.querySelector("[data-toggle-note]")?.addEventListener("click", () => {
+        editingNote = !editingNote;
+        paint();
+      });
+      wrap.querySelector("[data-cancel-note]")?.addEventListener("click", () => {
+        editingNote = false;
+        paint();
+      });
+      wrap.querySelector("[data-save-note]")?.addEventListener("click", async () => {
+        const ta = wrap.querySelector(".study-note-textarea");
+        const val = (ta?.value || "").trim();
+        await onUpdate(itemId, itemType, { user_note: val || null });
+        editingNote = false;
+        rerender();
+      });
+    };
+    paint();
+    return wrap;
+  }
+  function renderNotesDrawerHtml(notes, glossary) {
+    if (!notes) return "";
+    const hasSummary = Boolean(notes.summary_md?.trim());
+    const terms = notes.glossary || [];
+    if (!hasSummary && terms.length === 0) return "";
+    return `<div class="study-notes-drawer taro-card">
+    <div class="study-notes-drawer-head">
+      <strong>Lesson notes: ${escapeHtml(notes.title)}</strong>
+      <button type="button" class="study-ghost-btn" data-close-notes>Hide</button>
+    </div>
+    ${hasSummary ? `<div class="study-prose">${renderRichHtml(notes.summary_md, { inline: false, glossary })}</div>` : ""}
+    ${terms.length > 0 ? `<div class="study-notes-glossary">
+            ${terms.map(
+      (g2) => `<div class="study-notes-glossary-row"><code>${escapeHtml(g2.term)}</code>: ${escapeHtml(g2.info)}${g2.syntax ? ` <code>${escapeHtml(g2.syntax)}</code>` : ""}</div>`
+    ).join("")}
+          </div>` : ""}
+  </div>`;
+  }
+  function renderQuestSession(root, opts) {
+    const {
+      title,
+      progressMap,
+      glossary,
+      lessonNotesById,
+      mod,
+      profileBefore,
+      canEdit,
+      blitzSeconds,
+      learnMode,
+      nextLessonHint,
+      masteryChallenge,
+      masteryChallengeHint,
+      callbacks
+    } = opts;
+    let activeQuestions = [...opts.questions];
+    let startSnapshot = {};
+    for (const q of activeQuestions) startSnapshot[q.id] = progressMap[q.id];
+    const tiersBefore = snapshotLessonTiers(
+      mod,
+      masteryChallenge ? masteryChallenge.targetLessons.map((l) => l.id) : activeQuestions.map((q) => q.lesson_id),
+      progressMap
+    );
+    let idx = 0;
+    let currentAnswer = activeQuestions[0] ? createInitialAnswer(activeQuestions[0]) : void 0;
+    let checked = false;
+    let isCorrect = false;
+    let wasUnsure = false;
+    let markedGuess = false;
+    let markedEasy = false;
+    let overriddenCorrect = false;
+    let showHint = false;
+    let showNotes = false;
+    let showFollowupAnswer = false;
+    let revealedSolutionSteps = 0;
+    let zenMode = false;
+    let combo = 0;
+    let maxCombo = 0;
+    let totalXp = 0;
+    let correctCount = 0;
+    let lastEarnedXp = 0;
+    let justShined = false;
+    let finished = false;
+    let challengePassed = false;
+    let progressUpdates = {};
+    let missedQuestions = [];
+    const requeuedIds = /* @__PURE__ */ new Set();
+    const questionOutcomes = [];
+    let lessonStats = {};
+    let tierUps = [];
+    let cancelCountUp = null;
+    let prevStateBeforeCheck = null;
+    let blitzLeft = typeof blitzSeconds === "number" && blitzSeconds > 0 ? blitzSeconds : 0;
+    let blitzTimerId = null;
+    let focusRunning = false;
+    let focusSec = 0;
+    let focusTimerId = null;
+    let loggedFocusMins = 0;
+    const stopTimers = () => {
+      if (blitzTimerId !== null) {
+        window.clearInterval(blitzTimerId);
+        blitzTimerId = null;
+      }
+      if (focusTimerId !== null) {
+        window.clearInterval(focusTimerId);
+        focusTimerId = null;
+      }
+      const mins = Math.floor(focusSec / 60) - loggedFocusMins;
+      if (mins > 0 && callbacks.onLogStudyMinutes) {
+        loggedFocusMins += mins;
+        void callbacks.onLogStudyMinutes(mins);
+      }
+    };
+    const toggleFocusTimer = () => {
+      if (focusRunning) {
+        focusRunning = false;
+        if (focusTimerId !== null) {
+          window.clearInterval(focusTimerId);
+          focusTimerId = null;
+        }
+        render3();
+        return;
+      }
+      focusRunning = true;
+      focusTimerId = window.setInterval(() => {
+        if (!root.isConnected) {
+          stopTimers();
+          return;
+        }
+        focusSec += 1;
+        const el = root.querySelector("[data-focus-pill]");
+        if (el) el.textContent = `⏱ ${formatSeconds(focusSec)}`;
+        if (focusSec > 0 && focusSec % 1500 === 0) {
+          soundEngine.playTierUp();
+        }
+      }, 1e3);
+      render3();
+    };
+    const finishSession = async () => {
+      if (finished) return;
+      stopTimers();
+      finished = true;
+      const answeredTotal = Math.max(1, questionOutcomes.length || activeQuestions.length);
+      const accuracy = questionOutcomes.length > 0 ? Math.round(correctCount / answeredTotal * 100) : 0;
+      const perfect = correctCount === answeredTotal && answeredTotal > 0 && missedQuestions.length === 0;
+      if (masteryChallenge) {
+        challengePassed = accuracy >= masteryChallenge.passPct && activeQuestions.length > 0;
+        if (challengePassed) {
+          const promoted = buildMasteryPromotionBatch(
+            masteryChallenge.targetLessons,
+            { ...progressMap, ...progressUpdates }
+          );
+          progressUpdates = { ...progressUpdates, ...promoted };
+          totalXp += 40;
+        }
+      }
+      await callbacks.onRecordReview({
+        progressUpdates,
+        xpEarned: totalXp,
+        answeredCount: questionOutcomes.length || activeQuestions.length,
+        correctCount,
+        sessionCompleted: true,
+        maxCombo,
+        questionOutcomes
+      });
+      const mergedAfter = { ...progressMap, ...progressUpdates };
+      tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
+      const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+      const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+      if (challengePassed || levelAfter > levelBefore) {
+        soundEngine.playLevelUp();
+        celebrate.levelUp();
+      } else {
+        soundEngine.playSessionComplete(perfect);
+        celebrate.session(perfect);
+      }
+      if (tierUps.length > 0) {
+        window.setTimeout(() => soundEngine.playTierUp(), 900);
+      }
+      render3();
+    };
+    if (blitzLeft > 0) {
+      blitzTimerId = window.setInterval(() => {
+        if (!root.isConnected) {
+          stopTimers();
+          return;
+        }
+        blitzLeft -= 1;
+        const el = root.querySelector("[data-blitz-timer]");
+        if (el) el.textContent = `⚡ ${formatSeconds(blitzLeft)}`;
+        if (blitzLeft <= 0) {
+          void finishSession();
+        }
+      }, 1e3);
+    }
+    const startRetryMissed = () => {
+      if (missedQuestions.length === 0) return;
+      if (cancelCountUp) {
+        cancelCountUp();
+        cancelCountUp = null;
+      }
+      activeQuestions = [...missedQuestions];
+      startSnapshot = {};
+      for (const q of activeQuestions) {
+        startSnapshot[q.id] = progressUpdates[q.id] ?? progressMap[q.id];
+      }
+      idx = 0;
+      currentAnswer = activeQuestions[0] ? createInitialAnswer(activeQuestions[0]) : void 0;
+      checked = false;
+      isCorrect = false;
+      wasUnsure = false;
+      markedGuess = false;
+      showHint = false;
+      showNotes = false;
+      combo = 0;
+      maxCombo = 0;
+      totalXp = 0;
+      correctCount = 0;
+      lastEarnedXp = 0;
+      justShined = false;
+      finished = false;
+      progressUpdates = {};
+      missedQuestions = [];
+      lessonStats = {};
+      tierUps = [];
+      render3();
+    };
+    const advance = async () => {
+      if (idx + 1 >= activeQuestions.length) {
+        await finishSession();
+        return;
+      }
+      idx += 1;
+      currentAnswer = createInitialAnswer(activeQuestions[idx]);
+      checked = false;
+      isCorrect = false;
+      wasUnsure = false;
+      markedGuess = false;
+      markedEasy = false;
+      overriddenCorrect = false;
+      showHint = false;
+      showNotes = false;
+      showFollowupAnswer = false;
+      revealedSolutionSteps = 0;
+      lastEarnedXp = 0;
+      justShined = false;
+      prevStateBeforeCheck = null;
+      render3();
+    };
+    const handleCheck = (unsure = false) => {
+      const q = activeQuestions[idx];
+      if (!q || checked) return;
+      prevStateBeforeCheck = {
+        prevProg: progressUpdates[q.id],
+        combo,
+        maxCombo,
+        totalXp,
+        correctCount,
+        missedLen: missedQuestions.length,
+        outcomesLen: questionOutcomes.length
+      };
+      checked = true;
+      wasUnsure = unsure;
+      isCorrect = unsure ? false : gradeQuestion(q, currentAnswer);
+      const existing = progressUpdates[q.id] ?? progressMap[q.id];
+      const rating = isCorrect ? showHint ? 2 : 3 : 1;
+      if (!q.synthesized) {
+        progressUpdates[q.id] = computeSm2Next(
+          existing,
+          q.id,
+          "question",
+          rating,
+          /* @__PURE__ */ new Date(),
+          resolveQuestionMasteryOptions(q, mod)
+        );
+      }
+      questionOutcomes.push({ type: q.type, tags: q.tags || [], correct: isCorrect });
+      const ls = lessonStats[q.lesson_id] || {
+        lessonId: q.lesson_id,
+        lessonTitle: q.lessonTitle,
+        unitTitle: q.unitTitle,
+        correct: 0,
+        total: 0
+      };
+      ls.total += 1;
+      if (isCorrect) ls.correct += 1;
+      lessonStats[q.lesson_id] = ls;
+      if (isCorrect) {
+        combo += 1;
+        if (combo > maxCombo) maxCombo = combo;
+        correctCount += 1;
+        const val = getReviewValue(startSnapshot[q.id]);
+        const mult = getComboMultiplier(combo);
+        const diffMult = getDifficultyXpMultiplier(q.difficulty);
+        lastEarnedXp = Math.max(4, Math.round(10 * val.mult * mult * diffMult));
+        totalXp += lastEarnedXp;
+        justShined = true;
+        soundEngine.playCorrect(combo);
+        if (isComboMilestone(combo)) {
+          soundEngine.playComboMilestone(combo);
+          celebrate.combo(combo);
+          showComboToast(comboMilestoneLabel(combo));
+        }
+      } else {
+        combo = 0;
+        lastEarnedXp = 0;
+        justShined = false;
+        missedQuestions.push(q);
+        if (!masteryChallenge && !blitzSeconds && (learnMode || !requeuedIds.has(q.id))) {
+          requeuedIds.add(q.id);
+          activeQuestions.push(q);
+        }
+        if (unsure) soundEngine.playUnsure();
+        else soundEngine.playWrong();
+      }
+      render3();
+      if (isCorrect && lastEarnedXp > 0 && !zenMode) {
+        showFloatingXp(root.querySelector("[data-xp-pill]"), lastEarnedXp);
+      }
+    };
+    const handleUndoCheck = () => {
+      const q = activeQuestions[idx];
+      if (!q || !checked || !prevStateBeforeCheck) return;
+      if (prevStateBeforeCheck.prevProg === void 0) delete progressUpdates[q.id];
+      else progressUpdates[q.id] = prevStateBeforeCheck.prevProg;
+      combo = prevStateBeforeCheck.combo;
+      maxCombo = prevStateBeforeCheck.maxCombo;
+      totalXp = prevStateBeforeCheck.totalXp;
+      correctCount = prevStateBeforeCheck.correctCount;
+      missedQuestions.length = prevStateBeforeCheck.missedLen;
+      questionOutcomes.length = prevStateBeforeCheck.outcomesLen;
+      if (!isCorrect && activeQuestions.length > idx + 1 && activeQuestions[activeQuestions.length - 1]?.id === q.id) {
+        activeQuestions.pop();
+      }
+      checked = false;
+      isCorrect = false;
+      wasUnsure = false;
+      markedGuess = false;
+      markedEasy = false;
+      overriddenCorrect = false;
+      lastEarnedXp = 0;
+      prevStateBeforeCheck = null;
+      render3();
+    };
+    const handleMarkEasy = () => {
+      const q = activeQuestions[idx];
+      if (!q || !checked || !isCorrect || markedEasy) return;
+      markedEasy = true;
+      markedGuess = false;
+      if (!q.synthesized) {
+        const prev = prevStateBeforeCheck?.prevProg ?? progressMap[q.id];
+        progressUpdates[q.id] = computeSm2Next(
+          prev,
+          q.id,
+          "question",
+          4,
+          /* @__PURE__ */ new Date(),
+          resolveQuestionMasteryOptions(q, mod)
+        );
+      }
+      render3();
+    };
+    const handleOverrideCorrect = () => {
+      const q = activeQuestions[idx];
+      if (!q || !checked || isCorrect || overriddenCorrect) return;
+      overriddenCorrect = true;
+      isCorrect = true;
+      correctCount += 1;
+      combo += 1;
+      if (combo > maxCombo) maxCombo = combo;
+      if (!q.synthesized) {
+        const prev = prevStateBeforeCheck?.prevProg ?? progressMap[q.id];
+        progressUpdates[q.id] = computeSm2Next(
+          prev,
+          q.id,
+          "question",
+          3,
+          /* @__PURE__ */ new Date(),
+          resolveQuestionMasteryOptions(q, mod)
+        );
+      }
+      if (questionOutcomes.length > 0) questionOutcomes[questionOutcomes.length - 1].correct = true;
+      soundEngine.playCorrect(combo);
+      render3();
+    };
+    const handleMarkGuess = () => {
+      const q = activeQuestions[idx];
+      if (!q || !checked || !isCorrect || markedGuess) return;
+      markedGuess = true;
+      if (!q.synthesized) {
+        const prev = progressMap[q.id];
+        progressUpdates[q.id] = computeGuessNext(prev, q.id, "question");
+      }
+      render3();
+    };
+    const onKeyDown = (e) => {
+      if (!root.isConnected) {
+        document.removeEventListener("keydown", onKeyDown);
+        return;
+      }
+      const tag = e.target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (finished) return;
+      const q = activeQuestions[idx];
+      if (!q) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && checked) {
+        e.preventDefault();
+        handleUndoCheck();
+        return;
+      }
+      if (!masteryChallenge && (e.key === "n" || e.key === "N")) {
+        const notes = lessonNotesById?.[q.lesson_id];
+        if (notes && (notes.summary_md?.trim() || (notes.glossary?.length ?? 0) > 0)) {
+          showNotes = !showNotes;
+          render3();
+          return;
+        }
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (!checked && isAnswerComplete(q, currentAnswer)) handleCheck(false);
+        else if (checked) void advance();
+        return;
+      }
+      if (!masteryChallenge && !checked && (e.key === "h" || e.key === "H") && q.payload.hint) {
+        showHint = !showHint;
+        render3();
+        return;
+      }
+      if (!checked && (q.type === "mcq" || q.type === "predict_output" || q.type === "code_review")) {
+        const n = Number(e.key);
+        const optsLen = q.payload.options.length;
+        if (n >= 1 && n <= optsLen) {
+          soundEngine.playSelect();
+          currentAnswer = { kind: "option", index: n - 1 };
+          render3();
+        }
+      }
+      if (!checked && q.type === "multi_mcq") {
+        const n = Number(e.key);
+        const optsLen = q.payload.options.length;
+        if (n >= 1 && n <= optsLen) {
+          const cur = currentAnswer?.kind === "multi_option" ? currentAnswer.indices : [];
+          const set = new Set(cur);
+          if (set.has(n - 1)) set.delete(n - 1);
+          else set.add(n - 1);
+          soundEngine.playSelect();
+          currentAnswer = { kind: "multi_option", indices: Array.from(set).sort((a2, b) => a2 - b) };
+          render3();
+        }
+      }
+      if (!checked && q.type === "true_false") {
+        if (e.key === "1") {
+          soundEngine.playSelect();
+          currentAnswer = { kind: "bool", value: true };
+          render3();
+        } else if (e.key === "2") {
+          soundEngine.playSelect();
+          currentAnswer = { kind: "bool", value: false };
+          render3();
+        }
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    const render3 = () => {
+      if (finished) {
+        const accuracy = activeQuestions.length > 0 ? Math.round(correctCount / activeQuestions.length * 100) : 0;
+        const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+        const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+        const leveledUp = levelAfter > levelBefore;
+        const hitDailyGoal = Boolean(profileBefore) && profileBefore.xp_today < profileBefore.daily_xp_goal && profileBefore.xp_today + totalXp >= profileBefore.daily_xp_goal;
+        const breakdown = Object.values(lessonStats).sort(
+          (a2, b) => a2.correct / Math.max(1, a2.total) - b.correct / Math.max(1, b.total)
+        );
+        root.innerHTML = `
+        <div class="study-session-shell">
+          <div class="study-complete-card taro-card animate-pop-in">
+            ${masteryChallenge ? challengePassed ? `<div class="study-celebration-pill is-mastery">Mastery Test passed! ${escapeHtml(masteryChallenge.label)} is now Mastered (+40 XP)</div>` : `<div class="study-celebration-pill is-warn">Scored ${accuracy}% (need ${masteryChallenge.passPct}% to crown). Your progress was still saved.</div>` : ""}
+            ${leveledUp ? `<div class="study-celebration-pill is-level">Level up! You're now level ${levelAfter}</div>` : ""}
+            ${hitDailyGoal ? `<div class="study-celebration-pill is-goal">Daily goal hit!</div>` : ""}
+            <div class="study-complete-kicker">${accuracy === 100 ? "Perfect run" : "Session complete"}</div>
+            <h2 class="study-complete-title">${escapeHtml(title)}</h2>
+            <div class="study-stat-row">
+              <div class="study-stat-box study-stat-in" style="animation-delay:0ms"><div class="study-stat-num" data-xp-countup>+0</div><div class="study-stat-label">XP earned</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:90ms"><div class="study-stat-num">${accuracy}%</div><div class="study-stat-label">${correctCount}/${activeQuestions.length} correct</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:180ms"><div class="study-stat-num">${maxCombo}x</div><div class="study-stat-label">Best combo</div></div>
+            </div>
+            ${tierUps.length > 0 ? `<div class="study-tierup-box animate-pop-in">
+                    <div class="study-tierup-head">${tierUps.length === 1 ? "Lesson levelled up" : `${tierUps.length} lessons levelled up`}</div>
+                    ${tierUps.slice(0, 4).map(
+          (u) => `<div class="study-tierup-row">
+                          <span>${escapeHtml(u.lessonTitle)}</span>
+                          <span>${TIER_LABELS[u.from]} → <strong>${TIER_LABELS[u.to]}</strong></span>
+                        </div>`
+        ).join("")}
+                  </div>` : ""}
+            ${breakdown.length > 1 ? `<div class="study-breakdown-box">
+                    <div class="study-section-label">By topic, weakest first</div>
+                    ${breakdown.map((b) => {
+          const bpct = Math.round(b.correct / Math.max(1, b.total) * 100);
+          const barColor = bpct >= 80 ? "#1FBB74" : bpct >= 50 ? "#FFB700" : "#FA5130";
+          return `<div class="study-breakdown-row">
+                          <div class="study-breakdown-info">
+                            <div class="study-breakdown-unit taro-muted">${escapeHtml(b.unitTitle)}</div>
+                            <div class="study-breakdown-title">${escapeHtml(b.lessonTitle)}</div>
+                            <div class="study-progress-track"><div class="study-progress-fill" style="width:${bpct}%;background:${barColor}"></div></div>
+                          </div>
+                          <span class="study-breakdown-pct" style="color:${barColor}">${b.correct}/${b.total} (${bpct}%)</span>
+                        </div>`;
+        }).join("")}
+                  </div>` : ""}
+            ${missedQuestions.length > 0 ? `<div class="study-missed-box">
+                    <div class="study-section-label">Review what you missed (${missedQuestions.length})</div>
+                    ${missedQuestions.map(
+          (mq) => `<div class="study-missed-row">
+                          <div class="study-missed-q">${renderRichHtml(mq.payload.prompt, { inline: true, glossary })}</div>
+                          <div class="study-missed-a"><strong>Answer:</strong> ${escapeHtml(summarizeCorrectAnswer(mq))}</div>
+                        </div>`
+        ).join("")}
+                  </div>` : `<div class="study-perfect-note">Clean run, every answer spot on.</div>`}
+            <div class="study-row-end">
+              ${missedQuestions.length > 0 && !masteryChallenge ? `<button type="button" class="taro-btn" data-retry-missed>Retry missed (${missedQuestions.length})</button>` : ""}
+              ${!masteryChallenge && masteryChallengeHint && !tierUps.some((u) => u.to === "crowned") ? `<button type="button" class="taro-btn study-btn-mastery" data-launch-mastery-hint>${escapeHtml(masteryChallengeHint.label)}</button>` : ""}
+              ${nextLessonHint ? `<button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-next-lesson>${escapeHtml(nextLessonHint.label)}</button>` : ""}
+              <button type="button" class="taro-btn${nextLessonHint ? "" : " taro-btn-primary"}" data-done>${nextLessonHint ? "Done for now" : "Back to module"}</button>
+            </div>
+          </div>
+        </div>
+      `;
+        cancelCountUp = animateCountUp(root.querySelector("[data-xp-countup]"), totalXp);
+        root.querySelector("[data-retry-missed]")?.addEventListener("click", () => startRetryMissed());
+        root.querySelector("[data-launch-mastery-hint]")?.addEventListener("click", () => masteryChallengeHint?.onLaunch());
+        root.querySelector("[data-next-lesson]")?.addEventListener("click", () => nextLessonHint?.onLaunch());
+        root.querySelector("[data-done]")?.addEventListener("click", () => callbacks.onClose());
+        return;
+      }
+      const q = activeQuestions[idx];
+      const pct = Math.round((idx + (checked ? 1 : 0)) / Math.max(1, activeQuestions.length) * 100);
+      const val = getReviewValue(startSnapshot[q.id]);
+      const canCheck = isAnswerComplete(q, currentAnswer);
+      const currentNotes = lessonNotesById?.[q.lesson_id];
+      const hasNotes = !masteryChallenge && Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
+      const maxMistakes = masteryChallenge ? Math.floor(activeQuestions.length * (1 - masteryChallenge.passPct / 100)) : 0;
+      const mistakesLeft = Math.max(0, maxMistakes - missedQuestions.length);
+      const diffLabel = q.difficulty === "easy" ? "Easy" : q.difficulty === "hard" ? "Hard" : "Medium";
+      const diffClass = q.difficulty === "easy" ? "is-good" : q.difficulty === "hard" ? "is-warn" : "";
+      const isRetrySlot = requeuedIds.has(q.id) && idx >= opts.questions.length;
+      const solutionSteps = Array.isArray(q.payload.solution_steps) ? q.payload.solution_steps : [];
+      const followupPrompt = q.payload.followup_prompt;
+      const followupAnswer = q.payload.followup_answer;
+      root.innerHTML = `
+      <div class="study-session-shell${zenMode ? " is-zen" : ""}">
+        <div class="study-session-topbar">
+          <button type="button" class="taro-btn" data-exit>Close</button>
+          <div class="study-progress-track"><div class="study-progress-fill${justShined ? " study-bar-shine" : ""}" style="width:${pct}%"></div></div>
+          <div class="study-session-counters">
+            ${blitzLeft > 0 ? `<span class="study-pill is-mastery-pill" data-blitz-timer>⚡ ${formatSeconds(blitzLeft)}</span>` : ""}
+            ${masteryChallenge ? `<span class="study-pill is-mastery-pill" title="Score at least ${masteryChallenge.passPct}% to master">Mastery Test · ${mistakesLeft === 0 ? "No mistakes left" : `${mistakesLeft} mistake${mistakesLeft === 1 ? "" : "s"} left`}</span>` : ""}
+            ${hasNotes ? `<button type="button" class="taro-btn${showNotes ? " taro-btn-primary" : ""}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>` : ""}
+            <button type="button" class="taro-btn${focusRunning ? " taro-btn-primary" : ""}" data-focus-pill title="Toggle focus timer (logs study minutes)">${focusRunning || focusSec > 0 ? `⏱ ${formatSeconds(focusSec)}` : "⏱"}</button>
+            <button type="button" class="taro-btn${zenMode ? " taro-btn-primary" : ""}" data-toggle-zen title="Toggle distraction-free Zen mode">Zen</button>
+            <span class="study-pill">${idx + 1}/${activeQuestions.length}</span>
+            ${!zenMode && combo >= 2 ? `<span class="study-pill is-combo">${combo}x combo</span>` : ""}
+            ${!zenMode ? `<span class="study-pill" data-xp-pill>+${totalXp} XP</span>` : ""}
+          </div>
+        </div>
+        ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ""}
+        <div class="study-session-card taro-card">
+          <div class="study-q-meta">
+            <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type.replace("_", " "))}</span>
+            <span class="study-badge ${diffClass}">${diffLabel}</span>
+            ${isRetrySlot ? `<span class="study-badge is-warn">Retry</span>` : ""}
+            <span class="taro-muted">${escapeHtml(q.unitTitle)} / ${escapeHtml(q.lessonTitle)}</span>
+            ${!masteryChallenge && !zenMode && val.label ? `<span class="study-badge is-warn">${escapeHtml(val.label)}</span>` : ""}
+          </div>
+          <div class="study-q-body"></div>
+          ${!masteryChallenge && q.payload.hint && !checked ? `<div class="study-hint-wrap">
+                  <button type="button" class="study-ghost-btn" data-hint>${showHint ? "Hide hint" : "Show hint (H)"}</button>
+                  ${showHint ? `<div class="study-hint-box">${renderRichHtml(q.payload.hint, { inline: true, glossary })}</div>` : ""}
+                </div>` : ""}
+          ${checked ? `<div class="study-feedback-box ${isCorrect ? "is-correct study-correct-pop" : "is-wrong"}">
+                  <div class="study-feedback-head">
+                    <strong>${isCorrect ? markedGuess ? "Scheduled back in 6 hours" : markedEasy ? "Marked Too Easy (accelerated mastery)" : overriddenCorrect ? "Accepted as correct" : zenMode ? "Correct" : `Correct (+${lastEarnedXp} XP)` : wasUnsure ? "Revealed (re-queued for review)" : "Not quite"}</strong>
+                    <div class="study-btn-group">
+                      ${isCorrect && !markedEasy && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-mark-easy>Too easy</button>` : ""}
+                      ${isCorrect && !markedGuess && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-guess>That was a guess</button>` : ""}
+                      ${!isCorrect && (q.type === "short_answer" || q.type === "kata") && !wasUnsure ? `<button type="button" class="study-ghost-btn" data-override-ok>${q.type === "kata" ? "My solution matches" : "I was right"}</button>` : ""}
+                      <button type="button" class="study-ghost-btn" data-undo-check title="Undo (Ctrl+Z)">Undo</button>
+                      ${canEdit && callbacks.onQuickEditQuestion && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-quick-edit>Edit</button>` : ""}
+                    </div>
+                  </div>
+                  ${!isCorrect ? `<div class="study-feedback-answer"><strong>Answer:</strong> ${escapeHtml(summarizeCorrectAnswer(q))}</div>` : ""}
+                  <div class="study-feedback-expl">${renderRichHtml(q.payload.explanation || "", { inline: false, glossary })}</div>
+                  ${solutionSteps.length > 0 ? `<div class="study-steps-box">
+                          <div class="study-steps-head">
+                            <strong>Worked solution (${Math.min(revealedSolutionSteps, solutionSteps.length)}/${solutionSteps.length})</strong>
+                            ${revealedSolutionSteps < solutionSteps.length ? `<button type="button" class="study-ghost-btn" data-reveal-step>Reveal next step</button>` : ""}
+                          </div>
+                          ${revealedSolutionSteps > 0 ? `<ol class="study-steps-list">${solutionSteps.slice(0, revealedSolutionSteps).map((st2) => `<li>${renderRichHtml(st2, { inline: true, glossary })}</li>`).join("")}</ol>` : ""}
+                        </div>` : ""}
+                  ${isCorrect && followupPrompt ? `<div class="study-followup-box">
+                          <div><strong>Go deeper:</strong> ${renderRichHtml(followupPrompt, { inline: true, glossary })}</div>
+                          ${followupAnswer ? showFollowupAnswer ? `<div class="study-followup-ans">${renderRichHtml(followupAnswer, { inline: false, glossary })}</div>` : `<button type="button" class="study-ghost-btn" data-show-followup style="margin-top:4px">Reveal answer</button>` : ""}
+                        </div>` : ""}
+                </div>` : ""}
+          <div class="study-meta-mount"></div>
+          <div class="study-session-footer">
+            ${!checked ? `<button type="button" class="taro-btn" data-unsure>Not sure</button>
+                   <button type="button" class="taro-btn taro-btn-primary" data-check ${canCheck ? "" : "disabled"}>Check answer</button>` : `<span></span>
+                   <button type="button" class="taro-btn taro-btn-primary" data-next>${idx + 1 >= activeQuestions.length ? "Finish session" : "Continue"}</button>`}
+          </div>
+        </div>
+      </div>
+    `;
+      const bodyMount = root.querySelector(".study-q-body");
+      renderQuestionInteractive(bodyMount, q, currentAnswer, glossary, {
+        locked: checked,
+        showTruth: checked,
+        onChange: (next) => {
+          currentAnswer = next;
+          render3();
+        }
+      });
+      if (!q.synthesized) {
+        const metaMount = root.querySelector(".study-meta-mount");
+        metaMount.appendChild(
+          renderBookmarkAndNoteStrip(
+            q.id,
+            "question",
+            progressMap,
+            callbacks.onUpdateItemMeta,
+            render3,
+            q.payload.prompt
+          )
+        );
+      }
+      root.querySelector("[data-exit]")?.addEventListener("click", () => {
+        stopTimers();
+        callbacks.onClose();
+      });
+      root.querySelector("[data-focus-pill]")?.addEventListener("click", toggleFocusTimer);
+      root.querySelector("[data-toggle-zen]")?.addEventListener("click", () => {
+        zenMode = !zenMode;
+        render3();
+      });
+      root.querySelector("[data-toggle-notes]")?.addEventListener("click", () => {
+        showNotes = !showNotes;
+        render3();
+      });
+      root.querySelector("[data-close-notes]")?.addEventListener("click", () => {
+        showNotes = false;
+        render3();
+      });
+      root.querySelector("[data-hint]")?.addEventListener("click", () => {
+        showHint = !showHint;
+        render3();
+      });
+      root.querySelector("[data-unsure]")?.addEventListener("click", () => handleCheck(true));
+      root.querySelector("[data-check]")?.addEventListener("click", () => handleCheck(false));
+      root.querySelector("[data-guess]")?.addEventListener("click", () => handleMarkGuess());
+      root.querySelector("[data-mark-easy]")?.addEventListener("click", () => handleMarkEasy());
+      root.querySelector("[data-override-ok]")?.addEventListener("click", () => handleOverrideCorrect());
+      root.querySelector("[data-undo-check]")?.addEventListener("click", () => handleUndoCheck());
+      root.querySelector("[data-quick-edit]")?.addEventListener("click", () => {
+        stopTimers();
+        callbacks.onQuickEditQuestion?.(q.unitId, q.lesson_id);
+      });
+      root.querySelector("[data-reveal-step]")?.addEventListener("click", () => {
+        revealedSolutionSteps += 1;
+        render3();
+      });
+      root.querySelector("[data-show-followup]")?.addEventListener("click", () => {
+        showFollowupAnswer = true;
+        render3();
+      });
+      root.querySelector("[data-next]")?.addEventListener("click", () => void advance());
+    };
+    render3();
+    return () => {
+      stopTimers();
+      document.removeEventListener("keydown", onKeyDown);
+      if (cancelCountUp) cancelCountUp();
+    };
+  }
+  function renderFlashcardSession(root, opts) {
+    const { title, progressMap, glossary, lessonNotesById, mod, profileBefore, nextLessonHint, callbacks } = opts;
+    let activeCards = [...opts.cards];
+    const tiersBefore = snapshotLessonTiers(
+      mod,
+      activeCards.map((c2) => c2.lesson_id),
+      progressMap
+    );
+    let idx = 0;
+    let flipped = false;
+    let showHint = false;
+    let showNotes = false;
+    let typeMode = false;
+    let typedAnswer = "";
+    let zenMode = false;
+    let totalXp = 0;
+    let goodCount = 0;
+    let combo = 0;
+    let maxCombo = 0;
+    let finished = false;
+    let progressUpdates = {};
+    let againCards = [];
+    let lessonStats = {};
+    let tierUps = [];
+    let cancelCountUp = null;
+    let swipeLocked = false;
+    let lastCardUndo = null;
+    const startRetryAgain = () => {
+      if (againCards.length === 0) return;
+      if (cancelCountUp) {
+        cancelCountUp();
+        cancelCountUp = null;
+      }
+      activeCards = [...againCards];
+      idx = 0;
+      flipped = false;
+      showHint = false;
+      showNotes = false;
+      totalXp = 0;
+      goodCount = 0;
+      combo = 0;
+      maxCombo = 0;
+      finished = false;
+      progressUpdates = {};
+      againCards = [];
+      lessonStats = {};
+      tierUps = [];
+      render3();
+    };
+    const doFlip = () => {
+      if (flipped) return;
+      soundEngine.playFlip();
+      flipped = true;
+      const inner2 = root.querySelector(".study-card-inner");
+      if (inner2) {
+        inner2.classList.add("is-flipped");
+        window.setTimeout(() => render3(), 240);
+      } else {
+        render3();
+      }
+    };
+    const rate = async (rating) => {
+      const card = activeCards[idx];
+      if (!card) return;
+      lastCardUndo = {
+        idx,
+        cardId: card.id,
+        prevProg: progressUpdates[card.id],
+        totalXp,
+        goodCount,
+        combo,
+        maxCombo,
+        againLen: againCards.length
+      };
+      const prev = progressUpdates[card.id] ?? progressMap[card.id];
+      progressUpdates[card.id] = computeSm2Next(
+        prev,
+        card.id,
+        "flashcard",
+        rating,
+        /* @__PURE__ */ new Date(),
+        resolveFlashcardMasteryOptions(card.lesson_id, mod)
+      );
+      const xp = rating === 1 ? 2 : rating === 2 ? 6 : rating === 3 ? 10 : 12;
+      totalXp += xp;
+      const ls = lessonStats[card.lesson_id] || {
+        lessonId: card.lesson_id,
+        lessonTitle: card.lessonTitle,
+        unitTitle: card.unitTitle,
+        correct: 0,
+        total: 0
+      };
+      ls.total += 1;
+      if (rating >= 2) ls.correct += 1;
+      lessonStats[card.lesson_id] = ls;
+      if (rating >= 2) {
+        goodCount += 1;
+        combo += 1;
+        if (combo > maxCombo) maxCombo = combo;
+        soundEngine.playCorrect(combo);
+        if (isComboMilestone(combo)) {
+          soundEngine.playComboMilestone(combo);
+          celebrate.combo(combo);
+          showComboToast(comboMilestoneLabel(combo));
+        }
+      } else {
+        combo = 0;
+        againCards.push(card);
+        soundEngine.playWrong();
+      }
+      if (idx + 1 >= activeCards.length) {
+        finished = true;
+        const perfect = goodCount === activeCards.length && activeCards.length > 0;
+        await callbacks.onRecordReview({
+          progressUpdates,
+          xpEarned: totalXp,
+          answeredCount: activeCards.length,
+          correctCount: goodCount,
+          sessionCompleted: true,
+          maxCombo
+        });
+        const mergedAfter = { ...progressMap, ...progressUpdates };
+        tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
+        const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+        const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+        if (levelAfter > levelBefore) {
+          soundEngine.playLevelUp();
+          celebrate.levelUp();
+        } else {
+          soundEngine.playSessionComplete(perfect);
+          celebrate.session(perfect);
+        }
+        if (tierUps.length > 0) {
+          window.setTimeout(() => soundEngine.playTierUp(), 900);
+        }
+        render3();
+        return;
+      }
+      idx += 1;
+      flipped = false;
+      showHint = false;
+      showNotes = false;
+      typedAnswer = "";
+      render3();
+      if (!zenMode) showFloatingXp(root.querySelector("[data-xp-pill]"), xp);
+    };
+    const undoLastRating = () => {
+      if (!lastCardUndo || finished) return;
+      const u = lastCardUndo;
+      if (u.prevProg === void 0) delete progressUpdates[u.cardId];
+      else progressUpdates[u.cardId] = u.prevProg;
+      idx = u.idx;
+      totalXp = u.totalXp;
+      goodCount = u.goodCount;
+      combo = u.combo;
+      maxCombo = u.maxCombo;
+      againCards.length = u.againLen;
+      flipped = true;
+      lastCardUndo = null;
+      render3();
+    };
+    const onKeyDown = (e) => {
+      if (!root.isConnected) {
+        document.removeEventListener("keydown", onKeyDown);
+        return;
+      }
+      const tag = e.target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") {
+        if (e.key === "Enter" && !flipped) {
+          e.preventDefault();
+          doFlip();
+        }
+        return;
+      }
+      if (finished || swipeLocked) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && lastCardUndo) {
+        e.preventDefault();
+        undoLastRating();
+        return;
+      }
+      const card = activeCards[idx];
+      if (card && (e.key === "n" || e.key === "N")) {
+        const notes = lessonNotesById?.[card.lesson_id];
+        if (notes && (notes.summary_md?.trim() || (notes.glossary?.length ?? 0) > 0)) {
+          showNotes = !showNotes;
+          render3();
+          return;
+        }
+      }
+      if (!flipped && (e.key === "h" || e.key === "H") && card?.hint) {
+        showHint = !showHint;
+        render3();
+        return;
+      }
+      if (e.key === " " || e.key === "Enter") {
+        if (!flipped) {
+          e.preventDefault();
+          doFlip();
+        }
+        return;
+      }
+      if (flipped && ["1", "2", "3", "4"].includes(e.key)) {
+        e.preventDefault();
+        void rate(Number(e.key));
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    const render3 = () => {
+      if (finished) {
+        const pct2 = activeCards.length > 0 ? Math.round(goodCount / activeCards.length * 100) : 0;
+        const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+        const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+        const leveledUp = levelAfter > levelBefore;
+        const hitDailyGoal = Boolean(profileBefore) && profileBefore.xp_today < profileBefore.daily_xp_goal && profileBefore.xp_today + totalXp >= profileBefore.daily_xp_goal;
+        const breakdown = Object.values(lessonStats).sort(
+          (a2, b) => a2.correct / Math.max(1, a2.total) - b.correct / Math.max(1, b.total)
+        );
+        root.innerHTML = `
+        <div class="study-session-shell">
+          <div class="study-complete-card taro-card animate-pop-in">
+            ${leveledUp ? `<div class="study-celebration-pill is-level">Level up! You're now level ${levelAfter}</div>` : ""}
+            ${hitDailyGoal ? `<div class="study-celebration-pill is-goal">Daily goal hit!</div>` : ""}
+            <div class="study-complete-kicker">${pct2 === 100 ? "Perfect deck" : "Deck complete"}</div>
+            <h2 class="study-complete-title">${escapeHtml(title)}</h2>
+            <div class="study-stat-row">
+              <div class="study-stat-box study-stat-in" style="animation-delay:0ms"><div class="study-stat-num" data-xp-countup>+0</div><div class="study-stat-label">XP earned</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:90ms"><div class="study-stat-num">${pct2}%</div><div class="study-stat-label">${goodCount}/${activeCards.length} recalled</div></div>
+              <div class="study-stat-box study-stat-in" style="animation-delay:180ms"><div class="study-stat-num">${maxCombo}x</div><div class="study-stat-label">Best streak</div></div>
+            </div>
+            ${tierUps.length > 0 ? `<div class="study-tierup-box animate-pop-in">
+                    <div class="study-tierup-head">${tierUps.length === 1 ? "Lesson levelled up" : `${tierUps.length} lessons levelled up`}</div>
+                    ${tierUps.slice(0, 4).map(
+          (u) => `<div class="study-tierup-row">
+                          <span>${escapeHtml(u.lessonTitle)}</span>
+                          <span>${TIER_LABELS[u.from]} → <strong>${TIER_LABELS[u.to]}</strong></span>
+                        </div>`
+        ).join("")}
+                  </div>` : ""}
+            ${breakdown.length > 1 ? `<div class="study-breakdown-box">
+                    <div class="study-section-label">By topic, weakest first</div>
+                    ${breakdown.map((b) => {
+          const bpct = Math.round(b.correct / Math.max(1, b.total) * 100);
+          const barColor = bpct >= 80 ? "#1FBB74" : bpct >= 50 ? "#FFB700" : "#FA5130";
+          return `<div class="study-breakdown-row">
+                          <div class="study-breakdown-info">
+                            <div class="study-breakdown-unit taro-muted">${escapeHtml(b.unitTitle)}</div>
+                            <div class="study-breakdown-title">${escapeHtml(b.lessonTitle)}</div>
+                            <div class="study-progress-track"><div class="study-progress-fill" style="width:${bpct}%;background:${barColor}"></div></div>
+                          </div>
+                          <span class="study-breakdown-pct" style="color:${barColor}">${b.correct}/${b.total} (${bpct}%)</span>
+                        </div>`;
+        }).join("")}
+                  </div>` : ""}
+            <div class="study-row-end">
+              ${againCards.length > 0 ? `<button type="button" class="taro-btn" data-retry-again>Retry missed (${againCards.length})</button>` : ""}
+              ${nextLessonHint ? `<button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-next-lesson>${escapeHtml(nextLessonHint.label)}</button>` : ""}
+              <button type="button" class="taro-btn${nextLessonHint ? "" : " taro-btn-primary"}" data-done>${nextLessonHint ? "Done for now" : "Back to module"}</button>
+            </div>
+          </div>
+        </div>
+      `;
+        cancelCountUp = animateCountUp(root.querySelector("[data-xp-countup]"), totalXp);
+        root.querySelector("[data-retry-again]")?.addEventListener("click", () => startRetryAgain());
+        root.querySelector("[data-next-lesson]")?.addEventListener("click", () => nextLessonHint?.onLaunch());
+        root.querySelector("[data-done]")?.addEventListener("click", () => callbacks.onClose());
+        return;
+      }
+      const card = activeCards[idx];
+      const prog = progressUpdates[card.id] ?? progressMap[card.id];
+      const pct = Math.round((idx + (flipped ? 0.5 : 0)) / Math.max(1, activeCards.length) * 100);
+      const currentNotes = lessonNotesById?.[card.lesson_id];
+      const hasNotes = Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
+      const cloze = parseFlashcardCloze(card.front);
+      const frontMarkdown = cloze.hasCloze ? cloze.promptHtmlText : card.front;
+      const backMarkdown = cloze.hasCloze ? `${cloze.answerHtmlText}${card.back && card.back.trim() !== cloze.blanks.join(", ") ? `
+
+${card.back}` : ""}` : card.back;
+      root.innerHTML = `
+      <div class="study-session-shell${zenMode ? " is-zen" : ""}">
+        <div class="study-session-topbar">
+          <button type="button" class="taro-btn" data-exit>Close</button>
+          <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
+          <div class="study-session-counters">
+            ${lastCardUndo ? `<button type="button" class="taro-btn" data-fc-undo title="Undo last rating (Ctrl+Z)">Undo</button>` : ""}
+            <button type="button" class="taro-btn${typeMode ? " taro-btn-primary" : ""}" data-fc-type-toggle title="Type your answer before flipping">Type</button>
+            <button type="button" class="taro-btn${zenMode ? " taro-btn-primary" : ""}" data-fc-zen title="Toggle Zen mode">Zen</button>
+            ${hasNotes ? `<button type="button" class="taro-btn${showNotes ? " taro-btn-primary" : ""}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>` : ""}
+            <span class="study-pill">${idx + 1}/${activeCards.length}</span>
+            ${!zenMode && combo >= 2 ? `<span class="study-pill is-combo">${combo}x</span>` : ""}
+            ${!zenMode ? `<span class="study-pill" data-xp-pill>+${totalXp} XP</span>` : ""}
+          </div>
+        </div>
+        ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ""}
+
+        <div class="study-perspective" data-swipe-stage>
+          <div class="study-swipe-stamp" data-swipe-stamp></div>
+          <div class="study-card-inner${flipped ? " is-flipped" : ""}" data-card-inner>
+            <div class="study-card-face study-card-front taro-card" data-flip-surface>
+              <div class="study-q-meta">
+                <span class="study-badge">${cloze.hasCloze ? "Cloze card" : "Flashcard"}</span>
+                <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
+              </div>
+              <div class="study-card-body-center">
+                <div class="study-card-side-label">Front</div>
+                <div class="study-prose study-card-prose">${renderRichHtml(frontMarkdown, { inline: false, glossary })}</div>
+              </div>
+              ${typeMode && !flipped ? `<div style="margin:8px 0">
+                      <input type="text" class="taro-input" placeholder="Type your recall before flipping (Enter to flip)..." value="${escapeHtml(typedAnswer)}" data-fc-typed />
+                    </div>` : ""}
+              ${card.hint ? `<div class="study-hint-wrap">
+                      <button type="button" class="study-ghost-btn" data-hint>${showHint ? "Hide hint" : "Show hint (H)"}</button>
+                      ${showHint ? `<div class="study-hint-box">${renderRichHtml(card.hint, { inline: true, glossary })}</div>` : ""}
+                    </div>` : ""}
+              <div class="study-flip-cta">
+                <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-flip>Flip card (Space)</button>
+              </div>
+            </div>
+
+            <div class="study-card-face study-card-back taro-card">
+              <div class="study-q-meta">
+                <span class="study-badge is-good">Answer</span>
+                <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
+              </div>
+              <div class="study-card-front-recap taro-muted">${renderRichHtml(frontMarkdown, { inline: true, glossary })}</div>
+              ${typeMode && typedAnswer.trim() ? `<div class="study-hint-box" style="margin-bottom:8px"><strong>Your answer:</strong> ${escapeHtml(typedAnswer)}</div>` : ""}
+              <div class="study-card-body-center">
+                <div class="study-prose study-card-prose">${renderRichHtml(backMarkdown, { inline: false, glossary })}</div>
+              </div>
+              <div class="study-swipe-hint taro-muted">Swipe: ← Again · ↓ Hard · → Good · ↑ Easy</div>
+            </div>
+          </div>
+        </div>
+
+        ${flipped ? `<div class="study-srs-grid animate-pop-in">
+                <button type="button" class="study-srs-btn is-again study-btn-pop" data-rate="1"><span>1 · Again</span><small>${formatIntervalPreview(prog, 1)}</small></button>
+                <button type="button" class="study-srs-btn is-hard study-btn-pop" data-rate="2"><span>2 · Hard</span><small>${formatIntervalPreview(prog, 2)}</small></button>
+                <button type="button" class="study-srs-btn is-good study-btn-pop" data-rate="3"><span>3 · Good</span><small>${formatIntervalPreview(prog, 3)}</small></button>
+                <button type="button" class="study-srs-btn is-easy study-btn-pop" data-rate="4"><span>4 · Easy</span><small>${formatIntervalPreview(prog, 4)}</small></button>
+              </div>` : ""}
+        <div class="study-meta-mount"></div>
+      </div>
+    `;
+      root.querySelector(".study-meta-mount")?.appendChild(
+        renderBookmarkAndNoteStrip(
+          card.id,
+          "flashcard",
+          progressMap,
+          callbacks.onUpdateItemMeta,
+          render3,
+          flipped ? card.back : card.front
+        )
+      );
+      root.querySelector("[data-exit]")?.addEventListener("click", () => callbacks.onClose());
+      root.querySelector("[data-fc-undo]")?.addEventListener("click", () => undoLastRating());
+      root.querySelector("[data-fc-type-toggle]")?.addEventListener("click", () => {
+        typeMode = !typeMode;
+        render3();
+      });
+      root.querySelector("[data-fc-zen]")?.addEventListener("click", () => {
+        zenMode = !zenMode;
+        render3();
+      });
+      root.querySelector("[data-fc-typed]")?.addEventListener("input", (e) => {
+        typedAnswer = e.target.value;
+      });
+      root.querySelector("[data-toggle-notes]")?.addEventListener("click", () => {
+        showNotes = !showNotes;
+        render3();
+      });
+      root.querySelector("[data-close-notes]")?.addEventListener("click", () => {
+        showNotes = false;
+        render3();
+      });
+      root.querySelector("[data-hint]")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        showHint = !showHint;
+        render3();
+      });
+      root.querySelector("[data-flip]")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        doFlip();
+      });
+      root.querySelector("[data-flip-surface]")?.addEventListener("click", (e) => {
+        if (flipped) return;
+        const target = e.target;
+        if (target?.closest("button, a, input, textarea, .study-tip-term")) return;
+        doFlip();
+      });
+      root.querySelectorAll("[data-rate]").forEach((btn) => {
+        btn.addEventListener("click", () => void rate(Number(btn.dataset.rate)));
+      });
+      if (flipped) {
+        const stage = root.querySelector("[data-swipe-stage]");
+        const stamp = root.querySelector("[data-swipe-stamp]");
+        if (stage && stamp) {
+          const SWIPE_THRESHOLD = 78;
+          let active = false;
+          let startX = 0;
+          let startY = 0;
+          let dx = 0;
+          let dy = 0;
+          let lockedAxis = "none";
+          stage.addEventListener("touchstart", (e) => {
+            if (swipeLocked || e.touches.length !== 1) return;
+            const t = e.target;
+            if (t?.closest("button, input, textarea, a, .study-tip-term")) return;
+            active = true;
+            lockedAxis = "none";
+            dx = 0;
+            dy = 0;
+            startX = e.touches[0].clientX;
+            startY = e.touches[0].clientY;
+          }, { passive: true });
+          stage.addEventListener("touchmove", (e) => {
+            if (!active || e.touches.length !== 1) return;
+            const rawDx = e.touches[0].clientX - startX;
+            const rawDy = e.touches[0].clientY - startY;
+            if (lockedAxis === "none") {
+              if (Math.hypot(rawDx, rawDy) < 12) return;
+              lockedAxis = Math.abs(rawDx) >= Math.abs(rawDy) ? "x" : "y";
+            }
+            dx = lockedAxis === "x" ? rawDx : rawDx * 0.18;
+            dy = lockedAxis === "y" ? rawDy : rawDy * 0.18;
+            stage.style.transition = "none";
+            stage.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(${dx * 0.035}deg)`;
+            const ratio = Math.min(1, Math.max(Math.abs(dx), Math.abs(dy)) / SWIPE_THRESHOLD);
+            let label = "";
+            let cls = "";
+            if (lockedAxis === "x") {
+              label = dx > 0 ? "GOOD" : "AGAIN";
+              cls = dx > 0 ? "is-good" : "is-again";
+            } else {
+              label = dy < 0 ? "EASY" : "HARD";
+              cls = dy < 0 ? "is-easy" : "is-hard";
+            }
+            stamp.textContent = label;
+            stamp.className = `study-swipe-stamp is-visible ${cls}`;
+            stamp.style.opacity = String(Math.min(1, ratio * 1.15));
+          }, { passive: true });
+          stage.addEventListener("touchend", () => {
+            if (!active) return;
+            active = false;
+            let chosen = null;
+            let flyX = 0;
+            let flyY = 0;
+            if (lockedAxis === "x" && Math.abs(dx) >= SWIPE_THRESHOLD) {
+              chosen = dx > 0 ? 3 : 1;
+              flyX = dx > 0 ? 340 : -340;
+            } else if (lockedAxis === "y" && Math.abs(dy) >= SWIPE_THRESHOLD) {
+              chosen = dy < 0 ? 4 : 2;
+              flyY = dy < 0 ? -300 : 300;
+            }
+            stage.style.transition = "transform 160ms ease-out";
+            if (chosen) {
+              swipeLocked = true;
+              stage.style.transform = `translate3d(${flyX}px, ${flyY}px, 0) rotate(${flyX * 0.04}deg)`;
+              const ratingToApply = chosen;
+              window.setTimeout(() => {
+                swipeLocked = false;
+                void rate(ratingToApply);
+              }, 150);
+            } else {
+              stage.style.transform = "";
+              stamp.className = "study-swipe-stamp";
+              stamp.style.opacity = "0";
+            }
+          });
+        }
+      }
+    };
+    render3();
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      if (cancelCountUp) cancelCountUp();
+    };
+  }
+  function renderMockExamSession(root, opts) {
+    const { taro, title, allQuestions, progressMap, glossary, mod, callbacks } = opts;
+    let phase = "setup";
+    let desiredCount = Math.min(15, allQuestions.length);
+    let desiredMinutes = Math.max(5, Math.min(60, Math.round(desiredCount * 1.2)));
+    let examQuestions = [];
+    let answers = {};
+    let flagged = /* @__PURE__ */ new Set();
+    let idx = 0;
+    let secondsLeft = 0;
+    let timerId = null;
+    let graded = null;
+    const stopTimer = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+    };
+    const finishExam = async () => {
+      stopTimer();
+      graded = gradeMockExam(examQuestions, answers);
+      phase = "results";
+      const progressUpdates = {};
+      for (const row of graded.perQuestion) {
+        if (row.question.synthesized) continue;
+        const prev = progressMap[row.question.id] ?? createEmptyProgress(row.question.id, "question");
+        progressUpdates[row.question.id] = computeSm2Next(
+          prev,
+          row.question.id,
+          "question",
+          row.correct ? 3 : 1,
+          /* @__PURE__ */ new Date(),
+          resolveQuestionMasteryOptions(row.question, mod)
+        );
+      }
+      const xpEarned = Math.max(10, graded.correct * 12 + (graded.passed ? 25 : 0));
+      const durationSec = Math.max(1, desiredMinutes * 60 - secondsLeft);
+      soundEngine.playSessionComplete(graded.pct === 100);
+      await callbacks.onRecordReview({
+        progressUpdates,
+        xpEarned,
+        answeredCount: graded.total,
+        correctCount: graded.correct,
+        sessionCompleted: true,
+        maxCombo: graded.correct,
+        questionOutcomes: graded.perQuestion.map((r) => ({
+          type: r.question.type,
+          tags: r.question.tags || [],
+          correct: r.correct
+        })),
+        examRecord: {
+          id: `exam_${Date.now().toString(36)}`,
+          moduleId: mod?.id || "module",
+          moduleTitle: mod?.title || title,
+          date: (/* @__PURE__ */ new Date()).toISOString(),
+          correct: graded.correct,
+          total: graded.total,
+          pct: graded.pct,
+          passed: graded.passed,
+          durationSec
+        }
+      });
+      render3();
+    };
+    const startExam = () => {
+      examQuestions = shuffle(allQuestions).slice(0, Math.max(1, Math.min(desiredCount, allQuestions.length)));
+      answers = {};
+      for (const q of examQuestions) {
+        const init = createInitialAnswer(q);
+        if (init) answers[q.id] = init;
+      }
+      flagged = /* @__PURE__ */ new Set();
+      idx = 0;
+      secondsLeft = desiredMinutes * 60;
+      phase = "running";
+      stopTimer();
+      timerId = window.setInterval(() => {
+        if (!root.isConnected) {
+          stopTimer();
+          return;
+        }
+        secondsLeft -= 1;
+        const timerEl = root.querySelector("[data-exam-timer]");
+        if (timerEl) {
+          timerEl.textContent = formatSeconds(secondsLeft);
+          if (secondsLeft <= 60) timerEl.classList.add("is-urgent");
+        }
+        if (secondsLeft <= 0) {
+          void finishExam();
+        }
+      }, 1e3);
+      render3();
+    };
+    const render3 = () => {
+      if (phase === "setup") {
+        root.innerHTML = `
+        <div class="study-session-shell">
+          <div class="study-complete-card taro-card">
+            <div class="study-complete-kicker">Timed Mock Exam</div>
+            <h2 class="study-complete-title">${escapeHtml(title)}</h2>
+            <p class="taro-muted">No immediate feedback until you submit. Results update your spaced-repetition schedule and show weak units.</p>
+            <div class="study-form-grid">
+              <label class="study-field">
+                <span>Number of questions (max ${allQuestions.length})</span>
+                <input type="number" class="taro-input" min="1" max="${allQuestions.length}" value="${desiredCount}" data-exam-count />
+              </label>
+              <label class="study-field">
+                <span>Time limit (minutes)</span>
+                <input type="number" class="taro-input" min="1" max="180" value="${desiredMinutes}" data-exam-mins />
+              </label>
+            </div>
+            <div class="study-row-end">
+              <button type="button" class="taro-btn" data-exit>Cancel</button>
+              <button type="button" class="taro-btn taro-btn-primary" data-start>Start timed exam</button>
+            </div>
+          </div>
+        </div>
+      `;
+        root.querySelector("[data-exit]")?.addEventListener("click", () => callbacks.onClose());
+        root.querySelector("[data-start]")?.addEventListener("click", () => {
+          const c2 = Number(root.querySelector("[data-exam-count]")?.value || desiredCount);
+          const m = Number(root.querySelector("[data-exam-mins]")?.value || desiredMinutes);
+          desiredCount = Math.max(1, Math.min(allQuestions.length, Math.round(c2) || 10));
+          desiredMinutes = Math.max(1, Math.min(180, Math.round(m) || 15));
+          startExam();
+        });
+        return;
+      }
+      if (phase === "results" && graded) {
+        root.innerHTML = `
+        <div class="study-session-shell">
+          <div class="study-complete-card taro-card">
+            <div class="study-complete-kicker">Mock exam results</div>
+            <div class="study-exam-grade-row">
+              <h2 class="study-complete-title">${graded.pct}% (${graded.correct}/${graded.total})</h2>
+              <span class="study-badge ${graded.passed ? "is-good" : "is-warn"}">${graded.passed ? "Passed (70%+)" : "Needs review"}</span>
+            </div>
+            <div class="study-section-label">Breakdown by unit</div>
+            <div class="study-unit-breakdown">
+              ${graded.byUnit.map(
+          (u) => `<div class="study-breakdown-row">
+                    <span>${escapeHtml(u.unitTitle)}</span>
+                    <span class="study-breakdown-bar"><span style="width:${u.pct}%"></span></span>
+                    <strong>${u.correct}/${u.total} (${u.pct}%)</strong>
+                  </div>`
+        ).join("")}
+            </div>
+            <div class="study-section-label">Question review</div>
+            <div class="study-exam-review-list">
+              ${graded.perQuestion.map(
+          (row, i2) => `<div class="study-exam-review-item ${row.correct ? "is-correct" : "is-wrong"}">
+                    <div class="study-exam-review-head">
+                      <span><strong>Q${i2 + 1}</strong> · ${escapeHtml(row.question.lessonTitle)}</span>
+                      <span class="study-badge ${row.correct ? "is-good" : "is-danger"}">${row.correct ? "Correct" : "Missed"}</span>
+                    </div>
+                    <div class="study-prose">${renderRichHtml(row.question.payload.prompt, { inline: true, glossary })}</div>
+                    <div class="study-missed-a"><strong>Correct answer:</strong> ${escapeHtml(summarizeCorrectAnswer(row.question))}</div>
+                    <div class="taro-muted">${renderRichHtml(row.question.payload.explanation || "", { inline: true, glossary })}</div>
+                  </div>`
+        ).join("")}
+            </div>
+            <div class="study-row-end">
+              <button type="button" class="taro-btn taro-btn-primary" data-done>Back to module</button>
+            </div>
+          </div>
+        </div>
+      `;
+        root.querySelector("[data-done]")?.addEventListener("click", () => callbacks.onClose());
+        return;
+      }
+      const q = examQuestions[idx];
+      const answeredCount = examQuestions.filter((eq) => isAnswerComplete(eq, answers[eq.id])).length;
+      const isFlagged = flagged.has(q.id);
+      root.innerHTML = `
+      <div class="study-session-shell">
+        <div class="study-session-topbar">
+          <button type="button" class="taro-btn" data-abort>Quit</button>
+          <span class="study-pill ${secondsLeft <= 60 ? "is-urgent" : ""}" data-exam-timer>${formatSeconds(secondsLeft)}</span>
+          <span class="study-pill">${answeredCount}/${examQuestions.length} answered</span>
+          <button type="button" class="taro-btn taro-btn-primary" data-submit-exam>Submit exam</button>
+        </div>
+        <div class="study-exam-nav">
+          ${examQuestions.map((eq, i2) => {
+        const done = isAnswerComplete(eq, answers[eq.id]);
+        const fl = flagged.has(eq.id);
+        let cls = "study-nav-dot";
+        if (i2 === idx) cls += " is-current";
+        if (done) cls += " is-answered";
+        if (fl) cls += " is-flagged";
+        return `<button type="button" class="${cls}" data-jump="${i2}">${i2 + 1}</button>`;
+      }).join("")}
+        </div>
+        <div class="study-session-card taro-card">
+          <div class="study-q-meta">
+            <span class="study-badge">Question ${idx + 1} of ${examQuestions.length}</span>
+            <span class="taro-muted">${escapeHtml(q.unitTitle)} / ${escapeHtml(q.lessonTitle)}</span>
+            <button type="button" class="study-ghost-btn${isFlagged ? " is-starred" : ""}" data-flag>
+              ${isFlagged ? "⚑ Flagged" : "⚐ Flag"}
+            </button>
+          </div>
+          <div class="study-q-body"></div>
+          <div class="study-session-footer">
+            <button type="button" class="taro-btn" data-prev ${idx === 0 ? "disabled" : ""}>Previous</button>
+            <button type="button" class="taro-btn taro-btn-primary" data-next>${idx + 1 >= examQuestions.length ? "Review & submit" : "Next question"}</button>
+          </div>
+        </div>
+      </div>
+    `;
+      const bodyMount = root.querySelector(".study-q-body");
+      renderQuestionInteractive(bodyMount, q, answers[q.id], glossary, {
+        locked: false,
+        showTruth: false,
+        onChange: (next) => {
+          answers[q.id] = next;
+          render3();
+        }
+      });
+      root.querySelector("[data-abort]")?.addEventListener("click", async () => {
+        const ok = await taro.ui.confirm("Leave this mock exam? Unsubmitted answers will be lost.");
+        if (ok) {
+          stopTimer();
+          callbacks.onClose();
+        }
+      });
+      root.querySelector("[data-flag]")?.addEventListener("click", () => {
+        if (flagged.has(q.id)) flagged.delete(q.id);
+        else flagged.add(q.id);
+        render3();
+      });
+      root.querySelectorAll("[data-jump]").forEach((b) => {
+        b.addEventListener("click", () => {
+          idx = Number(b.dataset.jump);
+          render3();
+        });
+      });
+      root.querySelector("[data-prev]")?.addEventListener("click", () => {
+        if (idx > 0) {
+          idx -= 1;
+          render3();
+        }
+      });
+      root.querySelector("[data-next]")?.addEventListener("click", async () => {
+        if (idx + 1 < examQuestions.length) {
+          idx += 1;
+          render3();
+        } else {
+          const unanswered = examQuestions.length - answeredCount;
+          const msg = unanswered > 0 ? `Submit mock exam now? ${unanswered} question${unanswered === 1 ? "" : "s"} left unanswered.` : "Submit mock exam for grading?";
+          if (await taro.ui.confirm(msg)) void finishExam();
+        }
+      });
+      root.querySelector("[data-submit-exam]")?.addEventListener("click", async () => {
+        const unanswered = examQuestions.length - answeredCount;
+        const msg = unanswered > 0 ? `Submit mock exam now? ${unanswered} question${unanswered === 1 ? "" : "s"} left unanswered.` : "Submit mock exam for grading?";
+        if (await taro.ui.confirm(msg)) void finishExam();
+      });
+    };
+    render3();
+    return stopTimer;
+  }
+  function renderFeynmanSession(root, opts) {
+    const { lessons, glossary, onComplete, onClose } = opts;
+    let idx = 0;
+    let draftText = "";
+    let revealed = false;
+    let checkedTerms = /* @__PURE__ */ new Set();
+    let totalCovered = 0;
+    let finished = false;
+    const render3 = () => {
+      if (finished || lessons.length === 0) {
+        root.innerHTML = `
+        <div class="study-session-shell">
+          <div class="study-complete-card taro-card animate-pop-in">
+            <div class="study-complete-kicker">Teach-Back complete</div>
+            <h2 class="study-complete-title">Feynman Session</h2>
+            <p class="taro-muted">Explaining ideas in plain words exposes subtle gaps faster than re-reading. You covered ${totalCovered} key concept${totalCovered === 1 ? "" : "s"}.</p>
+            <div class="study-row-end" style="margin-top:14px">
+              <button type="button" class="taro-btn taro-btn-primary" data-feynman-done>Back to module</button>
+            </div>
+          </div>
+        </div>
+      `;
+        root.querySelector("[data-feynman-done]")?.addEventListener("click", onClose);
+        return;
+      }
+      const entry = lessons[idx];
+      const keyTerms = (entry.lesson.glossary || []).slice(0, 8);
+      const pct = Math.round((idx + (revealed ? 0.5 : 0)) / Math.max(1, lessons.length) * 100);
+      root.innerHTML = `
+      <div class="study-session-shell">
+        <div class="study-session-topbar">
+          <button type="button" class="taro-btn" data-exit>Close</button>
+          <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
+          <span class="study-pill">Feynman · ${idx + 1}/${lessons.length}</span>
+        </div>
+        <div class="study-session-card taro-card">
+          <div class="study-q-meta">
+            <span class="study-badge is-good">Teach-Back</span>
+            <span class="taro-muted">${escapeHtml(entry.unitTitle)}</span>
+          </div>
+          <h3 style="margin:6px 0">${escapeHtml(entry.lesson.title)}</h3>
+          ${entry.lesson.subtitle ? `<p class="taro-muted" style="margin:0 0 10px">${escapeHtml(entry.lesson.subtitle)}</p>` : ""}
+          <p class="taro-muted">Pretend you are teaching this topic to a teammate in plain English. Write down the core mechanism, common pitfalls, and any key rules before comparing.</p>
+          <textarea class="taro-input study-json-area" rows="6" placeholder="Explain ${escapeHtml(entry.lesson.title)} in your own words..." data-feynman-text ${revealed ? "disabled" : ""}>${escapeHtml(draftText)}</textarea>
+          ${!revealed ? `<div class="study-row-end" style="margin-top:12px">
+                  <button type="button" class="taro-btn taro-btn-primary" data-feynman-reveal ${draftText.trim().length < 10 ? "disabled" : ""}>Compare with notes</button>
+                </div>` : `<div class="study-feynman-compare">
+                  ${keyTerms.length > 0 ? `<div class="study-feynman-checklist">
+                          <div class="study-section-label">Tick the key concepts you explained clearly (${checkedTerms.size}/${keyTerms.length})</div>
+                          ${keyTerms.map(
+        (g2, gi) => `<button type="button" class="study-opt-btn${checkedTerms.has(gi) ? " is-selected is-correct" : ""}" data-feynman-term="${gi}">
+                                <span class="study-opt-key">${checkedTerms.has(gi) ? "✓" : gi + 1}</span>
+                                <span class="study-opt-text"><strong>${escapeHtml(g2.term)}</strong>: ${escapeHtml(g2.info)}</span>
+                              </button>`
+      ).join("")}
+                        </div>` : ""}
+                  ${entry.lesson.summary_md?.trim() ? `<div class="study-feynman-notes">
+                          <div class="study-section-label">Reference Cheat Sheet</div>
+                          <div class="study-prose">${renderRichHtml(entry.lesson.summary_md, { inline: false, glossary })}</div>
+                        </div>` : ""}
+                  <div class="study-row-end" style="margin-top:12px">
+                    <button type="button" class="taro-btn taro-btn-primary" data-feynman-next>${idx + 1 >= lessons.length ? "Finish Teach-Back" : "Next topic"}</button>
+                  </div>
+                </div>`}
+        </div>
+      </div>
+    `;
+      root.querySelector("[data-exit]")?.addEventListener("click", onClose);
+      root.querySelector("[data-feynman-text]")?.addEventListener("input", (e) => {
+        draftText = e.target.value;
+        const btn = root.querySelector("[data-feynman-reveal]");
+        if (btn) btn.disabled = draftText.trim().length < 10;
+      });
+      root.querySelector("[data-feynman-reveal]")?.addEventListener("click", () => {
+        revealed = true;
+        soundEngine.playFlip();
+        render3();
+      });
+      root.querySelectorAll("[data-feynman-term]").forEach((b) => {
+        b.addEventListener("click", () => {
+          const gi = Number(b.dataset.feynmanTerm);
+          if (checkedTerms.has(gi)) checkedTerms.delete(gi);
+          else checkedTerms.add(gi);
+          soundEngine.playSelect();
+          render3();
+        });
+      });
+      root.querySelector("[data-feynman-next]")?.addEventListener("click", async () => {
+        totalCovered += Math.max(1, checkedTerms.size);
+        if (idx + 1 >= lessons.length) {
+          finished = true;
+          const xp = Math.max(15, totalCovered * 8);
+          soundEngine.playSessionComplete(true);
+          celebrate.session(true);
+          await onComplete(xp, totalCovered);
+          render3();
+          return;
+        }
+        idx += 1;
+        draftText = "";
+        revealed = false;
+        checkedTerms = /* @__PURE__ */ new Set();
+        render3();
+      });
+    };
+    render3();
+    return () => {
+    };
+  }
+  function renderMatchRaceSession(root, opts) {
+    const { title, bestTimeMs, onComplete, onClose } = opts;
+    const pickedPairs = shuffle(opts.pairs).slice(0, 6);
+    let tiles = shuffle([
+      ...pickedPairs.map((p, i2) => ({ tileId: `a_${i2}`, pairId: p.id, side: "a", text: p.front.slice(0, 95) })),
+      ...pickedPairs.map((p, i2) => ({ tileId: `b_${i2}`, pairId: p.id, side: "b", text: p.back.slice(0, 110) }))
+    ]);
+    let selectedId = null;
+    let wrongIds = /* @__PURE__ */ new Set();
+    const matchedPairIds = /* @__PURE__ */ new Set();
+    let penaltyMs = 0;
+    let mistakes = 0;
+    const startMs = performance.now();
+    let finalMs = 0;
+    let finished = false;
+    const timerId = window.setInterval(() => {
+      if (finished || !root.isConnected) {
+        window.clearInterval(timerId);
+        return;
+      }
+      const el = root.querySelector("[data-race-timer]");
+      if (el) {
+        const sec = ((performance.now() - startMs + penaltyMs) / 1e3).toFixed(1);
+        el.textContent = `${sec}s`;
+      }
+    }, 100);
+    const stopTimer = () => window.clearInterval(timerId);
+    const render3 = () => {
+      if (finished) {
+        const sec = (finalMs / 1e3).toFixed(1);
+        const isNewBest = !bestTimeMs || finalMs < bestTimeMs;
+        root.innerHTML = `
+        <div class="study-session-shell">
+          <div class="study-complete-card taro-card animate-pop-in">
+            ${isNewBest ? `<div class="study-celebration-pill is-mastery">New personal best!</div>` : ""}
+            <div class="study-complete-kicker">Match Race cleared</div>
+            <h2 class="study-complete-title">${escapeHtml(title)}</h2>
+            <div class="study-stat-row">
+              <div class="study-stat-box"><div class="study-stat-num">${sec}s</div><div class="study-stat-label">Final time</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${mistakes}</div><div class="study-stat-label">Mistakes (+${mistakes}s)</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${bestTimeMs ? `${(Math.min(bestTimeMs, finalMs) / 1e3).toFixed(1)}s` : `${sec}s`}</div><div class="study-stat-label">Best time</div></div>
+            </div>
+            <div class="study-row-end" style="margin-top:14px">
+              <button type="button" class="taro-btn taro-btn-primary" data-race-done>Back to module</button>
+            </div>
+          </div>
+        </div>
+      `;
+        root.querySelector("[data-race-done]")?.addEventListener("click", onClose);
+        return;
+      }
+      const elapsedSec = ((performance.now() - startMs + penaltyMs) / 1e3).toFixed(1);
+      root.innerHTML = `
+      <div class="study-session-shell">
+        <div class="study-session-topbar">
+          <button type="button" class="taro-btn" data-exit>Close</button>
+          <span class="taro-muted" style="font-size:12px;font-weight:700">Match all ${pickedPairs.length} pairs · +1s per miss</span>
+          <div class="study-session-counters">
+            ${bestTimeMs ? `<span class="study-pill">Best: ${(bestTimeMs / 1e3).toFixed(1)}s</span>` : ""}
+            <span class="study-pill is-mastery-pill" data-race-timer>${elapsedSec}s</span>
+          </div>
+        </div>
+        <div class="study-race-grid">
+          ${tiles.map((t) => {
+        const matched = matchedPairIds.has(t.pairId);
+        const selected = selectedId === t.tileId;
+        const wrong = wrongIds.has(t.tileId);
+        return `<button type="button" class="study-race-tile${matched ? " is-matched" : ""}${selected ? " is-selected" : ""}${wrong ? " is-wrong" : ""}" data-race-tile="${t.tileId}" ${matched ? "disabled" : ""}>
+                ${escapeHtml(t.text)}
+              </button>`;
+      }).join("")}
+        </div>
+      </div>
+    `;
+      root.querySelector("[data-exit]")?.addEventListener("click", () => {
+        stopTimer();
+        onClose();
+      });
+      root.querySelectorAll("[data-race-tile]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const tid = btn.dataset.raceTile || "";
+          const tile = tiles.find((x) => x.tileId === tid);
+          if (!tile || matchedPairIds.has(tile.pairId)) return;
+          if (selectedId === tid) {
+            selectedId = null;
+            render3();
+            return;
+          }
+          if (!selectedId) {
+            selectedId = tid;
+            soundEngine.playSelect();
+            render3();
+            return;
+          }
+          const first = tiles.find((x) => x.tileId === selectedId);
+          if (!first) {
+            selectedId = tid;
+            render3();
+            return;
+          }
+          if (first.pairId === tile.pairId && first.side !== tile.side) {
+            matchedPairIds.add(tile.pairId);
+            selectedId = null;
+            soundEngine.playCorrect(matchedPairIds.size);
+            if (matchedPairIds.size >= pickedPairs.length) {
+              finished = true;
+              stopTimer();
+              finalMs = Math.round(performance.now() - startMs + penaltyMs);
+              const xp = Math.max(15, 35 - mistakes * 3);
+              soundEngine.playSessionComplete(mistakes === 0);
+              celebrate.session(mistakes === 0);
+              await onComplete(finalMs, xp);
+            }
+            render3();
+          } else {
+            mistakes += 1;
+            penaltyMs += 1e3;
+            wrongIds = /* @__PURE__ */ new Set([first.tileId, tile.tileId]);
+            selectedId = null;
+            soundEngine.playWrong();
+            render3();
+            window.setTimeout(() => {
+              wrongIds = /* @__PURE__ */ new Set();
+              if (!finished) render3();
+            }, 420);
+          }
+        });
+      });
+    };
+    render3();
+    return stopTimer;
+  }
+
+  // plugins/study/src/guideAndCram.ts
+  function renderStudyGuideView(container, opts) {
+    const { taro, mod, glossary, onBack } = opts;
+    const totalLessonCount = mod.units.reduce((acc, u) => acc + u.lessons.length, 0);
+    let unitFilter = opts.initialUnitId || (totalLessonCount > 6 && mod.units.length > 1 ? mod.units[0].id : "all");
+    let lessonFilter = opts.initialLessonId || "all";
+    let includeCards = Boolean(opts.initialLessonId) || totalLessonCount <= 8;
+    let compactPrint = false;
+    let query = "";
+    const PAGE_SIZE = 5;
+    let visibleLessonLimit = PAGE_SIZE;
+    let searchTimer = null;
+    const lessonHtmlCache = /* @__PURE__ */ new Map();
+    const renderLessonArticle = (l) => {
+      const key = `${l.id}|${includeCards ? 1 : 0}`;
+      const cached = lessonHtmlCache.get(key);
+      if (cached !== void 0) return cached;
+      const html2 = `<article class="study-guide-lesson taro-card">
+      <h3 class="study-guide-lesson-title">${escapeHtml(l.title)}</h3>
+      ${l.subtitle ? `<div class="study-guide-subtitle taro-muted">${escapeHtml(l.subtitle)}</div>` : ""}
+      ${l.summary_md?.trim() ? `<div class="study-prose">${renderRichHtml(l.summary_md, { inline: false, glossary })}</div>` : `<p class="taro-muted">No cheat sheet notes written for this lesson yet.</p>`}
+      ${l.glossary && l.glossary.length > 0 ? `<div class="study-guide-section">
+              <h4>Key Terms &amp; Syntax</h4>
+              <div class="study-glossary-table-wrap">
+                <table class="study-glossary-table">
+                  <thead><tr><th>Term</th><th>Explanation</th><th>Syntax</th></tr></thead>
+                  <tbody>
+                    ${l.glossary.map(
+        (g2) => `<tr>
+                          <td><code>${escapeHtml(g2.term)}</code></td>
+                          <td>${escapeHtml(g2.info)}</td>
+                          <td>${g2.syntax ? `<code>${escapeHtml(g2.syntax)}</code>` : ""}</td>
+                        </tr>`
+      ).join("")}
+                  </tbody>
+                </table>
+              </div>
+            </div>` : ""}
+      ${includeCards && l.flashcards.length > 0 ? `<div class="study-guide-section">
+              <h4>Quick Q&amp;A Recap (${l.flashcards.length})</h4>
+              <div class="study-qa-list">
+                ${l.flashcards.map(
+        (fc) => `<div class="study-qa-item">
+                      <div class="study-qa-q"><strong>Q:</strong> ${renderRichHtml(fc.front, { inline: true, glossary })}</div>
+                      <div class="study-qa-a"><strong>A:</strong> ${renderRichHtml(fc.back, { inline: true, glossary })}</div>
+                    </div>`
+      ).join("")}
+              </div>
+            </div>` : ""}
+    </article>`;
+      lessonHtmlCache.set(key, html2);
+      return html2;
+    };
+    const searchHayByLessonId = /* @__PURE__ */ new Map();
+    for (const u of mod.units) {
+      for (const l of u.lessons) {
+        searchHayByLessonId.set(
+          l.id,
+          [
+            u.title,
+            l.title,
+            l.subtitle || "",
+            l.summary_md || "",
+            ...(l.glossary || []).map((g2) => `${g2.term} ${g2.info}`),
+            ...l.flashcards.map((fc) => `${fc.front} ${fc.back}`)
+          ].join(" ").toLowerCase()
+        );
+      }
+    }
+    const getFilteredUnits = () => {
+      const q = query.trim().toLowerCase();
+      const out = [];
+      for (const u of mod.units) {
+        if (!q && unitFilter !== "all" && u.id !== unitFilter) continue;
+        const lessons = [];
+        for (const l of u.lessons) {
+          if (!q && lessonFilter !== "all" && l.id !== lessonFilter) continue;
+          if (q && !(searchHayByLessonId.get(l.id) || "").includes(q)) continue;
+          lessons.push(l);
+        }
+        if (lessons.length > 0) out.push({ ...u, lessons });
+      }
+      return out;
+    };
+    const flatLessons = [];
+    for (const u of mod.units) {
+      for (const l of u.lessons) {
+        flatLessons.push({ unitId: u.id, lessonId: l.id, title: l.title });
+      }
+    }
+    const renderContent = () => {
+      const contentHost = container.querySelector("[data-guide-content]");
+      if (!contentHost) return;
+      const units = getFilteredUnits();
+      const activeUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
+      const singleLessonObj = !query.trim() && lessonFilter !== "all" && activeUnit ? activeUnit.lessons.find((l) => l.id === lessonFilter) : void 0;
+      const flatIdx = singleLessonObj ? flatLessons.findIndex((x) => x.lessonId === singleLessonObj.id) : -1;
+      const prevLesson = flatIdx > 0 ? flatLessons[flatIdx - 1] : null;
+      const nextLesson = flatIdx >= 0 && flatIdx + 1 < flatLessons.length ? flatLessons[flatIdx + 1] : null;
+      const totalMatchingLessons = units.reduce((acc, u) => acc + u.lessons.length, 0);
+      let renderedCount = 0;
+      const chunks = [];
+      for (const u of units) {
+        if (renderedCount >= visibleLessonLimit) break;
+        const slice = [];
+        for (const l of u.lessons) {
+          if (renderedCount >= visibleLessonLimit) break;
+          slice.push(l);
+          renderedCount += 1;
+        }
+        if (slice.length === 0) continue;
+        chunks.push(`<section class="study-guide-unit">
+        <h2 class="study-guide-unit-title">${escapeHtml(u.title)}</h2>
+        ${u.description ? `<p class="taro-muted">${escapeHtml(u.description)}</p>` : ""}
+        ${slice.map((l) => renderLessonArticle(l)).join("")}
+      </section>`);
+      }
+      const remaining = Math.max(0, totalMatchingLessons - renderedCount);
+      contentHost.innerHTML = `
+      ${units.length === 0 ? `<div class="study-empty taro-card">No matching lessons found in this module.</div>` : chunks.join("")}
+      ${remaining > 0 ? `<div class="study-guide-more taro-card study-no-print" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:12px 14px">
+              <span class="taro-muted">Showing ${renderedCount} of ${totalMatchingLessons} lessons to keep scrolling fast.</span>
+              <div class="study-btn-group">
+                <button type="button" class="taro-btn taro-btn-primary" data-show-more>Show next ${Math.min(PAGE_SIZE, remaining)}</button>
+                <button type="button" class="taro-btn" data-show-all>Load all (${remaining} more)</button>
+              </div>
+            </div>` : ""}
+      ${singleLessonObj && (prevLesson || nextLesson) ? `<div class="study-guide-nav study-no-print">
+              ${prevLesson ? `<button type="button" class="taro-btn" data-nav-lesson="${escapeHtml(prevLesson.unitId)}|${escapeHtml(prevLesson.lessonId)}">← ${escapeHtml(prevLesson.title)}</button>` : `<span></span>`}
+              ${nextLesson ? `<button type="button" class="taro-btn taro-btn-primary" data-nav-lesson="${escapeHtml(nextLesson.unitId)}|${escapeHtml(nextLesson.lessonId)}">${escapeHtml(nextLesson.title)} →</button>` : `<span></span>`}
+            </div>` : ""}
+    `;
+      contentHost.querySelector("[data-show-more]")?.addEventListener("click", () => {
+        visibleLessonLimit += PAGE_SIZE;
+        renderContent();
+      });
+      contentHost.querySelector("[data-show-all]")?.addEventListener("click", () => {
+        visibleLessonLimit = Math.max(totalMatchingLessons, 9999);
+        renderContent();
+      });
+      contentHost.querySelectorAll("[data-nav-lesson]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [uId, lId] = (btn.dataset.navLesson || "").split("|");
+          unitFilter = uId;
+          lessonFilter = lId;
+          visibleLessonLimit = PAGE_SIZE;
+          renderShell();
+          window.scrollTo?.({ top: 0, behavior: "smooth" });
+        });
+      });
+    };
+    const renderShell = () => {
+      const activeUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
+      container.innerHTML = `
+      <div class="study-guide-shell study-print-sheet${compactPrint ? " is-compact-sheet" : ""}">
+        <div class="study-guide-controls taro-card study-no-print">
+          <div class="study-guide-row">
+            ${onBack ? `<button type="button" class="taro-btn" data-back>Back</button>` : ""}
+            <select class="taro-input study-select" data-unit-filter>
+              <option value="all" ${unitFilter === "all" ? "selected" : ""}>All units (${mod.units.length})</option>
+              ${mod.units.map(
+        (u) => `<option value="${escapeHtml(u.id)}" ${unitFilter === u.id ? "selected" : ""}>${escapeHtml(u.title)} (${u.lessons.length})</option>`
+      ).join("")}
+            </select>
+            ${activeUnit ? `<select class="taro-input study-select" data-lesson-filter>
+                    <option value="all" ${lessonFilter === "all" ? "selected" : ""}>All lessons in unit (${activeUnit.lessons.length})</option>
+                    ${activeUnit.lessons.map(
+        (l) => `<option value="${escapeHtml(l.id)}" ${lessonFilter === l.id ? "selected" : ""}>${escapeHtml(l.title)}</option>`
+      ).join("")}
+                  </select>` : ""}
+            <input type="search" class="taro-input study-search-input" placeholder="Search all notes..." value="${escapeHtml(query)}" data-guide-search />
+          </div>
+          <div class="study-guide-row study-guide-actions">
+            <label class="study-check-label">
+              <input type="checkbox" ${includeCards ? "checked" : ""} data-toggle-cards />
+              <span>Include flashcard Q&amp;A recap</span>
+            </label>
+            <label class="study-check-label">
+              <input type="checkbox" ${compactPrint ? "checked" : ""} data-toggle-compact />
+              <span>2-column A4 cram sheet</span>
+            </label>
+            <div class="study-btn-group">
+              <button type="button" class="taro-btn" data-print-guide>Print / PDF</button>
+              <button type="button" class="taro-btn" data-copy-md>Copy Markdown</button>
+              <button type="button" class="taro-btn taro-btn-primary" data-download-md>Download .md</button>
+            </div>
+          </div>
+        </div>
+        <div data-guide-content></div>
+      </div>
+    `;
+      container.querySelector("[data-back]")?.addEventListener("click", () => onBack?.());
+      container.querySelector("[data-unit-filter]")?.addEventListener("change", (e) => {
+        unitFilter = e.target.value;
+        lessonFilter = "all";
+        visibleLessonLimit = PAGE_SIZE;
+        renderShell();
+      });
+      container.querySelector("[data-lesson-filter]")?.addEventListener("change", (e) => {
+        lessonFilter = e.target.value;
+        visibleLessonLimit = PAGE_SIZE;
+        renderContent();
+      });
+      container.querySelector("[data-guide-search]")?.addEventListener("input", (e) => {
+        query = e.target.value;
+        visibleLessonLimit = PAGE_SIZE;
+        if (searchTimer !== null) window.clearTimeout(searchTimer);
+        searchTimer = window.setTimeout(() => {
+          searchTimer = null;
+          renderContent();
+        }, 180);
+      });
+      container.querySelector("[data-toggle-cards]")?.addEventListener("change", (e) => {
+        includeCards = e.target.checked;
+        renderContent();
+      });
+      container.querySelector("[data-toggle-compact]")?.addEventListener("change", (e) => {
+        compactPrint = e.target.checked;
+        container.querySelector(".study-guide-shell")?.classList.toggle("is-compact-sheet", compactPrint);
+      });
+      const buildMd = () => {
+        const units = getFilteredUnits();
+        const curUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
+        const singleLessonObj = !query.trim() && lessonFilter !== "all" && curUnit ? curUnit.lessons.find((l) => l.id === lessonFilter) : void 0;
+        return exportStudyGuideToMarkdown({
+          mod,
+          units: singleLessonObj ? void 0 : units,
+          singleLesson: singleLessonObj && curUnit ? { unit: curUnit, lesson: singleLessonObj } : void 0,
+          includeFlashcards: includeCards
+        });
+      };
+      container.querySelector("[data-print-guide]")?.addEventListener("click", () => {
+        visibleLessonLimit = 9999;
+        renderContent();
+        window.print();
+      });
+      container.querySelector("[data-copy-md]")?.addEventListener("click", async () => {
+        const res = await taro.ui.copyText(buildMd());
+        await taro.ui.toast(res.ok ? "Copied Markdown study guide" : "Could not copy Markdown", res.ok ? "success" : "error");
+      });
+      container.querySelector("[data-download-md]")?.addEventListener("click", async () => {
+        const curUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
+        const singleLessonObj = !query.trim() && lessonFilter !== "all" && curUnit ? curUnit.lessons.find((l) => l.id === lessonFilter) : void 0;
+        const name = `${slugify(singleLessonObj?.title || mod.title, "study-guide")}-guide.md`;
+        await downloadOrCopyFile(taro, name, buildMd(), "text/markdown;charset=utf-8");
+      });
+      renderContent();
+    };
+    renderShell();
+  }
+  function renderCramView(container, opts) {
+    const { mod, progressMap, glossary, onToggleStar, onUnsuspend } = opts;
+    let query = "";
+    let filter = "all";
+    let revealAll = false;
+    const revealedIds = /* @__PURE__ */ new Set();
+    const buildEntries = () => {
+      const entries2 = [];
+      for (const u of mod.units) {
+        for (const l of u.lessons) {
+          for (const fc of l.flashcards) {
+            const p = progressMap[fc.id];
+            entries2.push({
+              kind: "flashcard",
+              id: fc.id,
+              unitTitle: u.title,
+              lessonTitle: l.title,
+              front: fc.front,
+              back: fc.back,
+              starred: Boolean(p?.bookmarked),
+              weak: isItemMistake(p),
+              leech: isItemLeech(p),
+              suspended: Boolean(p?.suspended),
+              note: p?.user_note || "",
+              mastery: p?.mastery_score ?? 0
+            });
+          }
+          for (const q of l.questions) {
+            const p = progressMap[q.id];
+            const enriched = { ...q, lessonTitle: l.title, unitTitle: u.title, unitId: u.id };
+            entries2.push({
+              kind: "question",
+              id: q.id,
+              unitTitle: u.title,
+              lessonTitle: l.title,
+              qType: q.type,
+              prompt: q.payload.prompt,
+              answer: summarizeCorrectAnswer(enriched),
+              explanation: q.payload.explanation || "",
+              starred: Boolean(p?.bookmarked),
+              weak: isItemMistake(p),
+              leech: isItemLeech(p),
+              suspended: Boolean(p?.suspended),
+              note: p?.user_note || "",
+              mastery: p?.mastery_score ?? 0
+            });
+          }
+          (l.glossary || []).forEach((g2, gIdx) => {
+            entries2.push({
+              kind: "glossary",
+              id: `gl_${l.id}_${gIdx}`,
+              unitTitle: u.title,
+              lessonTitle: l.title,
+              term: g2.term,
+              info: g2.info,
+              syntax: g2.syntax
+            });
+          });
+        }
+      }
+      return entries2;
+    };
+    const render3 = () => {
+      const qLower = query.trim().toLowerCase();
+      const all = buildEntries();
+      const filtered = all.filter((e) => {
+        if (filter === "flashcards" && e.kind !== "flashcard") return false;
+        if (filter === "questions" && e.kind !== "question") return false;
+        if (filter === "glossary" && e.kind !== "glossary") return false;
+        if (filter === "starred" && (e.kind === "glossary" || !e.starred)) return false;
+        if (filter === "weak" && (e.kind === "glossary" || !e.weak)) return false;
+        if (filter === "leeches" && (e.kind === "glossary" || !e.leech)) return false;
+        if (filter === "suspended" && (e.kind === "glossary" || !e.suspended)) return false;
+        if (!qLower) return true;
+        if (e.kind === "flashcard") {
+          return `${e.unitTitle} ${e.lessonTitle} ${e.front} ${e.back} ${e.note}`.toLowerCase().includes(qLower);
+        }
+        if (e.kind === "question") {
+          return `${e.unitTitle} ${e.lessonTitle} ${e.prompt} ${e.answer} ${e.explanation} ${e.note}`.toLowerCase().includes(qLower);
+        }
+        return `${e.unitTitle} ${e.lessonTitle} ${e.term} ${e.info} ${e.syntax || ""}`.toLowerCase().includes(qLower);
+      });
+      const pills = [
+        { id: "all", label: "All" },
+        { id: "weak", label: "Mistake Notebook" },
+        { id: "leeches", label: "Leeches" },
+        { id: "starred", label: "Starred" },
+        { id: "questions", label: "Questions" },
+        { id: "flashcards", label: "Flashcards" },
+        { id: "glossary", label: "Glossary" },
+        { id: "suspended", label: "Suspended" }
+      ];
+      container.innerHTML = `
+      <div class="study-cram-shell">
+        <div class="taro-card study-cram-bar">
+          <div class="study-guide-row">
+            <input type="search" class="taro-input study-search-input" placeholder="Search flashcards, questions, glossary..." value="${escapeHtml(query)}" data-cram-search />
+            <button type="button" class="taro-btn" data-toggle-reveal>${revealAll ? "Hide answers" : "Reveal all answers"}</button>
+          </div>
+          <div class="study-pill-row">
+            ${pills.map(
+        (p) => `<button type="button" class="study-filter-pill${filter === p.id ? " is-active" : ""}" data-cram-filter="${p.id}">${p.label}</button>`
+      ).join("")}
+            <span class="taro-muted study-cram-count">${filtered.length} shown</span>
+          </div>
+        </div>
+
+        ${filtered.length === 0 ? `<div class="study-empty taro-card">No matching items.</div>` : `<div class="study-cram-list">
+                ${filtered.slice(0, 120).map((e) => {
+        const isOpen = revealAll || revealedIds.has(e.id);
+        if (e.kind === "glossary") {
+          return `<div class="taro-card study-cram-card">
+                        <div class="study-q-meta"><span class="study-badge">Glossary</span><span class="taro-muted">${escapeHtml(e.lessonTitle)}</span></div>
+                        <div class="study-cram-term"><code>${escapeHtml(e.term)}</code></div>
+                        <div class="study-prose">${escapeHtml(e.info)}</div>
+                        ${e.syntax ? `<pre class="study-cram-syntax"><code>${escapeHtml(e.syntax)}</code></pre>` : ""}
+                      </div>`;
+        }
+        if (e.kind === "flashcard") {
+          return `<div class="taro-card study-cram-card">
+                        <div class="study-q-meta">
+                          <span class="study-badge">Flashcard</span>
+                          <span class="taro-muted">${escapeHtml(e.lessonTitle)} · ${e.mastery}%</span>
+                          <button type="button" class="study-ghost-btn${e.starred ? " is-starred" : ""}" data-star-id="${escapeHtml(e.id)}" data-star-type="flashcard">${e.starred ? "★" : "☆"}</button>
+                          ${e.leech ? `<span class="study-badge is-danger">Leech</span>` : ""}
+                          ${e.suspended && onUnsuspend ? `<button type="button" class="study-ghost-btn" data-unsuspend-id="${escapeHtml(e.id)}" data-unsuspend-type="flashcard">Unsuspend</button>` : ""}
+                        </div>
+                        <div class="study-prose">${renderRichHtml(e.front, { inline: true, glossary })}</div>
+                        ${e.note ? `<div class="study-personal-note-preview">${escapeHtml(e.note)}</div>` : ""}
+                        ${isOpen ? `<div class="study-cram-answer">${renderRichHtml(e.back, { inline: false, glossary })}</div>` : `<button type="button" class="study-ghost-btn" data-reveal-id="${escapeHtml(e.id)}">Show answer</button>`}
+                      </div>`;
+        }
+        return `<div class="taro-card study-cram-card">
+                      <div class="study-q-meta">
+                        <span class="study-badge">${escapeHtml(e.qType.replace("_", " "))}</span>
+                        <span class="taro-muted">${escapeHtml(e.lessonTitle)} · ${e.mastery}%</span>
+                        <button type="button" class="study-ghost-btn${e.starred ? " is-starred" : ""}" data-star-id="${escapeHtml(e.id)}" data-star-type="question">${e.starred ? "★" : "☆"}</button>
+                        ${e.leech ? `<span class="study-badge is-danger">Leech</span>` : ""}
+                        ${e.suspended && onUnsuspend ? `<button type="button" class="study-ghost-btn" data-unsuspend-id="${escapeHtml(e.id)}" data-unsuspend-type="question">Unsuspend</button>` : ""}
+                      </div>
+                      <div class="study-prose">${renderRichHtml(e.prompt, { inline: true, glossary })}</div>
+                      ${e.note ? `<div class="study-personal-note-preview">${escapeHtml(e.note)}</div>` : ""}
+                      ${isOpen ? `<div class="study-cram-answer">
+                              <div><strong>Answer:</strong> ${escapeHtml(e.answer)}</div>
+                              ${e.explanation ? `<div class="taro-muted">${renderRichHtml(e.explanation, { inline: true, glossary })}</div>` : ""}
+                            </div>` : `<button type="button" class="study-ghost-btn" data-reveal-id="${escapeHtml(e.id)}">Show answer</button>`}
+                    </div>`;
+      }).join("")}
+              </div>`}
+      </div>
+    `;
+      container.querySelector("[data-cram-search]")?.addEventListener("input", (e) => {
+        query = e.target.value;
+        render3();
+        const inp = container.querySelector("[data-cram-search]");
+        if (inp) {
+          inp.focus();
+          inp.setSelectionRange(query.length, query.length);
+        }
+      });
+      container.querySelector("[data-toggle-reveal]")?.addEventListener("click", () => {
+        revealAll = !revealAll;
+        render3();
+      });
+      container.querySelectorAll("[data-cram-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          filter = btn.dataset.cramFilter;
+          render3();
+        });
+      });
+      container.querySelectorAll("[data-reveal-id]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          revealedIds.add(btn.dataset.revealId || "");
+          render3();
+        });
+      });
+      container.querySelectorAll("[data-star-id]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await onToggleStar(btn.dataset.starId || "", btn.dataset.starType);
+          render3();
+        });
+      });
+      container.querySelectorAll("[data-unsuspend-id]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!onUnsuspend) return;
+          await onUnsuspend(btn.dataset.unsuspendId || "", btn.dataset.unsuspendType);
+          render3();
+        });
+      });
+    };
+    render3();
+  }
+
   // plugins/study/src/editors.ts
   function parseQuickCardsText(raw) {
     const out = [];
@@ -38896,6 +40004,13 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
     let qDraftCodeClozeBank = "std::make_unique\nstd::move\nnew";
     let qDraftKataStarter = "int binary_search(const std::vector<int>& a, int target) {\n  // ...\n}";
     let qDraftKataRef = "int binary_search(const std::vector<int>& a, int target) {\n  int lo = 0, hi = (int)a.size() - 1;\n  while (lo <= hi) {\n    int mid = lo + (hi - lo) / 2;\n    if (a[mid] == target) return mid;\n    if (a[mid] < target) lo = mid + 1;\n    else hi = mid - 1;\n  }\n  return -1;\n}";
+    let qDraftVisualJson = "";
+    let qDraftVecMode = "vector";
+    let qDraftVecExpected = "2, 2";
+    let qDraftVecTolerance = "0.35";
+    let qDraftShaderStarter = "#version 300 es\nprecision highp float;\nin vec2 v_uv;\nout vec4 fragColor;\nvoid main() {\n  fragColor = vec4(0.0, 0.0, 0.0, 1.0);\n}";
+    let qDraftShaderRef = "#version 300 es\nprecision highp float;\nin vec2 v_uv;\nout vec4 fragColor;\nvoid main() {\n  fragColor = vec4(v_uv.x, v_uv.y, 0.5, 1.0);\n}";
+    let qDraftHotspotJson = '{\n  "diagram": { "kind": "diagram2d", "x_range": [0, 10], "y_range": [0, 6], "shapes": [{ "kind": "rect", "x": 1, "y": 2, "w": 3, "h": 2, "label": "Stage A" }, { "kind": "rect", "x": 6, "y": 2, "w": 3, "h": 2, "label": "Stage B" }] },\n  "regions": [{ "id": "a", "x": 2.5, "y": 3, "label": "A" }, { "id": "b", "x": 7.5, "y": 3, "label": "B" }],\n  "correct_ids": ["b"]\n}';
     void taro.workspace.listItems().then((items) => {
       workspaceItems = items.filter((i2) => i2.id !== mod.id);
       render3();
@@ -38932,6 +40047,7 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
       qDraftPrompt = p.prompt || "";
       qDraftExplanation = p.explanation || "";
       qDraftHint = p.hint || "";
+      qDraftVisualJson = p.visual ? JSON.stringify(p.visual, null, 2) : "";
       qDraftSolutionSteps = Array.isArray(p.solution_steps) ? p.solution_steps.join("\n") : "";
       qDraftFollowupPrompt = p.followup_prompt || "";
       qDraftFollowupAnswer = p.followup_answer || "";
@@ -38989,13 +40105,34 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
       if (Array.isArray(p.word_bank) && q.type === "code_cloze") qDraftCodeClozeBank = p.word_bank.join("\n");
       if (typeof p.starter === "string") qDraftKataStarter = p.starter;
       if (typeof p.reference === "string") qDraftKataRef = p.reference;
+      if (q.type === "vector_canvas") {
+        qDraftVecMode = p.mode === "point" ? "point" : "vector";
+        qDraftVecExpected = Array.isArray(p.expected) ? `${p.expected[0]}, ${p.expected[1]}` : "2, 2";
+        qDraftVecTolerance = typeof p.tolerance === "number" ? String(p.tolerance) : "0.35";
+      }
+      if (q.type === "shader_challenge") {
+        qDraftShaderStarter = p.starter || qDraftShaderStarter;
+        qDraftShaderRef = p.reference || qDraftShaderRef;
+      }
+      if (q.type === "hotspot") {
+        qDraftHotspotJson = JSON.stringify({ diagram: p.diagram, regions: p.regions, correct_ids: p.correct_ids }, null, 2);
+      }
     };
     const buildQuestionFromForm = () => {
       const prompt = qDraftPrompt.trim();
       const explanation = qDraftExplanation.trim() || "Review the lesson notes for details.";
       const hint = qDraftHint.trim() || void 0;
       const solution_steps = qDraftSolutionSteps.split("\n").map((s) => s.trim()).filter(Boolean);
+      let parsedVisual = void 0;
+      if (qDraftVisualJson.trim()) {
+        try {
+          parsedVisual = JSON.parse(qDraftVisualJson);
+        } catch {
+          return { ok: false, error: "Optional Visual JSON is not valid JSON." };
+        }
+      }
       const extras = {
+        ...parsedVisual ? { visual: parsedVisual } : {},
         ...solution_steps.length > 0 ? { solution_steps } : {},
         ...qDraftFollowupPrompt.trim() ? { followup_prompt: qDraftFollowupPrompt.trim() } : {},
         ...qDraftFollowupAnswer.trim() ? { followup_answer: qDraftFollowupAnswer.trim() } : {}
@@ -39199,6 +40336,63 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
           ok: true,
           payload: { prompt, nodes, edges, expected_order, hint, explanation, ...extras }
         };
+      }
+      if (qDraftType === "vector_canvas") {
+        const parts = qDraftVecExpected.split(",").map((s) => Number(s.trim()));
+        if (parts.length < 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+          return { ok: false, error: "Expected vector/point must be two numbers, e.g. 2, 2." };
+        }
+        const tol = Number(qDraftVecTolerance);
+        return {
+          ok: true,
+          payload: {
+            prompt,
+            mode: qDraftVecMode,
+            expected: [parts[0], parts[1]],
+            tolerance: Number.isFinite(tol) && tol >= 0 ? tol : 0.35,
+            hint,
+            explanation,
+            ...extras
+          }
+        };
+      }
+      if (qDraftType === "shader_challenge") {
+        if (!qDraftShaderStarter.trim() || !qDraftShaderRef.trim()) {
+          return { ok: false, error: "Shader Challenge needs both starter and reference GLSL code." };
+        }
+        return {
+          ok: true,
+          payload: {
+            prompt,
+            starter: qDraftShaderStarter,
+            reference: qDraftShaderRef,
+            hint,
+            explanation,
+            ...extras
+          }
+        };
+      }
+      if (qDraftType === "hotspot") {
+        try {
+          const parsed = JSON.parse(qDraftHotspotJson);
+          if (!parsed?.diagram || !Array.isArray(parsed.regions) || !Array.isArray(parsed.correct_ids)) {
+            return { ok: false, error: "Hotspot JSON needs diagram, regions, and correct_ids." };
+          }
+          return {
+            ok: true,
+            payload: {
+              prompt,
+              diagram: parsed.diagram,
+              regions: parsed.regions,
+              correct_ids: parsed.correct_ids,
+              hint,
+              explanation,
+              ...extras
+            }
+          };
+        } catch {
+          return { ok: false, error: "Hotspot JSON is not valid JSON." };
+        }
       }
       if (qDraftType === "true_false") {
         return {
@@ -39756,13 +40950,29 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
                   <label class="study-field"><span>Edges (e.g. A-B, A-C, B-D)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftGraphEdges)}" data-q-gedges /></label>
                   <label class="study-field"><span>Expected traversal order (e.g. A, B, C, D, E)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftGraphOrder)}" data-q-gorder /></label>
                 </div>` : ""}
+          ${qDraftType === "vector_canvas" ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Mode</span>
+                    <select class="taro-input" data-q-vecmode>
+                      <option value="vector" ${qDraftVecMode === "vector" ? "selected" : ""}>Vector arrow from origin</option>
+                      <option value="point" ${qDraftVecMode === "point" ? "selected" : ""}>Coordinate point</option>
+                    </select>
+                  </label>
+                  <label class="study-field"><span>Expected (x, y)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVecExpected)}" data-q-vecexp /></label>
+                  <label class="study-field"><span>Tolerance</span><input type="text" class="taro-input" value="${escapeHtml(qDraftVecTolerance)}" data-q-vectol /></label>
+                </div>` : ""}
+          ${qDraftType === "shader_challenge" ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Starter GLSL ES 3.00</span><textarea class="taro-input study-json-area" rows="6" data-q-sh-start>${escapeHtml(qDraftShaderStarter)}</textarea></label>
+                  <label class="study-field"><span>Reference Target GLSL ES 3.00</span><textarea class="taro-input study-json-area" rows="6" data-q-sh-ref>${escapeHtml(qDraftShaderRef)}</textarea></label>
+                </div>` : ""}
+          ${qDraftType === "hotspot" ? `<label class="study-field" style="margin-top:8px"><span>Hotspot diagram &amp; regions JSON</span><textarea class="taro-input study-json-area" rows="6" data-q-hotspot>${escapeHtml(qDraftHotspotJson)}</textarea></label>` : ""}
           <div class="study-form-grid" style="margin-top:8px">
             <label class="study-field"><span>Explanation</span><textarea class="taro-input" rows="2" data-q-expl>${escapeHtml(qDraftExplanation)}</textarea></label>
             <label class="study-field"><span>Hint (optional)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftHint)}" data-q-hint /></label>
           </div>
           <div style="margin-top:8px">
-            <button type="button" class="study-ghost-btn" data-toggle-adv-q>${showAdvancedQ ? "Hide worked steps ▲" : "Add worked solution steps ▼"}</button>
-            ${showAdvancedQ ? `<label class="study-field" style="margin-top:6px"><span>Worked solution steps (optional, one per line)</span><textarea class="taro-input" rows="3" data-q-sol-steps>${escapeHtml(qDraftSolutionSteps)}</textarea></label>` : ""}
+            <button type="button" class="study-ghost-btn" data-toggle-adv-q>${showAdvancedQ ? "Hide worked steps &amp; 3D/2D visual ▲" : "Add worked steps or 3D/2D visual ▼"}</button>
+            ${showAdvancedQ ? `<label class="study-field" style="margin-top:6px"><span>Worked solution steps (optional, one per line)</span><textarea class="taro-input" rows="3" data-q-sol-steps>${escapeHtml(qDraftSolutionSteps)}</textarea></label>
+                   <label class="study-field" style="margin-top:6px"><span>Interactive Visual JSON (optional: scene3d, diagram2d, shader, or memory)</span><textarea class="taro-input study-json-area" rows="4" placeholder='{"kind":"scene3d","objects":[{"kind":"cube","spin":true},{"kind":"axes"}]}' data-q-visual>${escapeHtml(qDraftVisualJson)}</textarea></label>` : ""}
           </div>
           <div class="study-row-end" style="margin-top:12px">
             <button type="button" class="taro-btn taro-btn-primary" data-q-save>${editingQIdx === -1 ? "Add question" : "Apply changes"}</button>
@@ -39960,6 +41170,27 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
             });
             body.querySelector("[data-q-kata-ref]")?.addEventListener("input", (e) => {
               qDraftKataRef = e.target.value;
+            });
+            body.querySelector("[data-q-visual]")?.addEventListener("input", (e) => {
+              qDraftVisualJson = e.target.value;
+            });
+            body.querySelector("[data-q-vecmode]")?.addEventListener("change", (e) => {
+              qDraftVecMode = e.target.value === "point" ? "point" : "vector";
+            });
+            body.querySelector("[data-q-vecexp]")?.addEventListener("input", (e) => {
+              qDraftVecExpected = e.target.value;
+            });
+            body.querySelector("[data-q-vectol]")?.addEventListener("input", (e) => {
+              qDraftVecTolerance = e.target.value;
+            });
+            body.querySelector("[data-q-sh-start]")?.addEventListener("input", (e) => {
+              qDraftShaderStarter = e.target.value;
+            });
+            body.querySelector("[data-q-sh-ref]")?.addEventListener("input", (e) => {
+              qDraftShaderRef = e.target.value;
+            });
+            body.querySelector("[data-q-hotspot]")?.addEventListener("input", (e) => {
+              qDraftHotspotJson = e.target.value;
             });
             body.querySelector("[data-q-save]")?.addEventListener("click", async () => {
               const built = buildQuestionFromForm();

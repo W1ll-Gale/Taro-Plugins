@@ -18,7 +18,10 @@ export type QuestionType =
   | 'code_cloze'
   | 'kata'
   | 'vulkan_barrier'
-  | 'graph_traverse';
+  | 'graph_traverse'
+  | 'vector_canvas'
+  | 'shader_challenge'
+  | 'hotspot';
 
 export type QuestionDifficulty = 'easy' | 'medium' | 'hard';
 export type MasteryPace = 'fast' | 'balanced' | 'thorough';
@@ -53,8 +56,81 @@ export interface StudyMasteryConfig {
   challenge_pass_pct?: number;
 }
 
+export interface Scene3dObject {
+  kind: 'cube' | 'pyramid' | 'sphere' | 'plane' | 'axes' | 'grid' | 'vector' | 'line' | 'point';
+  pos?: [number, number, number];
+  rot?: [number, number, number];
+  scale?: number | [number, number, number];
+  from?: [number, number, number];
+  to?: [number, number, number];
+  color?: string;
+  label?: string;
+  wireframe?: boolean;
+  spin?: boolean | [number, number, number];
+}
+
+export interface Scene3dVisual {
+  kind: 'scene3d';
+  objects: Scene3dObject[];
+  camera?: {
+    yaw?: number;
+    pitch?: number;
+    distance?: number;
+    fov?: number;
+    ndc?: 'vulkan' | 'opengl';
+  };
+  light?: [number, number, number];
+  caption?: string;
+}
+
+export interface Diagram2dShape {
+  kind: 'rect' | 'circle' | 'line' | 'poly';
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  r?: number;
+  x2?: number;
+  y2?: number;
+  points?: Array<[number, number]>;
+  color?: string;
+  fill?: string;
+  dashed?: boolean;
+  label?: string;
+}
+
+export interface Diagram2dVisual {
+  kind: 'diagram2d';
+  x_range?: [number, number];
+  y_range?: [number, number];
+  grid?: boolean;
+  axes?: boolean;
+  shapes?: Diagram2dShape[];
+  vectors?: Array<{ from?: [number, number]; to: [number, number]; color?: string; label?: string }>;
+  points?: Array<{ x: number; y: number; color?: string; label?: string }>;
+  caption?: string;
+}
+
+export interface ShaderVisual {
+  kind: 'shader';
+  code: string;
+  animate?: boolean;
+  caption?: string;
+}
+
+export interface MemoryVisual {
+  kind: 'memory';
+  rule?: 'cpp' | 'std140' | 'std430';
+  fields: Array<{ name: string; type: string }>;
+  caption?: string;
+}
+
+export type QuestionVisual = Scene3dVisual | Diagram2dVisual | ShaderVisual | MemoryVisual;
+
 export interface BaseQuestionPayload {
   prompt: string;
+  /** Optional interactive 3D model, 2D diagram, live shader, or memory layout shown with the question. */
+  visual?: QuestionVisual;
   hint?: string;
   explanation: string;
   /** Optional elaborative "Why?" follow-up shown after answering right. */
@@ -248,6 +324,39 @@ export interface GraphTraversePayload extends BaseQuestionPayload {
   expected_order: string[];
 }
 
+export interface VectorCanvasPayload extends BaseQuestionPayload {
+  mode?: 'vector' | 'point';
+  x_range?: [number, number];
+  y_range?: [number, number];
+  step?: number;
+  origin?: [number, number];
+  given_vectors?: Array<{ from?: [number, number]; to: [number, number]; color?: string; label?: string }>;
+  given_points?: Array<{ x: number; y: number; color?: string; label?: string }>;
+  expected: [number, number];
+  tolerance?: number;
+}
+
+export interface ShaderChallengePayload extends BaseQuestionPayload {
+  starter: string;
+  reference: string;
+  sample_uvs?: Array<[number, number]>;
+  tolerance?: number;
+}
+
+export interface HotspotRegion {
+  id: string;
+  x: number;
+  y: number;
+  r?: number;
+  label?: string;
+}
+
+export interface HotspotPayload extends BaseQuestionPayload {
+  diagram: Diagram2dVisual;
+  regions: HotspotRegion[];
+  correct_ids: string[];
+}
+
 export type StudyQuestionPayload =
   | McqPayload
   | MultiMcqPayload
@@ -268,7 +377,10 @@ export type StudyQuestionPayload =
   | CodeClozePayload
   | KataPayload
   | VulkanBarrierPayload
-  | GraphTraversePayload;
+  | GraphTraversePayload
+  | VectorCanvasPayload
+  | ShaderChallengePayload
+  | HotspotPayload;
 
 export interface StudyGlossaryTerm {
   term: string;
