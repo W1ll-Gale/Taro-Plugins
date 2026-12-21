@@ -1,3 +1,4 @@
+import type { StudyLabId } from './types';
 import { escapeHtml } from './rich';
 import {
   renderCacheLocalityLab,
@@ -323,28 +324,67 @@ function projectCubeSvg(yawDeg: number, pitchDeg: number, fovDeg: number, api: '
   return { svg, matrixRows };
 }
 
-type LabId =
-  | 'bits'
-  | 'layout'
-  | 'graphics'
-  | 'shader'
-  | 'vulkan'
-  | 'cache'
-  | 'memory'
-  | 'concurrency'
-  | 'htmlcss'
-  | 'sql'
-  | 'asm'
-  | 'git'
-  | 'regex'
-  | 'js'
-  | 'ref';
+export const STUDY_LAB_GROUPS: Array<{
+  id: 'code' | 'systems' | 'graphics' | 'ref';
+  label: string;
+  labs: Array<{ id: StudyLabId; label: string }>;
+}> = [
+  {
+    id: 'code',
+    label: 'Code & Web',
+    labs: [
+      { id: 'js', label: 'JS / TS' },
+      { id: 'htmlcss', label: 'HTML / CSS' },
+      { id: 'sql', label: 'SQL' },
+      { id: 'regex', label: 'Regex' },
+      { id: 'git', label: 'Git DAG' },
+    ],
+  },
+  {
+    id: 'systems',
+    label: 'Systems & Memory',
+    labs: [
+      { id: 'bits', label: 'Bits & IEEE 754' },
+      { id: 'layout', label: 'Memory & std140' },
+      { id: 'memory', label: 'Stack & Heap' },
+      { id: 'cache', label: 'L1 Cache' },
+      { id: 'concurrency', label: 'Threads' },
+      { id: 'asm', label: 'Assembly CPU' },
+    ],
+  },
+  {
+    id: 'graphics',
+    label: '3D Graphics & Shaders',
+    labs: [
+      { id: 'shader', label: 'GLSL Shader' },
+      { id: 'graphics', label: '3D & Pipeline' },
+      { id: 'vulkan', label: 'Vulkan Sync' },
+    ],
+  },
+  {
+    id: 'ref',
+    label: 'Quick Reference',
+    labs: [{ id: 'ref', label: 'STL / C# / Shaders' }],
+  },
+];
 
 /**
- * Interactive Coding & Graphics Programming Labs (100% offline).
+ * Interactive opt-in Labs (100% offline). Renders only the labs enabled for the module.
  */
-export function renderCodingLabsView(container: HTMLElement): void {
-  let activeLab: LabId = 'bits';
+export function renderCodingLabsView(container: HTMLElement, enabledLabs: StudyLabId[]): void {
+  const allowed = new Set<StudyLabId>(enabledLabs);
+  const visibleGroups = STUDY_LAB_GROUPS.map((g) => ({
+    ...g,
+    labs: g.labs.filter((l) => allowed.has(l.id)),
+  })).filter((g) => g.labs.length > 0);
+  const visibleLabs = visibleGroups.flatMap((g) => g.labs);
+
+  if (visibleLabs.length === 0) {
+    container.innerHTML = `<div class="taro-card study-editor-section"><p class="taro-muted">No interactive labs are enabled for this module. Enable specific labs in Settings if needed.</p></div>`;
+    return;
+  }
+
+  let activeLab: StudyLabId = visibleLabs[0].id;
 
   // Bit inspector state
   let bits32 = floatToBits32(3.1415927);
@@ -378,80 +418,52 @@ export function renderCodingLabsView(container: HTMLElement): void {
   let jsResults: Array<{ label: string; ok: boolean; detail: string }> | null = null;
   let jsLogs: string[] = [];
 
-  const LAB_GROUPS: Array<{
-    id: 'code' | 'systems' | 'graphics' | 'ref';
-    label: string;
-    labs: Array<{ id: LabId; label: string }>;
-  }> = [
-    {
-      id: 'code',
-      label: 'Code & Web',
-      labs: [
-        { id: 'js', label: 'JS / TS' },
-        { id: 'htmlcss', label: 'HTML / CSS' },
-        { id: 'sql', label: 'SQL' },
-        { id: 'regex', label: 'Regex' },
-        { id: 'git', label: 'Git DAG' },
-      ],
-    },
-    {
-      id: 'systems',
-      label: 'Systems & Memory',
-      labs: [
-        { id: 'bits', label: 'Bits & IEEE 754' },
-        { id: 'layout', label: 'Memory & std140' },
-        { id: 'memory', label: 'Stack & Heap' },
-        { id: 'cache', label: 'L1 Cache' },
-        { id: 'concurrency', label: 'Threads' },
-        { id: 'asm', label: 'Assembly CPU' },
-      ],
-    },
-    {
-      id: 'graphics',
-      label: '3D Graphics & Shaders',
-      labs: [
-        { id: 'shader', label: 'GLSL Shader' },
-        { id: 'graphics', label: '3D & Pipeline' },
-        { id: 'vulkan', label: 'Vulkan Sync' },
-      ],
-    },
-    {
-      id: 'ref',
-      label: 'Quick Reference',
-      labs: [{ id: 'ref', label: 'STL / C# / Shaders' }],
-    },
-  ];
-
   const render = () => {
     stopShaderPlaygroundLoop();
-    const curGroup = LAB_GROUPS.find((g) => g.labs.some((l) => l.id === activeLab)) || LAB_GROUPS[0];
+    const curGroup = visibleGroups.find((g) => g.labs.some((l) => l.id === activeLab)) || visibleGroups[0];
+    const useGroupedTabs = visibleGroups.length > 1 && visibleLabs.length > 6;
+    const navHtml =
+      visibleLabs.length <= 1
+        ? ''
+        : useGroupedTabs
+          ? `<div class="study-tabs" style="margin-bottom:8px">
+              ${visibleGroups
+                .map(
+                  (g) =>
+                    `<button type="button" class="study-tab${g.id === curGroup.id ? ' is-active' : ''}" data-lab-group="${g.id}">${escapeHtml(g.label)}</button>`
+                )
+                .join('')}
+            </div>
+            ${
+              curGroup.labs.length > 1
+                ? `<div class="study-pill-row" style="margin-bottom:12px">
+                    ${curGroup.labs
+                      .map(
+                        (l) =>
+                          `<button type="button" class="study-filter-pill${activeLab === l.id ? ' is-active' : ''}" data-lab="${l.id}">${escapeHtml(l.label)}</button>`
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }`
+          : `<div class="study-pill-row" style="margin-bottom:12px">
+              ${visibleLabs
+                .map(
+                  (l) =>
+                    `<button type="button" class="study-filter-pill${activeLab === l.id ? ' is-active' : ''}" data-lab="${l.id}">${escapeHtml(l.label)}</button>`
+                )
+                .join('')}
+            </div>`;
     container.innerHTML = `
       <div class="study-labs-shell">
-        <div class="study-tabs" style="margin-bottom:8px">
-          ${LAB_GROUPS.map(
-            (g) =>
-              `<button type="button" class="study-tab${g.id === curGroup.id ? ' is-active' : ''}" data-lab-group="${g.id}">${escapeHtml(g.label)}</button>`
-          ).join('')}
-        </div>
-        ${
-          curGroup.labs.length > 1
-            ? `<div class="study-pill-row" style="margin-bottom:12px">
-                ${curGroup.labs
-                  .map(
-                    (l) =>
-                      `<button type="button" class="study-filter-pill${activeLab === l.id ? ' is-active' : ''}" data-lab="${l.id}">${escapeHtml(l.label)}</button>`
-                  )
-                  .join('')}
-              </div>`
-            : ''
-        }
+        ${navHtml}
         <div data-lab-body></div>
       </div>
     `;
 
     container.querySelectorAll<HTMLButtonElement>('[data-lab-group]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const g = LAB_GROUPS.find((x) => x.id === btn.dataset.labGroup);
+        const g = visibleGroups.find((x) => x.id === btn.dataset.labGroup);
         if (g && g.labs[0]) {
           activeLab = g.labs[0].id;
           render();
@@ -460,7 +472,7 @@ export function renderCodingLabsView(container: HTMLElement): void {
     });
     container.querySelectorAll<HTMLButtonElement>('[data-lab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        activeLab = btn.dataset.lab as typeof activeLab;
+        activeLab = btn.dataset.lab as StudyLabId;
         render();
       });
     });

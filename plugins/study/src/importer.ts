@@ -22,6 +22,7 @@ import type {
   QuestionType,
   ShortAnswerPayload,
   SpotBugPayload,
+  StudyLabId,
   StudyLesson,
   StudyMasteryConfig,
   StudyModule,
@@ -94,6 +95,38 @@ function normalizeTags(raw: unknown): string[] {
 function normalizeDifficulty(raw: unknown): QuestionDifficulty {
   if (raw === 'easy' || raw === 'medium' || raw === 'hard') return raw;
   return 'medium';
+}
+
+const VALID_LAB_IDS = new Set<StudyLabId>([
+  'js',
+  'htmlcss',
+  'sql',
+  'regex',
+  'git',
+  'bits',
+  'layout',
+  'memory',
+  'cache',
+  'concurrency',
+  'asm',
+  'shader',
+  'graphics',
+  'vulkan',
+  'ref',
+]);
+
+function normalizeLabs(raw: unknown): StudyLabId[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<StudyLabId>();
+  const out: StudyLabId[] = [];
+  for (const item of raw) {
+    const id = String(item || '').trim() as StudyLabId;
+    if (VALID_LAB_IDS.has(id) && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function normalizeMasteryReps(raw: unknown): number | undefined {
@@ -932,6 +965,7 @@ export function parseAndValidateStudyImport(
       typeof modSource?.target_mastery_pct === 'number' && Number.isFinite(modSource.target_mastery_pct)
         ? Math.max(60, Math.min(100, Math.round(modSource.target_mastery_pct)))
         : undefined,
+    labs: normalizeLabs(modSource?.labs ?? parsed.labs),
   };
 
   const units: NormalizedImportUnit[] = [];
@@ -1048,6 +1082,7 @@ export function exportModuleToJson(mod: StudyModule): string {
       mastery: mod.mastery || undefined,
       exam_date: mod.exam_date || undefined,
       target_mastery_pct: mod.target_mastery_pct || undefined,
+      labs: mod.labs && mod.labs.length > 0 ? mod.labs : undefined,
       units: mod.units.map((u, uIdx) => ({
         slug: u.slug,
         title: u.title,
@@ -1638,6 +1673,7 @@ export function createCodingSampleBundle(): NormalizedImportBundle {
       code: 'CS-GFX',
       title: 'C++ & Graphics Programming Starter',
       description: 'Showcases coding & graphics question types: Trace Tables, Parsons code, Code Review diffs, Big-O, Behaviour Classification, std140 alignment, and steppers.',
+      labs: ['bits', 'layout', 'shader', 'vulkan'],
       color: '#2E97F5',
       mastery: {
         pace: 'balanced',

@@ -7,6 +7,7 @@ import type {
   StudyDailyActivity,
   StudyFlashcard,
   StudyGlossaryTerm,
+  StudyLabId,
   StudyLesson,
   StudyLinkedItem,
   StudyMasteryConfig,
@@ -48,6 +49,7 @@ export interface StoredModuleMeta {
   mastery?: StudyMasteryConfig;
   exam_date?: string;
   target_mastery_pct?: number;
+  labs?: StudyLabId[];
   updatedAt: string;
 }
 
@@ -151,6 +153,7 @@ export function parseModuleFromDocData(
     mastery: meta.mastery && typeof meta.mastery === 'object' ? meta.mastery : undefined,
     exam_date: typeof meta.exam_date === 'string' ? meta.exam_date : undefined,
     target_mastery_pct: typeof meta.target_mastery_pct === 'number' ? meta.target_mastery_pct : undefined,
+    labs: Array.isArray(meta.labs) && meta.labs.length > 0 ? (meta.labs.filter((x) => typeof x === 'string') as StudyLabId[]) : undefined,
     units,
     updatedAt: typeof meta.updatedAt === 'string' ? meta.updatedAt : undefined,
   };
@@ -176,6 +179,7 @@ export function buildModuleDocPatch(
       mastery: mod.mastery || undefined,
       exam_date: mod.exam_date || undefined,
       target_mastery_pct: mod.target_mastery_pct || undefined,
+      labs: mod.labs && mod.labs.length > 0 ? mod.labs : undefined,
       updatedAt: nowIso,
     } satisfies StoredModuleMeta,
     units: mod.units.map((u, uIdx) => ({
@@ -347,6 +351,7 @@ export function mergeImportBundleIntoModule(
     mastery: bundle.module.mastery ?? (updateMeta ? undefined : existing.mastery),
     exam_date: bundle.module.exam_date ?? existing.exam_date,
     target_mastery_pct: bundle.module.target_mastery_pct ?? existing.target_mastery_pct,
+    labs: bundle.module.labs ?? (updateMeta ? undefined : existing.labs),
     units: nextUnits.map((u, idx) => ({ ...u, position: idx })),
     updatedAt: new Date().toISOString(),
   };

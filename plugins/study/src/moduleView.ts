@@ -2184,6 +2184,10 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     }
 
     // Main tabbed shell
+    const enabledLabs = mod.labs && mod.labs.length > 0 ? mod.labs : [];
+    if (activeTab === 'labs' && enabledLabs.length === 0) {
+      activeTab = 'path';
+    }
     const mastery = getModuleMastery(mod, progressMap);
     root.innerHTML = `
       <div class="study-app">
@@ -2219,7 +2223,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           <button type="button" class="study-tab${activeTab === 'path' ? ' is-active' : ''}" data-tab="path">Path</button>
           <button type="button" class="study-tab${activeTab === 'guide' ? ' is-active' : ''}" data-tab="guide">Study Guide</button>
           <button type="button" class="study-tab${activeTab === 'cram' ? ' is-active' : ''}" data-tab="cram">Cram &amp; Mistakes</button>
-          <button type="button" class="study-tab${activeTab === 'labs' ? ' is-active' : ''}" data-tab="labs">Labs</button>
+          ${enabledLabs.length > 0 ? `<button type="button" class="study-tab${activeTab === 'labs' ? ' is-active' : ''}" data-tab="labs">Labs</button>` : ''}
           <button type="button" class="study-tab${activeTab === 'overview' ? ' is-active' : ''}" data-tab="overview">Overview &amp; Stats</button>
         </nav>
 
@@ -2271,8 +2275,8 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           await taro.ui.toast('Item restored to active reviews', 'success');
         },
       });
-    } else if (activeTab === 'labs') {
-      renderCodingLabsView(mount);
+    } else if (activeTab === 'labs' && enabledLabs.length > 0) {
+      renderCodingLabsView(mount, enabledLabs);
     } else if (activeTab === 'overview') {
       renderOverviewTab(mount);
     }

@@ -4091,3 +4091,31 @@
   color: var(--taro-muted);
   min-width: 44px;
 }
+
+.study-labs-optin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.study-labs-optin-group {
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--taro-border);
+  background: var(--taro-surface-2);
+}
+
+.study-labs-optin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.study-labs-optin-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}

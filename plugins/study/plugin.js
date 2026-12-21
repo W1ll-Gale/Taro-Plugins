@@ -1632,6 +1632,36 @@
     if (raw === "easy" || raw === "medium" || raw === "hard") return raw;
     return "medium";
   }
+  var VALID_LAB_IDS = /* @__PURE__ */ new Set([
+    "js",
+    "htmlcss",
+    "sql",
+    "regex",
+    "git",
+    "bits",
+    "layout",
+    "memory",
+    "cache",
+    "concurrency",
+    "asm",
+    "shader",
+    "graphics",
+    "vulkan",
+    "ref"
+  ]);
+  function normalizeLabs(raw) {
+    if (!Array.isArray(raw)) return void 0;
+    const seen = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const item of raw) {
+      const id = String(item || "").trim();
+      if (VALID_LAB_IDS.has(id) && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out.length > 0 ? out : void 0;
+  }
   function normalizeMasteryReps(raw) {
     if (raw === void 0 || raw === null || raw === "") return void 0;
     const n = Number(raw);
@@ -2289,7 +2319,8 @@
       color: modSource?.color ? String(modSource.color).trim() : fallbackTarget?.module?.color || STUDY_COLOR_PALETTE[0],
       mastery: normalizeMasteryConfig(modSource?.mastery ?? parsed.mastery),
       exam_date: typeof modSource?.exam_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(modSource.exam_date.trim()) ? modSource.exam_date.trim() : void 0,
-      target_mastery_pct: typeof modSource?.target_mastery_pct === "number" && Number.isFinite(modSource.target_mastery_pct) ? Math.max(60, Math.min(100, Math.round(modSource.target_mastery_pct))) : void 0
+      target_mastery_pct: typeof modSource?.target_mastery_pct === "number" && Number.isFinite(modSource.target_mastery_pct) ? Math.max(60, Math.min(100, Math.round(modSource.target_mastery_pct))) : void 0,
+      labs: normalizeLabs(modSource?.labs ?? parsed.labs)
     };
     const units = [];
     const rawUnits = Array.isArray(modSource?.units) ? modSource.units : Array.isArray(parsed.units) ? parsed.units : null;
@@ -2391,6 +2422,7 @@
         mastery: mod.mastery || void 0,
         exam_date: mod.exam_date || void 0,
         target_mastery_pct: mod.target_mastery_pct || void 0,
+        labs: mod.labs && mod.labs.length > 0 ? mod.labs : void 0,
         units: mod.units.map((u, uIdx) => ({
           slug: u.slug,
           title: u.title,
@@ -2916,6 +2948,7 @@
         code: "CS-GFX",
         title: "C++ & Graphics Programming Starter",
         description: "Showcases coding & graphics question types: Trace Tables, Parsons code, Code Review diffs, Big-O, Behaviour Classification, std140 alignment, and steppers.",
+        labs: ["bits", "layout", "shader", "vulkan"],
         color: "#2E97F5",
         mastery: {
           pace: "balanced",
@@ -31664,6 +31697,7 @@ Please report this to https://github.com/markedjs/marked.`;
       mastery: meta.mastery && typeof meta.mastery === "object" ? meta.mastery : void 0,
       exam_date: typeof meta.exam_date === "string" ? meta.exam_date : void 0,
       target_mastery_pct: typeof meta.target_mastery_pct === "number" ? meta.target_mastery_pct : void 0,
+      labs: Array.isArray(meta.labs) && meta.labs.length > 0 ? meta.labs.filter((x) => typeof x === "string") : void 0,
       units,
       updatedAt: typeof meta.updatedAt === "string" ? meta.updatedAt : void 0
     };
@@ -31681,6 +31715,7 @@ Please report this to https://github.com/markedjs/marked.`;
         mastery: mod.mastery || void 0,
         exam_date: mod.exam_date || void 0,
         target_mastery_pct: mod.target_mastery_pct || void 0,
+        labs: mod.labs && mod.labs.length > 0 ? mod.labs : void 0,
         updatedAt: nowIso
       },
       units: mod.units.map((u, uIdx) => ({
@@ -31830,6 +31865,7 @@ Please report this to https://github.com/markedjs/marked.`;
       mastery: bundle.module.mastery ?? (updateMeta ? void 0 : existing.mastery),
       exam_date: bundle.module.exam_date ?? existing.exam_date,
       target_mastery_pct: bundle.module.target_mastery_pct ?? existing.target_mastery_pct,
+      labs: bundle.module.labs ?? (updateMeta ? void 0 : existing.labs),
       units: nextUnits.map((u, idx) => ({ ...u, position: idx })),
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
@@ -37214,8 +37250,57 @@ DOUBLE:
   </svg>`;
     return { svg: svg2, matrixRows };
   }
-  function renderCodingLabsView(container) {
-    let activeLab = "bits";
+  var STUDY_LAB_GROUPS = [
+    {
+      id: "code",
+      label: "Code & Web",
+      labs: [
+        { id: "js", label: "JS / TS" },
+        { id: "htmlcss", label: "HTML / CSS" },
+        { id: "sql", label: "SQL" },
+        { id: "regex", label: "Regex" },
+        { id: "git", label: "Git DAG" }
+      ]
+    },
+    {
+      id: "systems",
+      label: "Systems & Memory",
+      labs: [
+        { id: "bits", label: "Bits & IEEE 754" },
+        { id: "layout", label: "Memory & std140" },
+        { id: "memory", label: "Stack & Heap" },
+        { id: "cache", label: "L1 Cache" },
+        { id: "concurrency", label: "Threads" },
+        { id: "asm", label: "Assembly CPU" }
+      ]
+    },
+    {
+      id: "graphics",
+      label: "3D Graphics & Shaders",
+      labs: [
+        { id: "shader", label: "GLSL Shader" },
+        { id: "graphics", label: "3D & Pipeline" },
+        { id: "vulkan", label: "Vulkan Sync" }
+      ]
+    },
+    {
+      id: "ref",
+      label: "Quick Reference",
+      labs: [{ id: "ref", label: "STL / C# / Shaders" }]
+    }
+  ];
+  function renderCodingLabsView(container, enabledLabs) {
+    const allowed = new Set(enabledLabs);
+    const visibleGroups = STUDY_LAB_GROUPS.map((g2) => ({
+      ...g2,
+      labs: g2.labs.filter((l) => allowed.has(l.id))
+    })).filter((g2) => g2.labs.length > 0);
+    const visibleLabs = visibleGroups.flatMap((g2) => g2.labs);
+    if (visibleLabs.length === 0) {
+      container.innerHTML = `<div class="taro-card study-editor-section"><p class="taro-muted">No interactive labs are enabled for this module. Enable specific labs in Settings if needed.</p></div>`;
+      return;
+    }
+    let activeLab = visibleLabs[0].id;
     let bits32 = floatToBits32(3.1415927);
     let bitA = 180;
     let bitB = 108;
@@ -37240,66 +37325,33 @@ DOUBLE:
     let jsCode = JS_CHALLENGES[0].starter;
     let jsResults = null;
     let jsLogs = [];
-    const LAB_GROUPS = [
-      {
-        id: "code",
-        label: "Code & Web",
-        labs: [
-          { id: "js", label: "JS / TS" },
-          { id: "htmlcss", label: "HTML / CSS" },
-          { id: "sql", label: "SQL" },
-          { id: "regex", label: "Regex" },
-          { id: "git", label: "Git DAG" }
-        ]
-      },
-      {
-        id: "systems",
-        label: "Systems & Memory",
-        labs: [
-          { id: "bits", label: "Bits & IEEE 754" },
-          { id: "layout", label: "Memory & std140" },
-          { id: "memory", label: "Stack & Heap" },
-          { id: "cache", label: "L1 Cache" },
-          { id: "concurrency", label: "Threads" },
-          { id: "asm", label: "Assembly CPU" }
-        ]
-      },
-      {
-        id: "graphics",
-        label: "3D Graphics & Shaders",
-        labs: [
-          { id: "shader", label: "GLSL Shader" },
-          { id: "graphics", label: "3D & Pipeline" },
-          { id: "vulkan", label: "Vulkan Sync" }
-        ]
-      },
-      {
-        id: "ref",
-        label: "Quick Reference",
-        labs: [{ id: "ref", label: "STL / C# / Shaders" }]
-      }
-    ];
     const render3 = () => {
       stopShaderPlaygroundLoop();
-      const curGroup = LAB_GROUPS.find((g2) => g2.labs.some((l) => l.id === activeLab)) || LAB_GROUPS[0];
-      container.innerHTML = `
-      <div class="study-labs-shell">
-        <div class="study-tabs" style="margin-bottom:8px">
-          ${LAB_GROUPS.map(
+      const curGroup = visibleGroups.find((g2) => g2.labs.some((l) => l.id === activeLab)) || visibleGroups[0];
+      const useGroupedTabs = visibleGroups.length > 1 && visibleLabs.length > 6;
+      const navHtml = visibleLabs.length <= 1 ? "" : useGroupedTabs ? `<div class="study-tabs" style="margin-bottom:8px">
+              ${visibleGroups.map(
         (g2) => `<button type="button" class="study-tab${g2.id === curGroup.id ? " is-active" : ""}" data-lab-group="${g2.id}">${escapeHtml(g2.label)}</button>`
       ).join("")}
-        </div>
-        ${curGroup.labs.length > 1 ? `<div class="study-pill-row" style="margin-bottom:12px">
-                ${curGroup.labs.map(
+            </div>
+            ${curGroup.labs.length > 1 ? `<div class="study-pill-row" style="margin-bottom:12px">
+                    ${curGroup.labs.map(
         (l) => `<button type="button" class="study-filter-pill${activeLab === l.id ? " is-active" : ""}" data-lab="${l.id}">${escapeHtml(l.label)}</button>`
       ).join("")}
-              </div>` : ""}
+                  </div>` : ""}` : `<div class="study-pill-row" style="margin-bottom:12px">
+              ${visibleLabs.map(
+        (l) => `<button type="button" class="study-filter-pill${activeLab === l.id ? " is-active" : ""}" data-lab="${l.id}">${escapeHtml(l.label)}</button>`
+      ).join("")}
+            </div>`;
+      container.innerHTML = `
+      <div class="study-labs-shell">
+        ${navHtml}
         <div data-lab-body></div>
       </div>
     `;
       container.querySelectorAll("[data-lab-group]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const g2 = LAB_GROUPS.find((x) => x.id === btn.dataset.labGroup);
+          const g2 = visibleGroups.find((x) => x.id === btn.dataset.labGroup);
           if (g2 && g2.labs[0]) {
             activeLab = g2.labs[0].id;
             render3();
@@ -38163,6 +38215,8 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
     let challengePassPct = resolvedMastery.challengePassPct;
     let examDate = mod.exam_date || "";
     let targetMasteryPct = mod.target_mastery_pct || 90;
+    const selectedLabs = new Set(mod.labs || []);
+    let labsPanelOpen = selectedLabs.size > 0;
     let units = mod.units.map((u) => ({ ...u, lessons: [...u.lessons] }));
     const render3 = () => {
       container.innerHTML = `
@@ -38243,6 +38297,31 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
             </label>
           </div>
         </div>
+
+        <details class="taro-card study-editor-section study-collapsible" data-labs-details ${labsPanelOpen ? "open" : ""}>
+          <summary class="study-collapsible-summary">
+            <span>Optional Interactive Labs (${selectedLabs.size} enabled)</span>
+          </summary>
+          <div style="margin-top:10px">
+            <p class="taro-muted">Study is subject-agnostic. Leave all unchecked unless this module needs interactive coding, systems, or graphics sandboxes.</p>
+            ${selectedLabs.size > 0 ? `<div style="margin:8px 0"><button type="button" class="taro-btn" data-clear-labs>Disable all labs</button></div>` : ""}
+            <div class="study-labs-optin-grid">
+              ${STUDY_LAB_GROUPS.map(
+        (g2) => `<div class="study-labs-optin-group">
+                  <div class="study-section-label" style="margin-bottom:6px">${escapeHtml(g2.label)}</div>
+                  <div class="study-labs-optin-list">
+                    ${g2.labs.map(
+          (l) => `<label class="study-labs-optin-item">
+                          <input type="checkbox" data-toggle-lab="${l.id}" ${selectedLabs.has(l.id) ? "checked" : ""} />
+                          <span>${escapeHtml(l.label)}</span>
+                        </label>`
+        ).join("")}
+                  </div>
+                </div>`
+      ).join("")}
+            </div>
+          </div>
+        </details>
 
         <div class="taro-card study-editor-section">
           <div class="study-editor-head" style="margin-bottom:8px">
@@ -38338,6 +38417,22 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
       container.querySelector("[data-target-mastery]")?.addEventListener("input", (e) => {
         const n = Number(e.target.value);
         if (Number.isFinite(n)) targetMasteryPct = Math.max(60, Math.min(100, Math.round(n)));
+      });
+      container.querySelector("[data-labs-details]")?.addEventListener("toggle", (e) => {
+        labsPanelOpen = e.currentTarget.open;
+      });
+      container.querySelector("[data-clear-labs]")?.addEventListener("click", () => {
+        selectedLabs.clear();
+        render3();
+      });
+      container.querySelectorAll("[data-toggle-lab]").forEach((cb) => {
+        cb.addEventListener("change", () => {
+          const id = cb.dataset.toggleLab;
+          if (!id) return;
+          if (cb.checked) selectedLabs.add(id);
+          else selectedLabs.delete(id);
+          render3();
+        });
       });
       container.querySelector("[data-add-unit]")?.addEventListener("click", () => {
         const n = units.length + 1;
@@ -38469,6 +38564,7 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
           mastery: nextMastery,
           exam_date: /^\d{4}-\d{2}-\d{2}$/.test(examDate) ? examDate : void 0,
           target_mastery_pct: Math.max(60, Math.min(100, Math.round(targetMasteryPct || 90))),
+          labs: selectedLabs.size > 0 ? Array.from(selectedLabs) : void 0,
           units: units.map((u, i2) => ({
             ...u,
             title: u.title.trim() || `Unit ${i2 + 1}`,
@@ -41441,6 +41537,10 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
         });
         return;
       }
+      const enabledLabs = mod.labs && mod.labs.length > 0 ? mod.labs : [];
+      if (activeTab === "labs" && enabledLabs.length === 0) {
+        activeTab = "path";
+      }
       const mastery = getModuleMastery(mod, progressMap);
       root.innerHTML = `
       <div class="study-app">
@@ -41476,7 +41576,7 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
           <button type="button" class="study-tab${activeTab === "path" ? " is-active" : ""}" data-tab="path">Path</button>
           <button type="button" class="study-tab${activeTab === "guide" ? " is-active" : ""}" data-tab="guide">Study Guide</button>
           <button type="button" class="study-tab${activeTab === "cram" ? " is-active" : ""}" data-tab="cram">Cram &amp; Mistakes</button>
-          <button type="button" class="study-tab${activeTab === "labs" ? " is-active" : ""}" data-tab="labs">Labs</button>
+          ${enabledLabs.length > 0 ? `<button type="button" class="study-tab${activeTab === "labs" ? " is-active" : ""}" data-tab="labs">Labs</button>` : ""}
           <button type="button" class="study-tab${activeTab === "overview" ? " is-active" : ""}" data-tab="overview">Overview &amp; Stats</button>
         </nav>
 
@@ -41527,8 +41627,8 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
             await taro.ui.toast("Item restored to active reviews", "success");
           }
         });
-      } else if (activeTab === "labs") {
-        renderCodingLabsView(mount);
+      } else if (activeTab === "labs" && enabledLabs.length > 0) {
+        renderCodingLabsView(mount, enabledLabs);
       } else if (activeTab === "overview") {
         renderOverviewTab(mount);
       }

@@ -5,6 +5,7 @@ import type {
   QuestionType,
   StudyFlashcard,
   StudyGlossaryTerm,
+  StudyLabId,
   StudyLesson,
   StudyMasteryConfig,
   StudyModule,
@@ -27,6 +28,7 @@ import {
   STUDY_COLOR_PALETTE,
 } from './importer';
 import { QUESTION_TYPE_GROUPS, QUESTION_TYPE_LABELS } from './grading';
+import { STUDY_LAB_GROUPS } from './codingTools';
 import { escapeHtml, renderRichHtml } from './rich';
 import { buildWeakAreasPrompt, resolveMasteryConfig } from './srs';
 import { downloadOrCopyFile, makeId, mergeImportBundleIntoModule } from './store';
@@ -548,6 +550,8 @@ export function renderModuleSettingsView(
   let challengePassPct = resolvedMastery.challengePassPct;
   let examDate = mod.exam_date || '';
   let targetMasteryPct = mod.target_mastery_pct || 90;
+  const selectedLabs = new Set<StudyLabId>(mod.labs || []);
+  let labsPanelOpen = selectedLabs.size > 0;
   let units: StudyUnit[] = mod.units.map((u) => ({ ...u, lessons: [...u.lessons] }));
 
   const render = () => {
@@ -633,6 +637,37 @@ export function renderModuleSettingsView(
             </label>
           </div>
         </div>
+
+        <details class="taro-card study-editor-section study-collapsible" data-labs-details ${labsPanelOpen ? 'open' : ''}>
+          <summary class="study-collapsible-summary">
+            <span>Optional Interactive Labs (${selectedLabs.size} enabled)</span>
+          </summary>
+          <div style="margin-top:10px">
+            <p class="taro-muted">Study is subject-agnostic. Leave all unchecked unless this module needs interactive coding, systems, or graphics sandboxes.</p>
+            ${
+              selectedLabs.size > 0
+                ? `<div style="margin:8px 0"><button type="button" class="taro-btn" data-clear-labs>Disable all labs</button></div>`
+                : ''
+            }
+            <div class="study-labs-optin-grid">
+              ${STUDY_LAB_GROUPS.map(
+                (g) => `<div class="study-labs-optin-group">
+                  <div class="study-section-label" style="margin-bottom:6px">${escapeHtml(g.label)}</div>
+                  <div class="study-labs-optin-list">
+                    ${g.labs
+                      .map(
+                        (l) => `<label class="study-labs-optin-item">
+                          <input type="checkbox" data-toggle-lab="${l.id}" ${selectedLabs.has(l.id) ? 'checked' : ''} />
+                          <span>${escapeHtml(l.label)}</span>
+                        </label>`
+                      )
+                      .join('')}
+                  </div>
+                </div>`
+              ).join('')}
+            </div>
+          </div>
+        </details>
 
         <div class="taro-card study-editor-section">
           <div class="study-editor-head" style="margin-bottom:8px">
@@ -752,6 +787,22 @@ export function renderModuleSettingsView(
     container.querySelector<HTMLInputElement>('[data-target-mastery]')?.addEventListener('input', (e) => {
       const n = Number((e.target as HTMLInputElement).value);
       if (Number.isFinite(n)) targetMasteryPct = Math.max(60, Math.min(100, Math.round(n)));
+    });
+    container.querySelector<HTMLDetailsElement>('[data-labs-details]')?.addEventListener('toggle', (e) => {
+      labsPanelOpen = (e.currentTarget as HTMLDetailsElement).open;
+    });
+    container.querySelector('[data-clear-labs]')?.addEventListener('click', () => {
+      selectedLabs.clear();
+      render();
+    });
+    container.querySelectorAll<HTMLInputElement>('[data-toggle-lab]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const id = cb.dataset.toggleLab as StudyLabId;
+        if (!id) return;
+        if (cb.checked) selectedLabs.add(id);
+        else selectedLabs.delete(id);
+        render();
+      });
     });
     container.querySelector('[data-add-unit]')?.addEventListener('click', () => {
       const n = units.length + 1;
@@ -883,6 +934,7 @@ export function renderModuleSettingsView(
         mastery: nextMastery,
         exam_date: /^\d{4}-\d{2}-\d{2}$/.test(examDate) ? examDate : undefined,
         target_mastery_pct: Math.max(60, Math.min(100, Math.round(targetMasteryPct || 90))),
+        labs: selectedLabs.size > 0 ? Array.from(selectedLabs) : undefined,
         units: units.map((u, i) => ({
           ...u,
           title: u.title.trim() || `Unit ${i + 1}`,

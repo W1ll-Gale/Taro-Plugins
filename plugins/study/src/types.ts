@@ -25,6 +25,23 @@ export type MasteryPace = 'fast' | 'balanced' | 'thorough';
 export type ReviewRating = 1 | 2 | 3 | 4;
 export type MasteryTier = 'unstarted' | 'bronze' | 'silver' | 'gold' | 'crowned';
 
+export type StudyLabId =
+  | 'js'
+  | 'htmlcss'
+  | 'sql'
+  | 'regex'
+  | 'git'
+  | 'bits'
+  | 'layout'
+  | 'memory'
+  | 'cache'
+  | 'concurrency'
+  | 'asm'
+  | 'shader'
+  | 'graphics'
+  | 'vulkan'
+  | 'ref';
+
 export interface StudyMasteryConfig {
   /** Overall pacing preset: 'fast' (~1-2 right), 'balanced' (~2-3 right), 'thorough' (~3-4 right). */
   pace?: MasteryPace;
@@ -337,6 +354,8 @@ export interface StudyModule {
   exam_date?: string;
   /** Optional target mastery % for exam readiness (default 90). */
   target_mastery_pct?: number;
+  /** Optional opt-in interactive labs enabled for this module. Omitted/empty hides the Labs tab. */
+  labs?: StudyLabId[];
   units: StudyUnit[];
   updatedAt?: string;
 }
@@ -457,6 +476,7 @@ export interface NormalizedImportBundle {
     mastery?: StudyMasteryConfig;
     exam_date?: string;
     target_mastery_pct?: number;
+    labs?: StudyLabId[];
   };
   units: NormalizedImportUnit[];
 }
