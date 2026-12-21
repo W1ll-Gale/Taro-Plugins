@@ -25,6 +25,7 @@ async function loadTsBundle() {
     export * from ${JSON.stringify(path.join(studySrc, 'importer.ts'))};
     export * from ${JSON.stringify(path.join(studySrc, 'rich.ts'))};
     export * from ${JSON.stringify(path.join(studySrc, 'store.ts'))};
+    export * from ${JSON.stringify(path.join(studySrc, 'codingTools.ts'))};
     export { initStudyPlugin } from ${JSON.stringify(path.join(studySrc, 'index.ts'))};
     `,
     'utf8'
@@ -517,6 +518,89 @@ try {
   assert.equal(reExported.bundle.units[0].lessons[0].mastery_reps, 3);
   assert.equal(reExported.bundle.units[0].lessons[0].questions[0].mastery_reps, 4);
   console.log('  ok  independent track mastery, Mastery Challenge promotion, and authored mastery config round-trip');
+
+  // 11. All 8 new v2.0 question types + multi-line spot_bug grading
+  const v2Qs = [
+    { ...baseMeta, id: 'v1', slug: 'v1', type: 'multi_mcq', payload: { prompt: 'Pick UB', options: ['Null deref', 'Unsigned wrap', 'Dangling ref'], correct_indices: [0, 2], explanation: 'ok' } },
+    { ...baseMeta, id: 'v2', slug: 'v2', type: 'short_answer', payload: { prompt: 'Move cast?', answers: ['std::move'], ignore_whitespace: true, explanation: 'ok' } },
+    { ...baseMeta, id: 'v3', slug: 'v3', type: 'numeric', payload: { prompt: 'Offset?', expected: 16, tolerance: 0, unit: 'bytes', explanation: 'ok' } },
+    { ...baseMeta, id: 'v4', slug: 'v4', type: 'parsons', payload: { prompt: 'Code', lines: [{ text: 'if (x) {', indent: 0 }, { text: 'return 1;', indent: 1 }, { text: '}', indent: 0 }], distractors: ['goto end;'], explanation: 'ok' } },
+    { ...baseMeta, id: 'v5', slug: 'v5', type: 'trace_table', payload: { prompt: 'Trace', code: 'x=2;', columns: ['x'], rows: [{ label: 'S1', cells: { x: '2' } }], explanation: 'ok' } },
+    { ...baseMeta, id: 'v6', slug: 'v6', type: 'classify', payload: { prompt: 'Sort', buckets: ['OK', 'UB'], items: [{ text: 'uint wrap', bucket: 0 }, { text: 'null deref', bucket: 1 }], explanation: 'ok' } },
+    { ...baseMeta, id: 'v7', slug: 'v7', type: 'code_review', payload: { prompt: 'PR?', diff: '- int a;\n+ int a = 0;', options: ['Fixes uninit read', 'Breaks build'], correct_index: 0, explanation: 'ok' } },
+    { ...baseMeta, id: 'v8', slug: 'v8', type: 'complexity', payload: { prompt: 'Big-O?', time_worst: 'O(log n)', space: 'O(1)', explanation: 'ok' } },
+    { ...baseMeta, id: 'v9', slug: 'v9', type: 'spot_bug', payload: { prompt: 'Two leaks', code: 'a\nb\nc\nd', buggy_line: 1, buggy_lines: [1, 3], explanation: 'ok' } },
+  ];
+  const v2Ans = [
+    { kind: 'multi_option', indices: [2, 0] },
+    { kind: 'short_answer', text: 'STD::MOVE' },
+    { kind: 'numeric', raw: '16' },
+    { kind: 'parsons', selected: [{ poolIdx: 0, indent: 0 }, { poolIdx: 1, indent: 1 }, { poolIdx: 2, indent: 0 }], pool: [{ text: 'if (x) {' }, { text: 'return 1;' }, { text: '}' }] },
+    { kind: 'trace_table', cells: { '0|x': '2' } },
+    { kind: 'classify', placements: { 0: 0, 1: 1 } },
+    { kind: 'option', index: 0 },
+    { kind: 'complexity', time_worst: 'O(log n)', space: 'O(1)' },
+    { kind: 'spot_bug', line: 1, lines: [1, 3], reason: null },
+  ];
+  v2Qs.forEach((q, i) => {
+    assert.equal(mod.isAnswerComplete(q, v2Ans[i]), true, `${q.type} should be complete`);
+    assert.equal(mod.gradeQuestion(q, v2Ans[i]), true, `${q.type} should grade true`);
+  });
+  assert.equal(mod.gradeQuestion(v2Qs[3], { ...v2Ans[3], selected: [{ poolIdx: 0, indent: 0 }, { poolIdx: 1, indent: 0 }, { poolIdx: 2, indent: 0 }] }), false, 'parsons with wrong indent must fail');
+
+  // 12. FSRS-lite retention, decay, suspend/bury, leech, exam plan, interleave, cloze flashcards
+  const oldCrowned = mod.computeMasteredProgress(undefined, testLesson.questions[0].id, 'question', new Date('2026-01-01T00:00:00Z'));
+  const decayedRetention = mod.predictItemRetention(oldCrowned, new Date('2026-06-01T00:00:00Z').getTime());
+  assert.ok(decayedRetention < 75, 'old mastered item should show decayed retention');
+  assert.equal(mod.isItemDue({ ...pGood1, suspended: true }, now.getTime()), false, 'suspended item must not be due');
+  assert.equal(mod.isItemLeech({ ...pAgain, lapses: 4, mastery_score: 40 }), true);
+
+  const examMod = { ...merged2, exam_date: '2026-06-11', target_mastery_pct: 90 };
+  const examPlan = mod.computeExamPlan(examMod, {}, now);
+  assert.equal(examPlan.daysLeft, 10);
+  assert.ok(examPlan.recommendedDailyItems >= 5);
+
+  const clozeParsed = mod.parseFlashcardCloze('In std140, vec3 aligns to {{c1::16 bytes}}.');
+  assert.equal(clozeParsed.hasCloze, true);
+  assert.deepEqual(clozeParsed.blanks, ['16 bytes']);
+
+  const interleaved = mod.interleaveByUnit([{ unitId: 'a' }, { unitId: 'a' }, { unitId: 'b' }, { unitId: 'b' }]);
+  assert.deepEqual(interleaved.map((x) => x.unitId), ['a', 'b', 'a', 'b']);
+
+  // 13. Coding & Graphics lab engines (IEEE 754, std140/std430 layout), rich code tabs/steppers, Markdown->Cards, Coding Sample
+  const uboLayout = mod.computeStructLayout([{ name: 'intensity', type: 'int32 / float' }, { name: 'color', type: 'vec3' }], 'std140');
+  assert.equal(uboLayout.fields[1].offset, 16, 'vec3 in std140 must align to byte offset 16');
+  assert.equal(uboLayout.totalSize, 32, 'std140 struct size rounds up to 16-byte multiple');
+
+  const nanInfo = mod.float32BitsToInfo(0x7fc00001);
+  assert.equal(nanInfo.floatStr, 'NaN');
+  const negZero = mod.float32BitsToInfo(0x80000000);
+  assert.equal(negZero.floatStr, '-0.0');
+
+  const codingSample = mod.createCodingSampleBundle();
+  const codingJson = JSON.stringify({ schema_version: 1, module: { ...codingSample.module, units: codingSample.units } });
+  const codingVal = mod.parseAndValidateStudyImport(codingJson);
+  assert.equal(codingVal.ok, true, `coding sample should validate: ${codingVal.errors.join('; ')}`);
+
+  const richCodeHtml = mod.renderRichHtml(codingSample.units[0].lessons[0].summary_md);
+  assert.ok(richCodeHtml.includes('study-code-tabs'), 'tabs fenced block should render switchable tabs');
+  assert.ok(richCodeHtml.includes('study-stepper-box'), 'stepper fenced block should render interactive stepper');
+
+  const mdGen = mod.generateCardsFromMarkdown('- **RAII**: Tie cleanup to scope.\nIn std140, vec3 is {{c1::16 bytes}}.');
+  assert.equal(mdGen.flashcards.length, 1);
+  assert.equal(mdGen.clozeQuestions.length, 1);
+
+  const diffPreview = mod.computeImportDiff(merged2, val.bundle);
+  assert.equal(diffPreview.updatedUnits, 1);
+  assert.equal(diffPreview.newUnits, 0);
+
+  const analyticsAfter = await mod.recordStudyAnalyticsBatch(env.taro, {
+    questionOutcomes: [{ type: 'trace_table', tags: ['cpp'], correct: true }],
+    examRecord: { id: 'ex1', moduleId: 'mod-1', moduleTitle: 'Mod', date: now.toISOString(), correct: 8, total: 10, pct: 80, passed: true },
+  });
+  assert.equal(analyticsAfter.byType.trace_table.correct, 1);
+  assert.equal(analyticsAfter.examHistory.length, 1);
+  console.log('  ok  v2.0 question types, FSRS-lite retention, exam plan, std140/IEEE 754 labs, rich steppers/tabs, Markdown->Cards, and analytics');
 
   console.log('All Study plugin tests passed!');
 } finally {

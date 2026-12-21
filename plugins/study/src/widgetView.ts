@@ -1,7 +1,8 @@
 import type { TaroPluginSdk } from '../../../sdk/index';
 import { escapeHtml } from './rich';
 import { listWorkspaceStudyModules, loadUserStudyState, STUDY_ITEM_KIND } from './store';
-import { computeLevelFromXp } from './srs';
+import { computeLevelFromXp, getTodayLocalDateStr } from './srs';
+import { getTodayActivity } from './profile';
 
 export async function mountStudyWidget(root: HTMLElement, taro: TaroPluginSdk): Promise<void> {
   const render = async () => {
@@ -12,10 +13,18 @@ export async function mountStudyWidget(root: HTMLElement, taro: TaroPluginSdk): 
     const dailyGoal = Number(userCfg.daily_xp_goal) || 50;
     const defaultModuleId = typeof wsCfg.default_module === 'string' ? wsCfg.default_module : '';
 
-    const [{ profile }, modules] = await Promise.all([
+    const [{ profile, activityMap }, modules] = await Promise.all([
       loadUserStudyState(taro, dailyGoal),
       listWorkspaceStudyModules(taro),
     ]);
+    const todayAct = getTodayActivity(activityMap);
+    const todayStr = getTodayLocalDateStr();
+    const daysUntil = (examDate?: string): number | null => {
+      if (!examDate || !/^\d{4}-\d{2}-\d{2}$/.test(examDate)) return null;
+      const [y, m, d] = examDate.split('-').map(Number);
+      const [ty, tm, td] = todayStr.split('-').map(Number);
+      return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(ty, tm - 1, td)) / 86_400_000);
+    };
 
     // Put default module first, then modules with most due items
     const sorted = [...modules].sort((a, b) => {
@@ -34,6 +43,7 @@ export async function mountStudyWidget(root: HTMLElement, taro: TaroPluginSdk): 
           <div class="study-widget-stats">
             <span class="study-pill is-accent">${profile.streak_count}d streak</span>
             <span class="study-pill">${profile.xp_today}/${profile.daily_xp_goal} XP today</span>
+            ${todayAct.study_minutes ? `<span class="study-pill">${todayAct.study_minutes}m focus</span>` : ''}
             <span class="study-pill">${level.title}</span>
           </div>
           ${
@@ -60,17 +70,20 @@ export async function mountStudyWidget(root: HTMLElement, taro: TaroPluginSdk): 
                 ${sorted
                   .slice(0, 5)
                   .map(
-                    (m) => `<button type="button" class="study-widget-row" data-open-mod="${escapeHtml(m.itemId)}">
+                    (m) => {
+                      const dLeft = daysUntil(m.examDate);
+                      return `<button type="button" class="study-widget-row" data-open-mod="${escapeHtml(m.itemId)}">
                       <span class="study-color-dot" style="background:${escapeHtml(m.color)}"></span>
                       <span class="study-widget-row-main">
                         <span class="study-widget-row-title">${m.code ? `<strong>${escapeHtml(m.code)}</strong> · ` : ''}${escapeHtml(m.title)}</span>
-                        <span class="study-widget-row-meta taro-muted">${m.masteryPct}% mastered · ${m.lessons} lesson${m.lessons === 1 ? '' : 's'}</span>
+                        <span class="study-widget-row-meta taro-muted">${m.masteryPct}% mastered · ${m.lessons} lesson${m.lessons === 1 ? '' : 's'}${dLeft !== null && dLeft >= 0 ? ` · Exam in ${dLeft}d` : ''}</span>
                         <span class="study-progress-track study-widget-row-bar"><span class="study-progress-fill" style="width:${m.masteryPct}%;background:${escapeHtml(m.color)}"></span></span>
                       </span>
-                      <span class="study-badge ${m.dueItems > 0 ? 'is-warn' : 'is-good'}">
-                        ${m.dueItems > 0 ? 'Ready' : 'Done'}
+                      <span class="study-badge ${m.needsRefreshCount ? 'is-warn' : m.dueItems > 0 ? 'is-warn' : 'is-good'}">
+                        ${m.needsRefreshCount ? 'Refresh' : m.dueItems > 0 ? 'Ready' : 'Done'}
                       </span>
-                    </button>`
+                    </button>`;
+                    }
                   )
                   .join('')}
               </div>`

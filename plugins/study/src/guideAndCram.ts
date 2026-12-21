@@ -2,7 +2,7 @@ import type { TaroPluginSdk } from '../../../sdk/index';
 import type { StudyGlossaryTerm, StudyLesson, StudyModule, StudyProgress, StudyUnit } from './types';
 import { exportStudyGuideToMarkdown, slugify } from './importer';
 import { escapeHtml, renderRichHtml } from './rich';
-import { isItemMistake } from './srs';
+import { isItemLeech, isItemMistake } from './srs';
 import { downloadOrCopyFile } from './store';
 import { summarizeCorrectAnswer } from './grading';
 
@@ -25,6 +25,7 @@ export function renderStudyGuideView(
   let unitFilter = opts.initialUnitId || 'all';
   let lessonFilter = opts.initialLessonId || 'all';
   let includeCards = true;
+  let compactPrint = false;
   let query = '';
 
   const getFilteredUnits = (): StudyUnit[] => {
@@ -74,7 +75,7 @@ export function renderStudyGuideView(
     const nextLesson = flatIdx >= 0 && flatIdx + 1 < flatLessons.length ? flatLessons[flatIdx + 1] : null;
 
     container.innerHTML = `
-      <div class="study-guide-shell study-print-sheet">
+      <div class="study-guide-shell study-print-sheet${compactPrint ? ' is-compact-sheet' : ''}">
         <div class="study-guide-controls taro-card study-no-print">
           <div class="study-guide-row">
             ${onBack ? `<button type="button" class="taro-btn" data-back>Back</button>` : ''}
@@ -106,6 +107,10 @@ export function renderStudyGuideView(
             <label class="study-check-label">
               <input type="checkbox" ${includeCards ? 'checked' : ''} data-toggle-cards />
               <span>Include flashcard Q&amp;A recap</span>
+            </label>
+            <label class="study-check-label">
+              <input type="checkbox" ${compactPrint ? 'checked' : ''} data-toggle-compact />
+              <span>2-column A4 cram sheet</span>
             </label>
             <div class="study-btn-group">
               <button type="button" class="taro-btn" data-print-guide>Print / PDF</button>
@@ -231,6 +236,10 @@ export function renderStudyGuideView(
       includeCards = (e.target as HTMLInputElement).checked;
       render();
     });
+    container.querySelector<HTMLInputElement>('[data-toggle-compact]')?.addEventListener('change', (e) => {
+      compactPrint = (e.target as HTMLInputElement).checked;
+      render();
+    });
 
     const buildMd = () =>
       exportStudyGuideToMarkdown({
@@ -266,17 +275,18 @@ export function renderCramView(
     progressMap: Record<string, StudyProgress>;
     glossary: StudyGlossaryTerm[];
     onToggleStar: (itemId: string, itemType: 'flashcard' | 'question') => Promise<void>;
+    onUnsuspend?: (itemId: string, itemType: 'flashcard' | 'question') => Promise<void>;
   }
 ) {
-  const { mod, progressMap, glossary, onToggleStar } = opts;
+  const { mod, progressMap, glossary, onToggleStar, onUnsuspend } = opts;
   let query = '';
-  let filter: 'all' | 'flashcards' | 'questions' | 'glossary' | 'starred' | 'weak' = 'all';
+  let filter: 'all' | 'flashcards' | 'questions' | 'glossary' | 'starred' | 'weak' | 'leeches' | 'suspended' = 'all';
   let revealAll = false;
   const revealedIds = new Set<string>();
 
   type CramEntry =
-    | { kind: 'flashcard'; id: string; unitTitle: string; lessonTitle: string; front: string; back: string; starred: boolean; weak: boolean; mastery: number }
-    | { kind: 'question'; id: string; unitTitle: string; lessonTitle: string; qType: string; prompt: string; answer: string; explanation: string; starred: boolean; weak: boolean; mastery: number }
+    | { kind: 'flashcard'; id: string; unitTitle: string; lessonTitle: string; front: string; back: string; starred: boolean; weak: boolean; leech: boolean; suspended: boolean; note: string; mastery: number }
+    | { kind: 'question'; id: string; unitTitle: string; lessonTitle: string; qType: string; prompt: string; answer: string; explanation: string; starred: boolean; weak: boolean; leech: boolean; suspended: boolean; note: string; mastery: number }
     | { kind: 'glossary'; id: string; unitTitle: string; lessonTitle: string; term: string; info: string; syntax?: string };
 
   const buildEntries = (): CramEntry[] => {
@@ -294,6 +304,9 @@ export function renderCramView(
             back: fc.back,
             starred: Boolean(p?.bookmarked),
             weak: isItemMistake(p),
+            leech: isItemLeech(p),
+            suspended: Boolean(p?.suspended),
+            note: p?.user_note || '',
             mastery: p?.mastery_score ?? 0,
           });
         }
@@ -311,6 +324,9 @@ export function renderCramView(
             explanation: q.payload.explanation || '',
             starred: Boolean(p?.bookmarked),
             weak: isItemMistake(p),
+            leech: isItemLeech(p),
+            suspended: Boolean(p?.suspended),
+            note: p?.user_note || '',
             mastery: p?.mastery_score ?? 0,
           });
         }
@@ -339,23 +355,27 @@ export function renderCramView(
       if (filter === 'glossary' && e.kind !== 'glossary') return false;
       if (filter === 'starred' && (e.kind === 'glossary' || !e.starred)) return false;
       if (filter === 'weak' && (e.kind === 'glossary' || !e.weak)) return false;
+      if (filter === 'leeches' && (e.kind === 'glossary' || !e.leech)) return false;
+      if (filter === 'suspended' && (e.kind === 'glossary' || !e.suspended)) return false;
       if (!qLower) return true;
       if (e.kind === 'flashcard') {
-        return `${e.unitTitle} ${e.lessonTitle} ${e.front} ${e.back}`.toLowerCase().includes(qLower);
+        return `${e.unitTitle} ${e.lessonTitle} ${e.front} ${e.back} ${e.note}`.toLowerCase().includes(qLower);
       }
       if (e.kind === 'question') {
-        return `${e.unitTitle} ${e.lessonTitle} ${e.prompt} ${e.answer} ${e.explanation}`.toLowerCase().includes(qLower);
+        return `${e.unitTitle} ${e.lessonTitle} ${e.prompt} ${e.answer} ${e.explanation} ${e.note}`.toLowerCase().includes(qLower);
       }
       return `${e.unitTitle} ${e.lessonTitle} ${e.term} ${e.info} ${e.syntax || ''}`.toLowerCase().includes(qLower);
     });
 
     const pills: Array<{ id: typeof filter; label: string }> = [
       { id: 'all', label: 'All' },
-      { id: 'flashcards', label: 'Flashcards' },
-      { id: 'questions', label: 'Questions' },
-      { id: 'glossary', label: 'Glossary' },
+      { id: 'weak', label: 'Mistake Notebook' },
+      { id: 'leeches', label: 'Leeches' },
       { id: 'starred', label: 'Starred' },
-      { id: 'weak', label: 'Weak spots' },
+      { id: 'questions', label: 'Questions' },
+      { id: 'flashcards', label: 'Flashcards' },
+      { id: 'glossary', label: 'Glossary' },
+      { id: 'suspended', label: 'Suspended' },
     ];
 
     container.innerHTML = `
@@ -398,8 +418,11 @@ export function renderCramView(
                           <span class="study-badge">Flashcard</span>
                           <span class="taro-muted">${escapeHtml(e.lessonTitle)} · ${e.mastery}%</span>
                           <button type="button" class="study-ghost-btn${e.starred ? ' is-starred' : ''}" data-star-id="${escapeHtml(e.id)}" data-star-type="flashcard">${e.starred ? '★' : '☆'}</button>
+                          ${e.leech ? `<span class="study-badge is-danger">Leech</span>` : ''}
+                          ${e.suspended && onUnsuspend ? `<button type="button" class="study-ghost-btn" data-unsuspend-id="${escapeHtml(e.id)}" data-unsuspend-type="flashcard">Unsuspend</button>` : ''}
                         </div>
                         <div class="study-prose">${renderRichHtml(e.front, { inline: true, glossary })}</div>
+                        ${e.note ? `<div class="study-personal-note-preview">${escapeHtml(e.note)}</div>` : ''}
                         ${
                           isOpen
                             ? `<div class="study-cram-answer">${renderRichHtml(e.back, { inline: false, glossary })}</div>`
@@ -412,8 +435,11 @@ export function renderCramView(
                         <span class="study-badge">${escapeHtml(e.qType.replace('_', ' '))}</span>
                         <span class="taro-muted">${escapeHtml(e.lessonTitle)} · ${e.mastery}%</span>
                         <button type="button" class="study-ghost-btn${e.starred ? ' is-starred' : ''}" data-star-id="${escapeHtml(e.id)}" data-star-type="question">${e.starred ? '★' : '☆'}</button>
+                        ${e.leech ? `<span class="study-badge is-danger">Leech</span>` : ''}
+                        ${e.suspended && onUnsuspend ? `<button type="button" class="study-ghost-btn" data-unsuspend-id="${escapeHtml(e.id)}" data-unsuspend-type="question">Unsuspend</button>` : ''}
                       </div>
                       <div class="study-prose">${renderRichHtml(e.prompt, { inline: true, glossary })}</div>
+                      ${e.note ? `<div class="study-personal-note-preview">${escapeHtml(e.note)}</div>` : ''}
                       ${
                         isOpen
                           ? `<div class="study-cram-answer">
@@ -458,6 +484,13 @@ export function renderCramView(
     container.querySelectorAll<HTMLButtonElement>('[data-star-id]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         await onToggleStar(btn.dataset.starId || '', btn.dataset.starType as 'flashcard' | 'question');
+        render();
+      });
+    });
+    container.querySelectorAll<HTMLButtonElement>('[data-unsuspend-id]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!onUnsuspend) return;
+        await onUnsuspend(btn.dataset.unsuspendId || '', btn.dataset.unsuspendType as 'flashcard' | 'question');
         render();
       });
     });

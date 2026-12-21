@@ -48,8 +48,8 @@
     {
       "id": "org.taro.study",
       "name": "Study",
-      "version": "1.4.0",
-      "description": "Offline, encrypted spaced-repetition study modules with lessons, Markdown cheat sheets, flashcards, 7 interactive question types, timed mock exams, AI-chat JSON import, streaks, and daily quests.",
+      "version": "2.0.0",
+      "description": "Offline, encrypted spaced-repetition study modules with FSRS-lite retention, 15 interactive question types, coding & graphics labs (IEEE 754, std140/std430, 3D pipeline), Mastery Tests, Learn/Blitz/Feynman modes, and AI-chat JSON import.",
       "author": "Taro Contributors",
       "icon": "🎓",
       "iconUrl": "https://plugins.taro.day/plugins/study/icon.svg",

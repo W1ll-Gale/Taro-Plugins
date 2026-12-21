@@ -1,11 +1,19 @@
 export type QuestionType =
   | 'mcq'
+  | 'multi_mcq'
   | 'true_false'
   | 'cloze'
+  | 'short_answer'
+  | 'numeric'
   | 'match_pairs'
   | 'order_steps'
   | 'predict_output'
-  | 'spot_bug';
+  | 'spot_bug'
+  | 'parsons'
+  | 'trace_table'
+  | 'classify'
+  | 'code_review'
+  | 'complexity';
 
 export type QuestionDifficulty = 'easy' | 'medium' | 'hard';
 export type MasteryPace = 'fast' | 'balanced' | 'thorough';
@@ -23,83 +31,182 @@ export interface StudyMasteryConfig {
   challenge_pass_pct?: number;
 }
 
-export interface McqPayload {
+export interface BaseQuestionPayload {
   prompt: string;
+  hint?: string;
+  explanation: string;
+  /** Optional elaborative "Why?" follow-up shown after answering right. */
+  followup_prompt?: string;
+  followup_answer?: string;
+  /** Optional step-by-step worked solution revealed one step at a time. */
+  solution_steps?: string[];
+}
+
+export interface McqPayload extends BaseQuestionPayload {
   code?: string;
   code_lang?: string;
   options: string[];
   correct_index: number;
-  hint?: string;
-  explanation: string;
 }
 
-export interface PredictOutputPayload {
-  prompt: string;
+export interface MultiMcqPayload extends BaseQuestionPayload {
+  code?: string;
+  code_lang?: string;
+  options: string[];
+  correct_indices: number[];
+}
+
+export interface PredictOutputPayload extends BaseQuestionPayload {
   code: string;
   code_lang?: string;
   options: string[];
   correct_index: number;
-  hint?: string;
-  explanation: string;
 }
 
-export interface TrueFalsePayload {
-  prompt: string;
+export interface TrueFalsePayload extends BaseQuestionPayload {
   code?: string;
   code_lang?: string;
   correct: boolean;
-  hint?: string;
-  explanation: string;
 }
 
-export interface ClozePayload {
-  prompt: string;
+export interface ClozePayload extends BaseQuestionPayload {
   template: string;
   blanks: string[];
   word_bank: string[];
   code_lang?: string;
-  hint?: string;
-  explanation: string;
 }
 
-export interface MatchPairsPayload {
-  prompt: string;
+export interface ShortAnswerPayload extends BaseQuestionPayload {
+  code?: string;
+  code_lang?: string;
+  answers: string[];
+  placeholder?: string;
+  case_sensitive?: boolean;
+  ignore_whitespace?: boolean;
+}
+
+export interface NumericPayload extends BaseQuestionPayload {
+  code?: string;
+  code_lang?: string;
+  expected: number;
+  tolerance?: number;
+  tolerance_pct?: number;
+  unit?: string;
+}
+
+export interface MatchPairsPayload extends BaseQuestionPayload {
   pairs: Array<{ left: string; right: string }>;
-  hint?: string;
-  explanation: string;
 }
 
-export interface OrderStepsPayload {
-  prompt: string;
+export interface OrderStepsPayload extends BaseQuestionPayload {
   steps: string[];
-  hint?: string;
-  explanation: string;
 }
 
-export interface SpotBugPayload {
-  prompt: string;
+export interface SpotBugPayload extends BaseQuestionPayload {
   code: string;
   code_lang?: string;
   buggy_line: number;
+  /** Optional multi-line support: when present, learner must select all listed 1-based lines. */
+  buggy_lines?: number[];
+  /** Optional fixed line shown/validated after spotting the bug. */
+  fixed_line?: string;
   reasons?: string[];
   correct_reason_index?: number;
-  hint?: string;
-  explanation: string;
+}
+
+export interface ParsonsLine {
+  text: string;
+  indent: number;
+}
+
+export interface ParsonsPayload extends BaseQuestionPayload {
+  code_lang?: string;
+  /** Lines in their exact correct order and indentation level (0..4). */
+  lines: ParsonsLine[];
+  /** Optional distractor lines that should be left in the bank unused. */
+  distractors?: string[];
+}
+
+export interface TraceTableRow {
+  label: string;
+  /** Expected value per column name (excluding the first label column). */
+  cells: Record<string, string>;
+  /** Column names whose values are pre-filled (read-only) for the learner. */
+  given?: string[];
+}
+
+export interface TraceTablePayload extends BaseQuestionPayload {
+  code: string;
+  code_lang?: string;
+  /** Column headers for tracked variables / outputs (e.g. ["i", "sum", "out"]). */
+  columns: string[];
+  rows: TraceTableRow[];
+}
+
+export interface ClassifyItem {
+  text: string;
+  bucket: number;
+  code?: string;
+}
+
+export interface ClassifyPayload extends BaseQuestionPayload {
+  code_lang?: string;
+  buckets: string[];
+  items: ClassifyItem[];
+}
+
+export interface CodeReviewPayload extends BaseQuestionPayload {
+  /** Unified diff snippet with +, -, and context lines. */
+  diff: string;
+  code_lang?: string;
+  options: string[];
+  correct_index: number;
+}
+
+export interface ComplexityPayload extends BaseQuestionPayload {
+  code?: string;
+  code_lang?: string;
+  time_worst: string;
+  space: string;
+  time_best?: string;
+  time_avg?: string;
+  /** Optional custom choices; defaults to standard Big-O set. */
+  choices?: string[];
 }
 
 export type StudyQuestionPayload =
   | McqPayload
+  | MultiMcqPayload
   | PredictOutputPayload
   | TrueFalsePayload
   | ClozePayload
+  | ShortAnswerPayload
+  | NumericPayload
   | MatchPairsPayload
   | OrderStepsPayload
-  | SpotBugPayload;
+  | SpotBugPayload
+  | ParsonsPayload
+  | TraceTablePayload
+  | ClassifyPayload
+  | CodeReviewPayload
+  | ComplexityPayload;
 
 export interface StudyGlossaryTerm {
   term: string;
   info: string;
   syntax?: string;
+}
+
+export interface StudyLinkedItem {
+  itemId: string;
+  title: string;
+  kind: string;
+}
+
+export interface StudyItemFlag {
+  id: string;
+  text: string;
+  createdAt: string;
 }
 
 export interface StudyFlashcard {
@@ -111,6 +218,7 @@ export interface StudyFlashcard {
   hint?: string;
   tags: string[];
   position: number;
+  flags?: StudyItemFlag[];
 }
 
 export interface StudyQuestion {
@@ -125,6 +233,7 @@ export interface StudyQuestion {
   tags: string[];
   position: number;
   synthesized?: boolean;
+  flags?: StudyItemFlag[];
 }
 
 export interface StudyLesson {
@@ -135,6 +244,7 @@ export interface StudyLesson {
   subtitle?: string;
   summary_md?: string;
   glossary?: StudyGlossaryTerm[];
+  linked_items?: StudyLinkedItem[];
   /** Optional author override: clean correct answers needed to master items in this lesson (1-6). */
   mastery_reps?: number;
   position: number;
@@ -148,6 +258,7 @@ export interface StudyUnit {
   title: string;
   description?: string;
   color?: string;
+  linked_items?: StudyLinkedItem[];
   position: number;
   lessons: StudyLesson[];
 }
@@ -160,6 +271,10 @@ export interface StudyModule {
   description?: string;
   color: string;
   mastery?: StudyMasteryConfig;
+  /** Optional target exam date in YYYY-MM-DD format for daily pacing & readiness. */
+  exam_date?: string;
+  /** Optional target mastery % for exam readiness (default 90). */
+  target_mastery_pct?: number;
   units: StudyUnit[];
   updatedAt?: string;
 }
@@ -172,12 +287,20 @@ export interface StudyProgress {
   repetitions: number;
   lapses: number;
   mastery_score: number;
+  /** FSRS-lite memory stability in days (time until predicted retention drops to 90%). */
+  stability_days?: number;
+  /** FSRS-lite item difficulty (1..10, default 5). */
+  difficulty_d?: number;
   times_seen: number;
   times_correct: number;
   last_reviewed_at: string | null;
   next_review_at: string | null;
   bookmarked?: boolean;
   user_note?: string | null;
+  /** Excluded from reviews until unsuspended. */
+  suspended?: boolean;
+  /** Local YYYY-MM-DD date until which this item is buried (skipped). */
+  buried_until?: string | null;
 }
 
 export interface StudyProfile {
@@ -199,7 +322,31 @@ export interface StudyDailyActivity {
   reviewed: number;
   sessions: number;
   max_combo: number;
+  study_minutes?: number;
   quests_claimed: string[];
+}
+
+export interface StudyTypeStat {
+  answered: number;
+  correct: number;
+}
+
+export interface StudyMockExamRecord {
+  id: string;
+  moduleId: string;
+  moduleTitle: string;
+  date: string;
+  correct: number;
+  total: number;
+  pct: number;
+  passed: boolean;
+  durationSec?: number;
+}
+
+export interface StudyAnalytics {
+  byType: Record<string, StudyTypeStat>;
+  byTag: Record<string, StudyTypeStat>;
+  examHistory: StudyMockExamRecord[];
 }
 
 export interface NormalizedImportLesson {
@@ -246,6 +393,8 @@ export interface NormalizedImportBundle {
     description?: string;
     color: string;
     mastery?: StudyMasteryConfig;
+    exam_date?: string;
+    target_mastery_pct?: number;
   };
   units: NormalizedImportUnit[];
 }
@@ -276,4 +425,6 @@ export interface WorkspaceStudyModuleSummary {
   totalItems: number;
   dueItems: number;
   masteryPct: number;
+  examDate?: string;
+  needsRefreshCount?: number;
 }

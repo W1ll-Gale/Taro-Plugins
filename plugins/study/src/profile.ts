@@ -169,6 +169,7 @@ export function getTodayActivity(
       reviewed: existing.reviewed || 0,
       sessions: existing.sessions || 0,
       max_combo: existing.max_combo || 0,
+      study_minutes: existing.study_minutes || 0,
       quests_claimed: Array.isArray(existing.quests_claimed) ? existing.quests_claimed : [],
     };
   }
@@ -178,6 +179,7 @@ export function getTodayActivity(
     reviewed: 0,
     sessions: 0,
     max_combo: 0,
+    study_minutes: 0,
     quests_claimed: [],
   };
 }
@@ -204,6 +206,7 @@ export function recordActivityDelta(
     reviewedDelta: number;
     sessionDelta: number;
     maxCombo: number;
+    studyMinutesDelta?: number;
   }
 ): Record<string, StudyDailyActivity> {
   const cur = getTodayActivity(activityMap, opts.localDate);
@@ -213,6 +216,7 @@ export function recordActivityDelta(
     reviewed: cur.reviewed + Math.max(0, opts.reviewedDelta),
     sessions: cur.sessions + Math.max(0, opts.sessionDelta),
     max_combo: Math.max(cur.max_combo, Math.max(0, opts.maxCombo)),
+    study_minutes: (cur.study_minutes || 0) + Math.max(0, Math.round(opts.studyMinutesDelta || 0)),
     quests_claimed: [...cur.quests_claimed],
   };
   return pruneActivityMap({ ...activityMap, [opts.localDate]: next });

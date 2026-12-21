@@ -3,11 +3,14 @@ import type {
   EnrichedFlashcard,
   EnrichedQuestion,
   NormalizedImportBundle,
+  StudyAnalytics,
   StudyDailyActivity,
   StudyFlashcard,
   StudyGlossaryTerm,
   StudyLesson,
+  StudyLinkedItem,
   StudyMasteryConfig,
+  StudyMockExamRecord,
   StudyModule,
   StudyProfile,
   StudyProgress,
@@ -43,6 +46,8 @@ export interface StoredModuleMeta {
   description?: string;
   color: string;
   mastery?: StudyMasteryConfig;
+  exam_date?: string;
+  target_mastery_pct?: number;
   updatedAt: string;
 }
 
@@ -52,6 +57,7 @@ export interface StoredUnitRecord {
   title: string;
   description?: string;
   color?: string;
+  linked_items?: StudyLinkedItem[];
   position: number;
   lessonIds: string[];
 }
@@ -111,6 +117,7 @@ export function parseModuleFromDocData(
             subtitle: typeof rawL.subtitle === 'string' ? rawL.subtitle : undefined,
             summary_md: typeof rawL.summary_md === 'string' ? rawL.summary_md : undefined,
             glossary: Array.isArray(rawL.glossary) ? rawL.glossary : undefined,
+            linked_items: Array.isArray(rawL.linked_items) ? rawL.linked_items : undefined,
             mastery_reps: typeof rawL.mastery_reps === 'number' ? rawL.mastery_reps : undefined,
             position: typeof rawL.position === 'number' ? rawL.position : lIdx,
             flashcards: Array.isArray(rawL.flashcards) ? (rawL.flashcards as StudyFlashcard[]) : [],
@@ -126,6 +133,7 @@ export function parseModuleFromDocData(
         title: typeof u.title === 'string' ? u.title : `Unit ${uIdx + 1}`,
         description: typeof u.description === 'string' ? u.description : undefined,
         color: typeof u.color === 'string' ? u.color : undefined,
+        linked_items: Array.isArray(u.linked_items) ? u.linked_items : undefined,
         position: typeof u.position === 'number' ? u.position : uIdx,
         lessons,
       };
@@ -141,6 +149,8 @@ export function parseModuleFromDocData(
     description: typeof meta.description === 'string' && meta.description.trim() ? meta.description.trim() : undefined,
     color: typeof meta.color === 'string' && meta.color.trim() ? meta.color.trim() : STUDY_COLOR_PALETTE[0],
     mastery: meta.mastery && typeof meta.mastery === 'object' ? meta.mastery : undefined,
+    exam_date: typeof meta.exam_date === 'string' ? meta.exam_date : undefined,
+    target_mastery_pct: typeof meta.target_mastery_pct === 'number' ? meta.target_mastery_pct : undefined,
     units,
     updatedAt: typeof meta.updatedAt === 'string' ? meta.updatedAt : undefined,
   };
@@ -164,6 +174,8 @@ export function buildModuleDocPatch(
       description: mod.description || undefined,
       color: mod.color || STUDY_COLOR_PALETTE[0],
       mastery: mod.mastery || undefined,
+      exam_date: mod.exam_date || undefined,
+      target_mastery_pct: mod.target_mastery_pct || undefined,
       updatedAt: nowIso,
     } satisfies StoredModuleMeta,
     units: mod.units.map((u, uIdx) => ({
@@ -172,6 +184,7 @@ export function buildModuleDocPatch(
       title: u.title,
       description: u.description || undefined,
       color: u.color || undefined,
+      linked_items: u.linked_items && u.linked_items.length > 0 ? u.linked_items : undefined,
       position: uIdx,
       lessonIds: u.lessons.map((l) => l.id),
     })) satisfies StoredUnitRecord[],
@@ -332,6 +345,8 @@ export function mergeImportBundleIntoModule(
     description: updateMeta ? bundle.module.description : existing.description || bundle.module.description,
     color: updateMeta ? bundle.module.color : existing.color,
     mastery: bundle.module.mastery ?? (updateMeta ? undefined : existing.mastery),
+    exam_date: bundle.module.exam_date ?? existing.exam_date,
+    target_mastery_pct: bundle.module.target_mastery_pct ?? existing.target_mastery_pct,
     units: nextUnits.map((u, idx) => ({ ...u, position: idx })),
     updatedAt: new Date().toISOString(),
   };
@@ -364,6 +379,66 @@ export async function loadUserStudyState(taro: TaroPluginSdk, dailyGoal = 50): P
   if (dailyGoal > 0) profile.daily_xp_goal = dailyGoal;
   const activityMap = rawActivity && typeof rawActivity === 'object' ? rawActivity : {};
   return { profile, activityMap };
+}
+
+export function defaultStudyAnalytics(): StudyAnalytics {
+  return { byType: {}, byTag: {}, examHistory: [] };
+}
+
+export async function loadStudyAnalytics(taro: TaroPluginSdk): Promise<StudyAnalytics> {
+  const raw = await taro.storage.user.get<Partial<StudyAnalytics>>('analytics');
+  return {
+    byType: raw?.byType && typeof raw.byType === 'object' ? { ...raw.byType } : {},
+    byTag: raw?.byTag && typeof raw.byTag === 'object' ? { ...raw.byTag } : {},
+    examHistory: Array.isArray(raw?.examHistory) ? [...raw.examHistory] : [],
+  };
+}
+
+export async function recordStudyAnalyticsBatch(
+  taro: TaroPluginSdk,
+  opts: {
+    questionOutcomes?: Array<{ type: string; tags: string[]; correct: boolean }>;
+    examRecord?: StudyMockExamRecord;
+  }
+): Promise<StudyAnalytics> {
+  const cur = await loadStudyAnalytics(taro);
+  for (const o of opts.questionOutcomes || []) {
+    const t = cur.byType[o.type] || { answered: 0, correct: 0 };
+    t.answered += 1;
+    if (o.correct) t.correct += 1;
+    cur.byType[o.type] = t;
+    for (const tag of o.tags || []) {
+      const k = tag.trim().toLowerCase();
+      if (!k) continue;
+      const ts = cur.byTag[k] || { answered: 0, correct: 0 };
+      ts.answered += 1;
+      if (o.correct) ts.correct += 1;
+      cur.byTag[k] = ts;
+    }
+  }
+  if (opts.examRecord) {
+    cur.examHistory = [opts.examRecord, ...cur.examHistory].slice(0, 30);
+  }
+  await taro.storage.user.set('analytics', cur);
+  return cur;
+}
+
+export async function logStudyMinutes(
+  taro: TaroPluginSdk,
+  minutes: number,
+  dailyGoal = 50
+): Promise<Record<string, StudyDailyActivity>> {
+  const state = await loadUserStudyState(taro, dailyGoal);
+  const next = recordActivityDelta(state.activityMap, {
+    localDate: getTodayLocalDateStr(),
+    xpDelta: 0,
+    reviewedDelta: 0,
+    sessionDelta: 0,
+    maxCombo: 0,
+    studyMinutesDelta: minutes,
+  });
+  await taro.storage.user.set('activity', next);
+  return next;
 }
 
 export async function loadModuleProgress(
@@ -462,6 +537,14 @@ export async function listWorkspaceStudyModules(
         const mod = parseModuleFromDocData(item.id, data, item.title);
         const totals = countModuleTotals(mod);
         const mastery = getModuleMastery(mod, prog);
+        let needsRefreshCount = 0;
+        for (const u of mod.units) {
+          for (const l of u.lessons) {
+            if (getModuleMastery({ ...mod, units: [{ ...u, lessons: [l] }] }, prog).needsRefresh) {
+              needsRefreshCount += 1;
+            }
+          }
+        }
         return {
           itemId: item.id,
           title: mod.title || item.title,
@@ -472,6 +555,8 @@ export async function listWorkspaceStudyModules(
           totalItems: mastery.totalItems,
           dueItems: mastery.dueItems,
           masteryPct: mastery.masteryPct,
+          examDate: mod.exam_date,
+          needsRefreshCount,
         } satisfies WorkspaceStudyModuleSummary;
       } catch {
         return {

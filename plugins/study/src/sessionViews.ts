@@ -1,29 +1,41 @@
 import type { TaroPluginSdk } from '../../../sdk/index';
 import type {
+  ClassifyPayload,
   ClozePayload,
+  CodeReviewPayload,
+  ComplexityPayload,
   EnrichedFlashcard,
   EnrichedQuestion,
   MatchPairsPayload,
   McqPayload,
+  MultiMcqPayload,
+  NumericPayload,
   OrderStepsPayload,
+  ParsonsPayload,
   PredictOutputPayload,
   ReviewRating,
+  ShortAnswerPayload,
   SpotBugPayload,
   StudyGlossaryTerm,
   StudyLesson,
+  StudyMockExamRecord,
   StudyModule,
   StudyProfile,
   StudyProgress,
+  TraceTablePayload,
   TrueFalsePayload,
 } from './types';
 import {
   ExamAnswer,
   formatSeconds,
+  getExpectedBuggyLines,
   gradeMockExam,
   gradeQuestion,
   isAnswerComplete,
   MockExamGradeResult,
+  QUESTION_TYPE_LABELS,
   shuffle,
+  STANDARD_BIG_O_CHOICES,
   summarizeCorrectAnswer,
 } from './grading';
 import { escapeHtml, highlightCode, renderRichHtml } from './rich';
@@ -50,6 +62,9 @@ import {
   getComboMultiplier,
   getDifficultyXpMultiplier,
   getReviewValue,
+  getTodayLocalDateStr,
+  isItemLeech,
+  parseFlashcardCloze,
   resolveFlashcardMasteryOptions,
   resolveQuestionMasteryOptions,
 } from './srs';
@@ -68,16 +83,41 @@ export interface SessionSaveCallbacks {
     correctCount: number;
     sessionCompleted: boolean;
     maxCombo: number;
+    questionOutcomes?: Array<{ type: string; tags: string[]; correct: boolean }>;
+    examRecord?: StudyMockExamRecord;
   }) => Promise<void>;
   onUpdateItemMeta: (
     itemId: string,
     itemType: 'flashcard' | 'question',
-    patch: { bookmarked?: boolean; user_note?: string | null }
+    patch: { bookmarked?: boolean; user_note?: string | null; suspended?: boolean; buried_until?: string | null }
   ) => Promise<void>;
+  onLogStudyMinutes?: (minutes: number) => Promise<void>;
+  onQuickEditQuestion?: (unitId: string, lessonId: string) => void;
   onClose: () => void;
 }
 
+function speakTextOffline(text: string) {
+  try {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const cleaned = text.replace(/[`*_#[\]()]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!cleaned) return;
+    const utt = new SpeechSynthesisUtterance(cleaned);
+    utt.rate = 1.0;
+    window.speechSynthesis.speak(utt);
+  } catch {}
+}
+
 function createInitialAnswer(q: EnrichedQuestion): ExamAnswer | undefined {
+  if (q.type === 'multi_mcq') {
+    return { kind: 'multi_option', indices: [] };
+  }
+  if (q.type === 'short_answer') {
+    return { kind: 'short_answer', text: '' };
+  }
+  if (q.type === 'numeric') {
+    return { kind: 'numeric', raw: '' };
+  }
   if (q.type === 'cloze') {
     const p = q.payload as ClozePayload;
     return { kind: 'cloze', slots: p.blanks.map(() => null), bank: shuffle(p.word_bank) };
@@ -93,7 +133,24 @@ function createInitialAnswer(q: EnrichedQuestion): ExamAnswer | undefined {
     return { kind: 'order', selected: [], pool };
   }
   if (q.type === 'spot_bug') {
-    return { kind: 'spot_bug', line: null, reason: null };
+    return { kind: 'spot_bug', line: null, lines: [], reason: null };
+  }
+  if (q.type === 'parsons') {
+    const p = q.payload as ParsonsPayload;
+    const pool = shuffle([
+      ...p.lines.map((l) => ({ text: l.text, isDistractor: false })),
+      ...(p.distractors || []).map((d) => ({ text: d, isDistractor: true })),
+    ]);
+    return { kind: 'parsons', selected: [], pool };
+  }
+  if (q.type === 'trace_table') {
+    return { kind: 'trace_table', cells: {} };
+  }
+  if (q.type === 'classify') {
+    return { kind: 'classify', placements: {} };
+  }
+  if (q.type === 'complexity') {
+    return { kind: 'complexity', time_worst: '', space: '', time_best: '', time_avg: '' };
   }
   return undefined;
 }
@@ -114,15 +171,35 @@ function renderQuestionInteractive(
 
   let html = `<div class="study-q-prompt">${rich(payload.prompt || '', false)}</div>`;
 
-  if ((q.type === 'mcq' || q.type === 'predict_output' || q.type === 'true_false') && payload.code) {
+  if (
+    (q.type === 'mcq' ||
+      q.type === 'multi_mcq' ||
+      q.type === 'predict_output' ||
+      q.type === 'true_false' ||
+      q.type === 'short_answer' ||
+      q.type === 'numeric' ||
+      q.type === 'complexity') &&
+    payload.code
+  ) {
     const lang = payload.code_lang || '';
     html += `<div class="study-code-block">${
       lang ? `<div class="study-code-lang">${escapeHtml(lang)}</div>` : ''
     }<pre><code class="hljs">${highlightCode(payload.code, lang)}</code></pre></div>`;
   }
 
-  if (q.type === 'mcq' || q.type === 'predict_output') {
-    const p = q.payload as McqPayload | PredictOutputPayload;
+  if (q.type === 'code_review') {
+    const p = q.payload as CodeReviewPayload;
+    const diffLines = p.diff.split('\n');
+    html += `<div class="study-diff-block">${diffLines
+      .map((line) => {
+        const cls = line.startsWith('+') ? 'is-add' : line.startsWith('-') ? 'is-del' : 'is-ctx';
+        return `<div class="study-diff-line ${cls}"><code>${escapeHtml(line || ' ')}</code></div>`;
+      })
+      .join('')}</div>`;
+  }
+
+  if (q.type === 'mcq' || q.type === 'predict_output' || q.type === 'code_review') {
+    const p = q.payload as McqPayload | PredictOutputPayload | CodeReviewPayload;
     const picked = ans?.kind === 'option' ? ans.index : -1;
     html += `<div class="study-options-list">`;
     p.options.forEach((opt, idx) => {
@@ -138,6 +215,48 @@ function renderQuestionInteractive(
       </button>`;
     });
     html += `</div>`;
+  } else if (q.type === 'multi_mcq') {
+    const p = q.payload as MultiMcqPayload;
+    const picked = new Set(ans?.kind === 'multi_option' ? ans.indices : []);
+    const correctSet = new Set(p.correct_indices);
+    html += `<div class="study-match-hint taro-muted">Select all options that apply (${p.correct_indices.length} correct).</div>`;
+    html += `<div class="study-options-list">`;
+    p.options.forEach((opt, idx) => {
+      let cls = 'study-opt-btn';
+      if (picked.has(idx)) cls += ' is-selected';
+      if (opts.showTruth) {
+        if (correctSet.has(idx)) cls += ' is-correct';
+        else if (picked.has(idx) && !correctSet.has(idx)) cls += ' is-wrong';
+      }
+      html += `<button type="button" class="${cls}" data-multi-idx="${idx}" ${opts.locked ? 'disabled' : ''}>
+        <span class="study-opt-key">${picked.has(idx) ? '✓' : idx + 1}</span>
+        <span class="study-opt-text">${rich(opt, true)}</span>
+      </button>`;
+    });
+    html += `</div>`;
+  } else if (q.type === 'short_answer') {
+    const p = q.payload as ShortAnswerPayload;
+    const val = ans?.kind === 'short_answer' ? ans.text : '';
+    html += `<div class="study-short-wrap">
+      <input type="text" class="taro-input study-short-input" placeholder="${escapeHtml(p.placeholder || 'Type your answer...')}" value="${escapeHtml(val)}" data-short-inp ${opts.locked ? 'disabled' : ''} />
+      ${opts.showTruth ? `<div class="taro-muted" style="font-size:12px;margin-top:6px">Accepted: <code>${escapeHtml(p.answers.join(' / '))}</code></div>` : ''}
+    </div>`;
+  } else if (q.type === 'numeric') {
+    const p = q.payload as NumericPayload;
+    const val = ans?.kind === 'numeric' ? ans.raw : '';
+    html += `<div class="study-numeric-wrap">
+      <input type="text" inputmode="decimal" class="taro-input study-short-input" placeholder="Enter a number..." value="${escapeHtml(val)}" data-num-inp ${opts.locked ? 'disabled' : ''} />
+      ${p.unit ? `<span class="study-pill">${escapeHtml(p.unit)}</span>` : ''}
+    </div>`;
+    if (opts.showTruth) {
+      const tol =
+        typeof p.tolerance === 'number' && p.tolerance > 0
+          ? ` (±${p.tolerance})`
+          : typeof p.tolerance_pct === 'number' && p.tolerance_pct > 0
+            ? ` (±${p.tolerance_pct}%)`
+            : '';
+      html += `<div class="taro-muted" style="font-size:12px;margin-top:6px">Expected: <strong>${p.expected}${p.unit ? ` ${escapeHtml(p.unit)}` : ''}</strong>${tol}</div>`;
+    }
   } else if (q.type === 'true_false') {
     const p = q.payload as TrueFalsePayload;
     const picked = ans?.kind === 'bool' ? ans.value : null;
@@ -282,18 +401,25 @@ function renderQuestionInteractive(
     html += `</div>`;
   } else if (q.type === 'spot_bug') {
     const p = q.payload as SpotBugPayload;
-    const state = ans?.kind === 'spot_bug' ? ans : { kind: 'spot_bug' as const, line: null, reason: null };
+    const expectedLines = getExpectedBuggyLines(p);
+    const isMulti = expectedLines.length > 1;
+    const expectedSet = new Set(expectedLines);
+    const state = ans?.kind === 'spot_bug' ? ans : { kind: 'spot_bug' as const, line: null, lines: [], reason: null };
+    const pickedSet = new Set(isMulti ? state.lines || [] : state.line !== null ? [state.line] : []);
     const lines = p.code.split('\n');
     const lang = p.code_lang || '';
 
+    if (isMulti) {
+      html += `<div class="study-match-hint taro-muted">Select all ${expectedLines.length} buggy lines (${pickedSet.size}/${expectedLines.length} selected).</div>`;
+    }
     html += `<div class="study-spot-code">`;
     lines.forEach((lineText, idx) => {
       const lineNo = idx + 1;
       let cls = 'study-code-line-btn';
-      if (state.line === lineNo) cls += ' is-selected';
+      if (pickedSet.has(lineNo)) cls += ' is-selected';
       if (opts.showTruth) {
-        if (lineNo === p.buggy_line) cls += ' is-correct';
-        else if (state.line === lineNo && lineNo !== p.buggy_line) cls += ' is-wrong';
+        if (expectedSet.has(lineNo)) cls += ' is-correct';
+        else if (pickedSet.has(lineNo) && !expectedSet.has(lineNo)) cls += ' is-wrong';
       }
       html += `<button type="button" class="${cls}" data-bug-line="${lineNo}" ${opts.locked ? 'disabled' : ''}>
         <span class="study-line-no">${lineNo}</span>
@@ -301,6 +427,10 @@ function renderQuestionInteractive(
       </button>`;
     });
     html += `</div>`;
+
+    if (opts.showTruth && p.fixed_line) {
+      html += `<div class="study-valid-box" style="margin-top:8px"><strong>Fixed line:</strong> <code>${escapeHtml(p.fixed_line)}</code></div>`;
+    }
 
     if (Array.isArray(p.reasons) && p.reasons.length >= 2 && typeof p.correct_reason_index === 'number') {
       html += `<div class="study-reason-heading">Why is that line buggy?</div><div class="study-options-list">`;
@@ -318,6 +448,157 @@ function renderQuestionInteractive(
       });
       html += `</div>`;
     }
+  } else if (q.type === 'parsons') {
+    const p = q.payload as ParsonsPayload;
+    const state =
+      ans?.kind === 'parsons'
+        ? ans
+        : { kind: 'parsons' as const, selected: [], pool: p.lines.map((l) => ({ text: l.text })) };
+    const usedSet = new Set(state.selected.map((s) => s.poolIdx));
+    const lang = p.code_lang || '';
+
+    html += `<div class="study-order-zone">
+      <div class="study-order-label taro-muted">Your code (${state.selected.length}/${p.lines.length} lines)${p.distractors?.length ? ' · Leave distractors unused' : ''}</div>`;
+    if (state.selected.length === 0) {
+      html += `<div class="study-order-empty taro-muted">Tap code lines below in order, then adjust indentation with ← / →.</div>`;
+    } else {
+      html += `<div class="study-order-list">`;
+      state.selected.forEach((sel, pos) => {
+        const text = state.pool[sel.poolIdx]?.text || '';
+        const exp = p.lines[pos];
+        let cls = 'study-parsons-row is-picked';
+        if (opts.showTruth && exp) {
+          cls += text === exp.text && sel.indent === exp.indent ? ' is-correct' : ' is-wrong';
+        }
+        html += `<div class="${cls}">
+          <div class="study-parsons-code" style="padding-left:${sel.indent * 18}px">
+            <code class="hljs">${highlightCode(text, lang)}</code>
+          </div>
+          <div class="study-parsons-ctrls">
+            <button type="button" class="taro-btn" data-parsons-indent="${pos}|-1" ${opts.locked || sel.indent <= 0 ? 'disabled' : ''} title="Outdent">←</button>
+            <button type="button" class="taro-btn" data-parsons-indent="${pos}|1" ${opts.locked || sel.indent >= 4 ? 'disabled' : ''} title="Indent">→</button>
+            <button type="button" class="taro-btn" data-parsons-rm="${pos}" ${opts.locked ? 'disabled' : ''} title="Remove line">×</button>
+          </div>
+        </div>`;
+      });
+      html += `</div>`;
+    }
+    html += `</div><div class="study-order-pool">`;
+    state.pool.forEach((entry, poolIdx) => {
+      if (usedSet.has(poolIdx)) return;
+      html += `<button type="button" class="study-order-item" data-parsons-add="${poolIdx}" ${opts.locked ? 'disabled' : ''}>
+        <code class="hljs">${highlightCode(entry.text, lang)}</code>
+      </button>`;
+    });
+    html += `</div>`;
+  } else if (q.type === 'trace_table') {
+    const p = q.payload as TraceTablePayload;
+    const state = ans?.kind === 'trace_table' ? ans : { kind: 'trace_table' as const, cells: {} };
+    const lang = p.code_lang || '';
+    html += `<div class="study-code-block">${
+      lang ? `<div class="study-code-lang">${escapeHtml(lang)}</div>` : ''
+    }<pre><code class="hljs">${highlightCode(p.code, lang)}</code></pre></div>`;
+    html += `<div class="study-glossary-table-wrap"><table class="study-trace-table">
+      <thead><tr><th>Step</th>${p.columns.map((c) => `<th><code>${escapeHtml(c)}</code></th>`).join('')}</tr></thead>
+      <tbody>
+        ${p.rows
+          .map((row, rIdx) => {
+            const given = new Set(row.given || []);
+            return `<tr>
+              <td class="study-trace-lbl">${escapeHtml(row.label)}</td>
+              ${p.columns
+                .map((col) => {
+                  const key = `${rIdx}|${col}`;
+                  if (given.has(col)) {
+                    return `<td class="study-trace-given"><code>${escapeHtml(row.cells[col] ?? '')}</code></td>`;
+                  }
+                  const val = state.cells[key] ?? '';
+                  const expected = row.cells[col] ?? '';
+                  const ok = val.trim().toLowerCase() === expected.trim().toLowerCase();
+                  const cls = opts.showTruth ? (ok ? ' is-correct' : ' is-wrong') : '';
+                  return `<td><input type="text" class="taro-input study-trace-inp${cls}" value="${escapeHtml(val)}" data-trace-cell="${escapeHtml(key)}" ${opts.locked ? 'disabled' : ''} />${
+                    opts.showTruth && !ok ? `<div class="study-trace-ans">${escapeHtml(expected)}</div>` : ''
+                  }</td>`;
+                })
+                .join('')}
+            </tr>`;
+          })
+          .join('')}
+      </tbody>
+    </table></div>`;
+  } else if (q.type === 'classify') {
+    const p = q.payload as ClassifyPayload;
+    const state = ans?.kind === 'classify' ? ans : { kind: 'classify' as const, placements: {} };
+    const activeItem: number | null = (container as any).__classifyActiveItem ?? null;
+    const bucketColors = ['#8A52F7', '#2E97F5', '#1FBB74', '#FFB700', '#FF4785', '#FA5130'];
+
+    html += `<div class="study-match-hint taro-muted">Tap an item below, then tap the category bucket it belongs to.</div>`;
+    html += `<div class="study-classify-buckets">`;
+    p.buckets.forEach((bName, bIdx) => {
+      const bCol = bucketColors[bIdx % bucketColors.length];
+      const placedIndices = p.items
+        .map((_, idx) => idx)
+        .filter((idx) => state.placements[idx] === bIdx);
+      html += `<div class="study-classify-bucket" style="border-top:3px solid ${bCol}" data-classify-bucket="${bIdx}">
+        <div class="study-classify-bucket-head">${escapeHtml(bName)} (${placedIndices.length})</div>
+        <div class="study-classify-bucket-items">
+          ${placedIndices
+            .map((idx) => {
+              const it = p.items[idx];
+              let cls = 'study-chip-btn is-placed';
+              if (opts.showTruth) cls += it.bucket === bIdx ? ' is-correct' : ' is-wrong';
+              return `<button type="button" class="${cls}" data-classify-unplace="${idx}" ${opts.locked ? 'disabled' : ''}>${escapeHtml(it.text)}</button>`;
+            })
+            .join('')}
+        </div>
+      </div>`;
+    });
+    html += `</div><div class="study-classify-pool">`;
+    p.items.forEach((it, idx) => {
+      if (state.placements[idx] !== undefined) return;
+      html += `<button type="button" class="study-chip-btn${activeItem === idx ? ' is-selected' : ''}" data-classify-item="${idx}" ${opts.locked ? 'disabled' : ''}>
+        ${escapeHtml(it.text)}${it.code ? ` <code>${escapeHtml(it.code)}</code>` : ''}
+      </button>`;
+    });
+    html += `</div>`;
+  } else if (q.type === 'complexity') {
+    const p = q.payload as ComplexityPayload;
+    const state =
+      ans?.kind === 'complexity'
+        ? ans
+        : { kind: 'complexity' as const, time_worst: '', space: '', time_best: '', time_avg: '' };
+    const choices = Array.from(
+      new Set([
+        ...(p.choices || STANDARD_BIG_O_CHOICES),
+        p.time_worst,
+        p.space,
+        ...(p.time_best ? [p.time_best] : []),
+        ...(p.time_avg ? [p.time_avg] : []),
+      ])
+    );
+    const renderRow = (field: 'time_best' | 'time_avg' | 'time_worst' | 'space', label: string, expected: string) => {
+      const picked = state[field] || '';
+      return `<div class="study-complexity-group">
+        <div class="study-section-label">${label}</div>
+        <div class="study-word-bank">
+          ${choices
+            .map((ch) => {
+              let cls = 'study-chip-btn';
+              if (picked === ch) cls += ' is-selected';
+              if (opts.showTruth) {
+                if (ch === expected) cls += ' is-correct';
+                else if (picked === ch && ch !== expected) cls += ' is-wrong';
+              }
+              return `<button type="button" class="${cls}" data-cplx="${field}|${escapeHtml(ch)}" ${opts.locked ? 'disabled' : ''}>${escapeHtml(ch)}</button>`;
+            })
+            .join('')}
+        </div>
+      </div>`;
+    };
+    if (p.time_best) html += renderRow('time_best', 'Best-case time', p.time_best);
+    if (p.time_avg) html += renderRow('time_avg', 'Average-case time', p.time_avg);
+    html += renderRow('time_worst', 'Worst-case time', p.time_worst);
+    html += renderRow('space', 'Auxiliary space', p.space);
   }
 
   container.innerHTML = html;
@@ -425,17 +706,133 @@ function renderQuestionInteractive(
 
   container.querySelectorAll<HTMLButtonElement>('[data-bug-line]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const cur = ans?.kind === 'spot_bug' ? ans : { kind: 'spot_bug' as const, line: null, reason: null };
+      const p = q.payload as SpotBugPayload;
+      const expected = getExpectedBuggyLines(p);
+      const cur = ans?.kind === 'spot_bug' ? ans : { kind: 'spot_bug' as const, line: null, lines: [], reason: null };
+      const lineNo = Number(btn.dataset.bugLine);
       soundEngine.playSelect();
-      opts.onChange({ ...cur, line: Number(btn.dataset.bugLine) });
+      if (expected.length > 1) {
+        const set = new Set(cur.lines || []);
+        if (set.has(lineNo)) set.delete(lineNo);
+        else set.add(lineNo);
+        const arr = Array.from(set).sort((a, b) => a - b);
+        opts.onChange({ ...cur, line: arr[0] ?? null, lines: arr });
+      } else {
+        opts.onChange({ ...cur, line: lineNo, lines: [lineNo] });
+      }
     });
   });
 
   container.querySelectorAll<HTMLButtonElement>('[data-bug-reason]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const cur = ans?.kind === 'spot_bug' ? ans : { kind: 'spot_bug' as const, line: null, reason: null };
+      const cur = ans?.kind === 'spot_bug' ? ans : { kind: 'spot_bug' as const, line: null, lines: [], reason: null };
       soundEngine.playSelect();
       opts.onChange({ ...cur, reason: Number(btn.dataset.bugReason) });
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-multi-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const cur = ans?.kind === 'multi_option' ? ans.indices : [];
+      const idx = Number(btn.dataset.multiIdx);
+      const set = new Set(cur);
+      if (set.has(idx)) set.delete(idx);
+      else set.add(idx);
+      soundEngine.playSelect();
+      opts.onChange({ kind: 'multi_option', indices: Array.from(set).sort((a, b) => a - b) });
+    });
+  });
+
+  container.querySelector<HTMLInputElement>('[data-short-inp]')?.addEventListener('input', (e) => {
+    opts.onChange({ kind: 'short_answer', text: (e.target as HTMLInputElement).value });
+  });
+
+  container.querySelector<HTMLInputElement>('[data-num-inp]')?.addEventListener('input', (e) => {
+    opts.onChange({ kind: 'numeric', raw: (e.target as HTMLInputElement).value });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-parsons-add]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (ans?.kind !== 'parsons') return;
+      soundEngine.playSelect();
+      const poolIdx = Number(btn.dataset.parsonsAdd);
+      opts.onChange({ ...ans, selected: [...ans.selected, { poolIdx, indent: 0 }] });
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-parsons-rm]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (ans?.kind !== 'parsons') return;
+      const pos = Number(btn.dataset.parsonsRm);
+      const next = [...ans.selected];
+      next.splice(pos, 1);
+      opts.onChange({ ...ans, selected: next });
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-parsons-indent]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (ans?.kind !== 'parsons') return;
+      const [posStr, deltaStr] = (btn.dataset.parsonsIndent || '').split('|');
+      const pos = Number(posStr);
+      const delta = Number(deltaStr);
+      const next = ans.selected.map((s, i) =>
+        i === pos ? { ...s, indent: Math.max(0, Math.min(4, s.indent + delta)) } : s
+      );
+      soundEngine.playSelect();
+      opts.onChange({ ...ans, selected: next });
+    });
+  });
+
+  container.querySelectorAll<HTMLInputElement>('[data-trace-cell]').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const cur = ans?.kind === 'trace_table' ? ans.cells : {};
+      const key = inp.dataset.traceCell || '';
+      opts.onChange({ kind: 'trace_table', cells: { ...cur, [key]: inp.value } });
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-classify-item]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.classifyItem);
+      soundEngine.playSelect();
+      (container as any).__classifyActiveItem = (container as any).__classifyActiveItem === idx ? null : idx;
+      renderQuestionInteractive(container, q, ans, glossary, opts);
+    });
+  });
+
+  container.querySelectorAll<HTMLElement>('[data-classify-bucket]').forEach((bEl) => {
+    bEl.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement)?.closest?.('[data-classify-unplace]')) return;
+      const activeItem: number | null = (container as any).__classifyActiveItem ?? null;
+      if (activeItem === null) return;
+      const bIdx = Number(bEl.dataset.classifyBucket);
+      const cur = ans?.kind === 'classify' ? ans.placements : {};
+      soundEngine.playSelect();
+      (container as any).__classifyActiveItem = null;
+      opts.onChange({ kind: 'classify', placements: { ...cur, [activeItem]: bIdx } });
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-classify-unplace]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.classifyUnplace);
+      const cur = ans?.kind === 'classify' ? { ...ans.placements } : {};
+      delete cur[idx];
+      opts.onChange({ kind: 'classify', placements: cur });
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-cplx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const [field, val] = (btn.dataset.cplx || '').split('|');
+      const cur =
+        ans?.kind === 'complexity'
+          ? ans
+          : { kind: 'complexity' as const, time_worst: '', space: '', time_best: '', time_avg: '' };
+      soundEngine.playSelect();
+      opts.onChange({ ...cur, [field]: val });
     });
   });
 }
@@ -445,12 +842,15 @@ function renderBookmarkAndNoteStrip(
   itemType: 'flashcard' | 'question',
   progressMap: Record<string, StudyProgress>,
   onUpdate: SessionSaveCallbacks['onUpdateItemMeta'],
-  rerender: () => void
+  rerender: () => void,
+  speakSource?: string
 ): HTMLElement {
   const wrap = document.createElement('div');
   wrap.className = 'study-item-meta-strip';
   const prog = progressMap[itemId];
   const isStarred = Boolean(prog?.bookmarked);
+  const isSuspended = Boolean(prog?.suspended);
+  const isLeech = isItemLeech(prog);
   const note = prog?.user_note || '';
   let editingNote = false;
 
@@ -461,8 +861,14 @@ function renderBookmarkAndNoteStrip(
           ${isStarred ? '★ Starred' : '☆ Star'}
         </button>
         <button type="button" class="study-ghost-btn" data-toggle-note>
-          ${note ? 'Edit personal note' : '+ Personal note'}
+          ${note ? 'Edit note' : '+ Note'}
         </button>
+        ${speakSource ? `<button type="button" class="study-ghost-btn" data-speak title="Read aloud (offline TTS)">Read aloud</button>` : ''}
+        <button type="button" class="study-ghost-btn" data-bury title="Skip this item until tomorrow">Bury</button>
+        <button type="button" class="study-ghost-btn${isSuspended ? ' is-starred' : ''}" data-suspend title="Exclude from reviews until unsuspended">
+          ${isSuspended ? 'Unsuspend' : 'Suspend'}
+        </button>
+        ${isLeech ? `<span class="study-badge is-danger" title="Missed 4+ times: consider adding a mnemonic note or editing this item">Leech</span>` : ''}
       </div>
       ${
         !editingNote && note
@@ -472,7 +878,7 @@ function renderBookmarkAndNoteStrip(
       ${
         editingNote
           ? `<div class="study-note-editor">
-              <textarea class="taro-input study-note-textarea" rows="2" placeholder="Private note visible only to you...">${escapeHtml(note)}</textarea>
+              <textarea class="taro-input study-note-textarea" rows="2" placeholder="Private note or mnemonic visible only to you...">${escapeHtml(note)}</textarea>
               <div class="study-row-end">
                 <button type="button" class="taro-btn" data-cancel-note>Cancel</button>
                 <button type="button" class="taro-btn taro-btn-primary" data-save-note>Save note</button>
@@ -485,6 +891,20 @@ function renderBookmarkAndNoteStrip(
     wrap.querySelector('[data-star]')?.addEventListener('click', async () => {
       const next = !Boolean(progressMap[itemId]?.bookmarked);
       await onUpdate(itemId, itemType, { bookmarked: next });
+      rerender();
+    });
+    wrap.querySelector('[data-speak]')?.addEventListener('click', () => {
+      if (speakSource) speakTextOffline(speakSource);
+    });
+    wrap.querySelector('[data-bury]')?.addEventListener('click', async () => {
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      await onUpdate(itemId, itemType, { buried_until: getTodayLocalDateStr(tomorrow) });
+      rerender();
+    });
+    wrap.querySelector('[data-suspend]')?.addEventListener('click', async () => {
+      const next = !Boolean(progressMap[itemId]?.suspended);
+      await onUpdate(itemId, itemType, { suspended: next });
       rerender();
     });
     wrap.querySelector('[data-toggle-note]')?.addEventListener('click', () => {
@@ -554,6 +974,9 @@ export function renderQuestSession(
     lessonNotesById?: Record<string, LessonNotesEntry>;
     mod?: StudyModule;
     profileBefore?: StudyProfile;
+    canEdit?: boolean;
+    blitzSeconds?: number;
+    learnMode?: boolean;
     nextLessonHint?: { label: string; onLaunch: () => void };
     masteryChallenge?: { targetLessons: StudyLesson[]; passPct: number; label: string };
     masteryChallengeHint?: { label: string; onLaunch: () => void };
@@ -567,6 +990,9 @@ export function renderQuestSession(
     lessonNotesById,
     mod,
     profileBefore,
+    canEdit,
+    blitzSeconds,
+    learnMode,
     nextLessonHint,
     masteryChallenge,
     masteryChallengeHint,
@@ -589,8 +1015,13 @@ export function renderQuestSession(
   let isCorrect = false;
   let wasUnsure = false;
   let markedGuess = false;
+  let markedEasy = false;
+  let overriddenCorrect = false;
   let showHint = false;
   let showNotes = false;
+  let showFollowupAnswer = false;
+  let revealedSolutionSteps = 0;
+  let zenMode = false;
   let combo = 0;
   let maxCombo = 0;
   let totalXp = 0;
@@ -601,9 +1032,123 @@ export function renderQuestSession(
   let challengePassed = false;
   let progressUpdates: Record<string, StudyProgress> = {};
   let missedQuestions: EnrichedQuestion[] = [];
+  const requeuedIds = new Set<string>();
+  const questionOutcomes: Array<{ type: string; tags: string[]; correct: boolean }> = [];
   let lessonStats: Record<string, { lessonId: string; lessonTitle: string; unitTitle: string; correct: number; total: number }> = {};
   let tierUps: LessonTierUp[] = [];
   let cancelCountUp: (() => void) | null = null;
+  let prevStateBeforeCheck: {
+    prevProg: StudyProgress | undefined;
+    combo: number;
+    maxCombo: number;
+    totalXp: number;
+    correctCount: number;
+    missedLen: number;
+    outcomesLen: number;
+  } | null = null;
+
+  // Focus / Blitz timer
+  let blitzLeft = typeof blitzSeconds === 'number' && blitzSeconds > 0 ? blitzSeconds : 0;
+  let blitzTimerId: number | null = null;
+  let focusRunning = false;
+  let focusSec = 0;
+  let focusTimerId: number | null = null;
+  let loggedFocusMins = 0;
+
+  const stopTimers = () => {
+    if (blitzTimerId !== null) {
+      window.clearInterval(blitzTimerId);
+      blitzTimerId = null;
+    }
+    if (focusTimerId !== null) {
+      window.clearInterval(focusTimerId);
+      focusTimerId = null;
+    }
+    const mins = Math.floor(focusSec / 60) - loggedFocusMins;
+    if (mins > 0 && callbacks.onLogStudyMinutes) {
+      loggedFocusMins += mins;
+      void callbacks.onLogStudyMinutes(mins);
+    }
+  };
+
+  const toggleFocusTimer = () => {
+    if (focusRunning) {
+      focusRunning = false;
+      if (focusTimerId !== null) {
+        window.clearInterval(focusTimerId);
+        focusTimerId = null;
+      }
+      render();
+      return;
+    }
+    focusRunning = true;
+    focusTimerId = window.setInterval(() => {
+      focusSec += 1;
+      const el = root.querySelector<HTMLElement>('[data-focus-pill]');
+      if (el) el.textContent = `⏱ ${formatSeconds(focusSec)}`;
+      if (focusSec > 0 && focusSec % 1500 === 0) {
+        soundEngine.playTierUp();
+      }
+    }, 1000);
+    render();
+  };
+
+  const finishSession = async () => {
+    if (finished) return;
+    stopTimers();
+    finished = true;
+    const answeredTotal = Math.max(1, questionOutcomes.length || activeQuestions.length);
+    const accuracy = questionOutcomes.length > 0 ? Math.round((correctCount / answeredTotal) * 100) : 0;
+    const perfect = correctCount === answeredTotal && answeredTotal > 0 && missedQuestions.length === 0;
+
+    if (masteryChallenge) {
+      challengePassed = accuracy >= masteryChallenge.passPct && activeQuestions.length > 0;
+      if (challengePassed) {
+        const promoted = buildMasteryPromotionBatch(
+          masteryChallenge.targetLessons,
+          { ...progressMap, ...progressUpdates }
+        );
+        progressUpdates = { ...progressUpdates, ...promoted };
+        totalXp += 40;
+      }
+    }
+
+    await callbacks.onRecordReview({
+      progressUpdates,
+      xpEarned: totalXp,
+      answeredCount: questionOutcomes.length || activeQuestions.length,
+      correctCount,
+      sessionCompleted: true,
+      maxCombo,
+      questionOutcomes,
+    });
+    const mergedAfter: Record<string, StudyProgress> = { ...progressMap, ...progressUpdates };
+    tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
+    const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+    const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+    if (challengePassed || levelAfter > levelBefore) {
+      soundEngine.playLevelUp();
+      celebrate.levelUp();
+    } else {
+      soundEngine.playSessionComplete(perfect);
+      celebrate.session(perfect);
+    }
+    if (tierUps.length > 0) {
+      window.setTimeout(() => soundEngine.playTierUp(), 900);
+    }
+    render();
+  };
+
+  if (blitzLeft > 0) {
+    blitzTimerId = window.setInterval(() => {
+      blitzLeft -= 1;
+      const el = root.querySelector<HTMLElement>('[data-blitz-timer]');
+      if (el) el.textContent = `⚡ ${formatSeconds(blitzLeft)}`;
+      if (blitzLeft <= 0) {
+        void finishSession();
+      }
+    }, 1000);
+  }
 
   const startRetryMissed = () => {
     if (missedQuestions.length === 0) return;
@@ -637,45 +1182,7 @@ export function renderQuestSession(
 
   const advance = async () => {
     if (idx + 1 >= activeQuestions.length) {
-      finished = true;
-      const accuracy = activeQuestions.length > 0 ? Math.round((correctCount / activeQuestions.length) * 100) : 0;
-      const perfect = correctCount === activeQuestions.length && activeQuestions.length > 0;
-
-      if (masteryChallenge) {
-        challengePassed = accuracy >= masteryChallenge.passPct && activeQuestions.length > 0;
-        if (challengePassed) {
-          const promoted = buildMasteryPromotionBatch(
-            masteryChallenge.targetLessons,
-            { ...progressMap, ...progressUpdates }
-          );
-          progressUpdates = { ...progressUpdates, ...promoted };
-          totalXp += 40;
-        }
-      }
-
-      await callbacks.onRecordReview({
-        progressUpdates,
-        xpEarned: totalXp,
-        answeredCount: activeQuestions.length,
-        correctCount,
-        sessionCompleted: true,
-        maxCombo,
-      });
-      const mergedAfter: Record<string, StudyProgress> = { ...progressMap, ...progressUpdates };
-      tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
-      const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
-      const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
-      if (challengePassed || levelAfter > levelBefore) {
-        soundEngine.playLevelUp();
-        celebrate.levelUp();
-      } else {
-        soundEngine.playSessionComplete(perfect);
-        celebrate.session(perfect);
-      }
-      if (tierUps.length > 0) {
-        window.setTimeout(() => soundEngine.playTierUp(), 900);
-      }
-      render();
+      await finishSession();
       return;
     }
     idx += 1;
@@ -684,16 +1191,30 @@ export function renderQuestSession(
     isCorrect = false;
     wasUnsure = false;
     markedGuess = false;
+    markedEasy = false;
+    overriddenCorrect = false;
     showHint = false;
     showNotes = false;
+    showFollowupAnswer = false;
+    revealedSolutionSteps = 0;
     lastEarnedXp = 0;
     justShined = false;
+    prevStateBeforeCheck = null;
     render();
   };
 
   const handleCheck = (unsure = false) => {
     const q = activeQuestions[idx];
     if (!q || checked) return;
+    prevStateBeforeCheck = {
+      prevProg: progressUpdates[q.id],
+      combo,
+      maxCombo,
+      totalXp,
+      correctCount,
+      missedLen: missedQuestions.length,
+      outcomesLen: questionOutcomes.length,
+    };
     checked = true;
     wasUnsure = unsure;
     isCorrect = unsure ? false : gradeQuestion(q, currentAnswer);
@@ -711,6 +1232,8 @@ export function renderQuestSession(
         resolveQuestionMasteryOptions(q, mod)
       );
     }
+
+    questionOutcomes.push({ type: q.type, tags: q.tags || [], correct: isCorrect });
 
     const ls = lessonStats[q.lesson_id] || {
       lessonId: q.lesson_id,
@@ -744,13 +1267,86 @@ export function renderQuestSession(
       lastEarnedXp = 0;
       justShined = false;
       missedQuestions.push(q);
+      // Automatic in-session spaced retry (in normal Quest & Learn Mode)
+      if (!masteryChallenge && !blitzSeconds && (learnMode || !requeuedIds.has(q.id))) {
+        requeuedIds.add(q.id);
+        activeQuestions.push(q);
+      }
       if (unsure) soundEngine.playUnsure();
       else soundEngine.playWrong();
     }
     render();
-    if (isCorrect && lastEarnedXp > 0) {
+    if (isCorrect && lastEarnedXp > 0 && !zenMode) {
       showFloatingXp(root.querySelector<HTMLElement>('[data-xp-pill]'), lastEarnedXp);
     }
+  };
+
+  const handleUndoCheck = () => {
+    const q = activeQuestions[idx];
+    if (!q || !checked || !prevStateBeforeCheck) return;
+    if (prevStateBeforeCheck.prevProg === undefined) delete progressUpdates[q.id];
+    else progressUpdates[q.id] = prevStateBeforeCheck.prevProg;
+    combo = prevStateBeforeCheck.combo;
+    maxCombo = prevStateBeforeCheck.maxCombo;
+    totalXp = prevStateBeforeCheck.totalXp;
+    correctCount = prevStateBeforeCheck.correctCount;
+    missedQuestions.length = prevStateBeforeCheck.missedLen;
+    questionOutcomes.length = prevStateBeforeCheck.outcomesLen;
+    if (!isCorrect && activeQuestions.length > idx + 1 && activeQuestions[activeQuestions.length - 1]?.id === q.id) {
+      activeQuestions.pop();
+    }
+    checked = false;
+    isCorrect = false;
+    wasUnsure = false;
+    markedGuess = false;
+    markedEasy = false;
+    overriddenCorrect = false;
+    lastEarnedXp = 0;
+    prevStateBeforeCheck = null;
+    render();
+  };
+
+  const handleMarkEasy = () => {
+    const q = activeQuestions[idx];
+    if (!q || !checked || !isCorrect || markedEasy) return;
+    markedEasy = true;
+    markedGuess = false;
+    if (!q.synthesized) {
+      const prev = prevStateBeforeCheck?.prevProg ?? progressMap[q.id];
+      progressUpdates[q.id] = computeSm2Next(
+        prev,
+        q.id,
+        'question',
+        4,
+        new Date(),
+        resolveQuestionMasteryOptions(q, mod)
+      );
+    }
+    render();
+  };
+
+  const handleOverrideCorrect = () => {
+    const q = activeQuestions[idx];
+    if (!q || !checked || isCorrect || overriddenCorrect) return;
+    overriddenCorrect = true;
+    isCorrect = true;
+    correctCount += 1;
+    combo += 1;
+    if (combo > maxCombo) maxCombo = combo;
+    if (!q.synthesized) {
+      const prev = prevStateBeforeCheck?.prevProg ?? progressMap[q.id];
+      progressUpdates[q.id] = computeSm2Next(
+        prev,
+        q.id,
+        'question',
+        3,
+        new Date(),
+        resolveQuestionMasteryOptions(q, mod)
+      );
+    }
+    if (questionOutcomes.length > 0) questionOutcomes[questionOutcomes.length - 1].correct = true;
+    soundEngine.playCorrect(combo);
+    render();
   };
 
   const handleMarkGuess = () => {
@@ -770,6 +1366,12 @@ export function renderQuestSession(
     if (finished) return;
     const q = activeQuestions[idx];
     if (!q) return;
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && checked) {
+      e.preventDefault();
+      handleUndoCheck();
+      return;
+    }
 
     if (!masteryChallenge && (e.key === 'n' || e.key === 'N')) {
       const notes = lessonNotesById?.[q.lesson_id];
@@ -791,12 +1393,25 @@ export function renderQuestSession(
       render();
       return;
     }
-    if (!checked && (q.type === 'mcq' || q.type === 'predict_output')) {
+    if (!checked && (q.type === 'mcq' || q.type === 'predict_output' || q.type === 'code_review')) {
       const n = Number(e.key);
       const optsLen = (q.payload as McqPayload).options.length;
       if (n >= 1 && n <= optsLen) {
         soundEngine.playSelect();
         currentAnswer = { kind: 'option', index: n - 1 };
+        render();
+      }
+    }
+    if (!checked && q.type === 'multi_mcq') {
+      const n = Number(e.key);
+      const optsLen = (q.payload as MultiMcqPayload).options.length;
+      if (n >= 1 && n <= optsLen) {
+        const cur = currentAnswer?.kind === 'multi_option' ? currentAnswer.indices : [];
+        const set = new Set(cur);
+        if (set.has(n - 1)) set.delete(n - 1);
+        else set.add(n - 1);
+        soundEngine.playSelect();
+        currentAnswer = { kind: 'multi_option', indices: Array.from(set).sort((a, b) => a - b) };
         render();
       }
     }
@@ -948,13 +1563,24 @@ export function renderQuestSession(
     const mistakesLeft = Math.max(0, maxMistakes - missedQuestions.length);
     const diffLabel = q.difficulty === 'easy' ? 'Easy' : q.difficulty === 'hard' ? 'Hard' : 'Medium';
     const diffClass = q.difficulty === 'easy' ? 'is-good' : q.difficulty === 'hard' ? 'is-warn' : '';
+    const isRetrySlot = requeuedIds.has(q.id) && idx >= opts.questions.length;
+    const solutionSteps = Array.isArray((q.payload as any).solution_steps)
+      ? ((q.payload as any).solution_steps as string[])
+      : [];
+    const followupPrompt = (q.payload as any).followup_prompt as string | undefined;
+    const followupAnswer = (q.payload as any).followup_answer as string | undefined;
 
     root.innerHTML = `
-      <div class="study-session-shell">
+      <div class="study-session-shell${zenMode ? ' is-zen' : ''}">
         <div class="study-session-topbar">
           <button type="button" class="taro-btn" data-exit>Close</button>
           <div class="study-progress-track"><div class="study-progress-fill${justShined ? ' study-bar-shine' : ''}" style="width:${pct}%"></div></div>
           <div class="study-session-counters">
+            ${
+              blitzLeft > 0
+                ? `<span class="study-pill is-mastery-pill" data-blitz-timer>⚡ ${formatSeconds(blitzLeft)}</span>`
+                : ''
+            }
             ${
               masteryChallenge
                 ? `<span class="study-pill is-mastery-pill" title="Score at least ${masteryChallenge.passPct}% to master">Mastery Test · ${
@@ -967,18 +1593,23 @@ export function renderQuestSession(
                 ? `<button type="button" class="taro-btn${showNotes ? ' taro-btn-primary' : ''}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>`
                 : ''
             }
+            <button type="button" class="taro-btn${focusRunning ? ' taro-btn-primary' : ''}" data-focus-pill title="Toggle focus timer (logs study minutes)">${
+              focusRunning || focusSec > 0 ? `⏱ ${formatSeconds(focusSec)}` : '⏱'
+            }</button>
+            <button type="button" class="taro-btn${zenMode ? ' taro-btn-primary' : ''}" data-toggle-zen title="Toggle distraction-free Zen mode">Zen</button>
             <span class="study-pill">${idx + 1}/${activeQuestions.length}</span>
-            ${combo >= 2 ? `<span class="study-pill is-combo">${combo}x combo</span>` : ''}
-            <span class="study-pill" data-xp-pill>+${totalXp} XP</span>
+            ${!zenMode && combo >= 2 ? `<span class="study-pill is-combo">${combo}x combo</span>` : ''}
+            ${!zenMode ? `<span class="study-pill" data-xp-pill>+${totalXp} XP</span>` : ''}
           </div>
         </div>
         ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ''}
         <div class="study-session-card taro-card">
           <div class="study-q-meta">
-            <span class="study-badge">${escapeHtml(q.type.replace('_', ' '))}</span>
+            <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type.replace('_', ' '))}</span>
             <span class="study-badge ${diffClass}">${diffLabel}</span>
+            ${isRetrySlot ? `<span class="study-badge is-warn">Retry</span>` : ''}
             <span class="taro-muted">${escapeHtml(q.unitTitle)} / ${escapeHtml(q.lessonTitle)}</span>
-            ${!masteryChallenge && val.label ? `<span class="study-badge is-warn">${escapeHtml(val.label)}</span>` : ''}
+            ${!masteryChallenge && !zenMode && val.label ? `<span class="study-badge is-warn">${escapeHtml(val.label)}</span>` : ''}
           </div>
           <div class="study-q-body"></div>
           ${
@@ -997,16 +1628,40 @@ export function renderQuestSession(
                       isCorrect
                         ? markedGuess
                           ? 'Scheduled back in 6 hours'
-                          : `Correct (+${lastEarnedXp} XP)`
+                          : markedEasy
+                            ? 'Marked Too Easy (accelerated mastery)'
+                            : overriddenCorrect
+                              ? 'Accepted as correct'
+                              : zenMode
+                                ? 'Correct'
+                                : `Correct (+${lastEarnedXp} XP)`
                         : wasUnsure
-                          ? 'Revealed (scheduled for review)'
+                          ? 'Revealed (re-queued for review)'
                           : 'Not quite'
                     }</strong>
-                    ${
-                      isCorrect && !markedGuess && !q.synthesized
-                        ? `<button type="button" class="study-ghost-btn" data-guess>That was a guess</button>`
-                        : ''
-                    }
+                    <div class="study-btn-group">
+                      ${
+                        isCorrect && !markedEasy && !q.synthesized
+                          ? `<button type="button" class="study-ghost-btn" data-mark-easy>Too easy</button>`
+                          : ''
+                      }
+                      ${
+                        isCorrect && !markedGuess && !q.synthesized
+                          ? `<button type="button" class="study-ghost-btn" data-guess>That was a guess</button>`
+                          : ''
+                      }
+                      ${
+                        !isCorrect && q.type === 'short_answer' && !wasUnsure
+                          ? `<button type="button" class="study-ghost-btn" data-override-ok>I was right</button>`
+                          : ''
+                      }
+                      <button type="button" class="study-ghost-btn" data-undo-check title="Undo (Ctrl+Z)">Undo</button>
+                      ${
+                        canEdit && callbacks.onQuickEditQuestion && !q.synthesized
+                          ? `<button type="button" class="study-ghost-btn" data-quick-edit>Edit</button>`
+                          : ''
+                      }
+                    </div>
                   </div>
                   ${
                     !isCorrect
@@ -1014,6 +1669,42 @@ export function renderQuestSession(
                       : ''
                   }
                   <div class="study-feedback-expl">${renderRichHtml(q.payload.explanation || '', { inline: false, glossary })}</div>
+                  ${
+                    solutionSteps.length > 0
+                      ? `<div class="study-steps-box">
+                          <div class="study-steps-head">
+                            <strong>Worked solution (${Math.min(revealedSolutionSteps, solutionSteps.length)}/${solutionSteps.length})</strong>
+                            ${
+                              revealedSolutionSteps < solutionSteps.length
+                                ? `<button type="button" class="study-ghost-btn" data-reveal-step>Reveal next step</button>`
+                                : ''
+                            }
+                          </div>
+                          ${
+                            revealedSolutionSteps > 0
+                              ? `<ol class="study-steps-list">${solutionSteps
+                                  .slice(0, revealedSolutionSteps)
+                                  .map((st) => `<li>${renderRichHtml(st, { inline: true, glossary })}</li>`)
+                                  .join('')}</ol>`
+                              : ''
+                          }
+                        </div>`
+                      : ''
+                  }
+                  ${
+                    isCorrect && followupPrompt
+                      ? `<div class="study-followup-box">
+                          <div><strong>Go deeper:</strong> ${renderRichHtml(followupPrompt, { inline: true, glossary })}</div>
+                          ${
+                            followupAnswer
+                              ? showFollowupAnswer
+                                ? `<div class="study-followup-ans">${renderRichHtml(followupAnswer, { inline: false, glossary })}</div>`
+                                : `<button type="button" class="study-ghost-btn" data-show-followup style="margin-top:4px">Reveal answer</button>`
+                              : ''
+                          }
+                        </div>`
+                      : ''
+                  }
                 </div>`
               : ''
           }
@@ -1046,11 +1737,26 @@ export function renderQuestSession(
     if (!q.synthesized) {
       const metaMount = root.querySelector<HTMLElement>('.study-meta-mount')!;
       metaMount.appendChild(
-        renderBookmarkAndNoteStrip(q.id, 'question', progressMap, callbacks.onUpdateItemMeta, render)
+        renderBookmarkAndNoteStrip(
+          q.id,
+          'question',
+          progressMap,
+          callbacks.onUpdateItemMeta,
+          render,
+          q.payload.prompt
+        )
       );
     }
 
-    root.querySelector('[data-exit]')?.addEventListener('click', () => callbacks.onClose());
+    root.querySelector('[data-exit]')?.addEventListener('click', () => {
+      stopTimers();
+      callbacks.onClose();
+    });
+    root.querySelector('[data-focus-pill]')?.addEventListener('click', toggleFocusTimer);
+    root.querySelector('[data-toggle-zen]')?.addEventListener('click', () => {
+      zenMode = !zenMode;
+      render();
+    });
     root.querySelector('[data-toggle-notes]')?.addEventListener('click', () => {
       showNotes = !showNotes;
       render();
@@ -1066,11 +1772,27 @@ export function renderQuestSession(
     root.querySelector('[data-unsure]')?.addEventListener('click', () => handleCheck(true));
     root.querySelector('[data-check]')?.addEventListener('click', () => handleCheck(false));
     root.querySelector('[data-guess]')?.addEventListener('click', () => handleMarkGuess());
+    root.querySelector('[data-mark-easy]')?.addEventListener('click', () => handleMarkEasy());
+    root.querySelector('[data-override-ok]')?.addEventListener('click', () => handleOverrideCorrect());
+    root.querySelector('[data-undo-check]')?.addEventListener('click', () => handleUndoCheck());
+    root.querySelector('[data-quick-edit]')?.addEventListener('click', () => {
+      stopTimers();
+      callbacks.onQuickEditQuestion?.(q.unitId, q.lesson_id);
+    });
+    root.querySelector('[data-reveal-step]')?.addEventListener('click', () => {
+      revealedSolutionSteps += 1;
+      render();
+    });
+    root.querySelector('[data-show-followup]')?.addEventListener('click', () => {
+      showFollowupAnswer = true;
+      render();
+    });
     root.querySelector('[data-next]')?.addEventListener('click', () => void advance());
   };
 
   render();
   return () => {
+    stopTimers();
     document.removeEventListener('keydown', onKeyDown);
     if (cancelCountUp) cancelCountUp();
   };
@@ -1105,6 +1827,9 @@ export function renderFlashcardSession(
   let flipped = false;
   let showHint = false;
   let showNotes = false;
+  let typeMode = false;
+  let typedAnswer = '';
+  let zenMode = false;
   let totalXp = 0;
   let goodCount = 0;
   let combo = 0;
@@ -1116,6 +1841,16 @@ export function renderFlashcardSession(
   let tierUps: LessonTierUp[] = [];
   let cancelCountUp: (() => void) | null = null;
   let swipeLocked = false;
+  let lastCardUndo: {
+    idx: number;
+    cardId: string;
+    prevProg: StudyProgress | undefined;
+    totalXp: number;
+    goodCount: number;
+    combo: number;
+    maxCombo: number;
+    againLen: number;
+  } | null = null;
 
   const startRetryAgain = () => {
     if (againCards.length === 0) return;
@@ -1153,6 +1888,16 @@ export function renderFlashcardSession(
   const rate = async (rating: ReviewRating) => {
     const card = activeCards[idx];
     if (!card) return;
+    lastCardUndo = {
+      idx,
+      cardId: card.id,
+      prevProg: progressUpdates[card.id],
+      totalXp,
+      goodCount,
+      combo,
+      maxCombo,
+      againLen: againCards.length,
+    };
     const prev = progressUpdates[card.id] ?? progressMap[card.id];
     progressUpdates[card.id] = computeSm2Next(
       prev,
@@ -1225,14 +1970,42 @@ export function renderFlashcardSession(
     flipped = false;
     showHint = false;
     showNotes = false;
+    typedAnswer = '';
     render();
-    showFloatingXp(root.querySelector<HTMLElement>('[data-xp-pill]'), xp);
+    if (!zenMode) showFloatingXp(root.querySelector<HTMLElement>('[data-xp-pill]'), xp);
+  };
+
+  const undoLastRating = () => {
+    if (!lastCardUndo || finished) return;
+    const u = lastCardUndo;
+    if (u.prevProg === undefined) delete progressUpdates[u.cardId];
+    else progressUpdates[u.cardId] = u.prevProg;
+    idx = u.idx;
+    totalXp = u.totalXp;
+    goodCount = u.goodCount;
+    combo = u.combo;
+    maxCombo = u.maxCombo;
+    againCards.length = u.againLen;
+    flipped = true;
+    lastCardUndo = null;
+    render();
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
     const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      if (e.key === 'Enter' && !flipped) {
+        e.preventDefault();
+        doFlip();
+      }
+      return;
+    }
     if (finished || swipeLocked) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && lastCardUndo) {
+      e.preventDefault();
+      undoLastRating();
+      return;
+    }
     const card = activeCards[idx];
     if (card && (e.key === 'n' || e.key === 'N')) {
       const notes = lessonNotesById?.[card.lesson_id];
@@ -1352,21 +2125,29 @@ export function renderFlashcardSession(
     const pct = Math.round(((idx + (flipped ? 0.5 : 0)) / Math.max(1, activeCards.length)) * 100);
     const currentNotes = lessonNotesById?.[card.lesson_id];
     const hasNotes = Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
+    const cloze = parseFlashcardCloze(card.front);
+    const frontMarkdown = cloze.hasCloze ? cloze.promptHtmlText : card.front;
+    const backMarkdown = cloze.hasCloze
+      ? `${cloze.answerHtmlText}${card.back && card.back.trim() !== cloze.blanks.join(', ') ? `\n\n${card.back}` : ''}`
+      : card.back;
 
     root.innerHTML = `
-      <div class="study-session-shell">
+      <div class="study-session-shell${zenMode ? ' is-zen' : ''}">
         <div class="study-session-topbar">
           <button type="button" class="taro-btn" data-exit>Close</button>
           <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
           <div class="study-session-counters">
+            ${lastCardUndo ? `<button type="button" class="taro-btn" data-fc-undo title="Undo last rating (Ctrl+Z)">Undo</button>` : ''}
+            <button type="button" class="taro-btn${typeMode ? ' taro-btn-primary' : ''}" data-fc-type-toggle title="Type your answer before flipping">Type</button>
+            <button type="button" class="taro-btn${zenMode ? ' taro-btn-primary' : ''}" data-fc-zen title="Toggle Zen mode">Zen</button>
             ${
               hasNotes
                 ? `<button type="button" class="taro-btn${showNotes ? ' taro-btn-primary' : ''}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>`
                 : ''
             }
             <span class="study-pill">${idx + 1}/${activeCards.length}</span>
-            ${combo >= 2 ? `<span class="study-pill is-combo">${combo}x</span>` : ''}
-            <span class="study-pill" data-xp-pill>+${totalXp} XP</span>
+            ${!zenMode && combo >= 2 ? `<span class="study-pill is-combo">${combo}x</span>` : ''}
+            ${!zenMode ? `<span class="study-pill" data-xp-pill>+${totalXp} XP</span>` : ''}
           </div>
         </div>
         ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ''}
@@ -1376,13 +2157,20 @@ export function renderFlashcardSession(
           <div class="study-card-inner${flipped ? ' is-flipped' : ''}" data-card-inner>
             <div class="study-card-face study-card-front taro-card" data-flip-surface>
               <div class="study-q-meta">
-                <span class="study-badge">Flashcard</span>
+                <span class="study-badge">${cloze.hasCloze ? 'Cloze card' : 'Flashcard'}</span>
                 <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
               </div>
               <div class="study-card-body-center">
                 <div class="study-card-side-label">Front</div>
-                <div class="study-prose study-card-prose">${renderRichHtml(card.front, { inline: false, glossary })}</div>
+                <div class="study-prose study-card-prose">${renderRichHtml(frontMarkdown, { inline: false, glossary })}</div>
               </div>
+              ${
+                typeMode && !flipped
+                  ? `<div style="margin:8px 0">
+                      <input type="text" class="taro-input" placeholder="Type your recall before flipping (Enter to flip)..." value="${escapeHtml(typedAnswer)}" data-fc-typed />
+                    </div>`
+                  : ''
+              }
               ${
                 card.hint
                   ? `<div class="study-hint-wrap">
@@ -1401,9 +2189,14 @@ export function renderFlashcardSession(
                 <span class="study-badge is-good">Answer</span>
                 <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
               </div>
-              <div class="study-card-front-recap taro-muted">${renderRichHtml(card.front, { inline: true, glossary })}</div>
+              <div class="study-card-front-recap taro-muted">${renderRichHtml(frontMarkdown, { inline: true, glossary })}</div>
+              ${
+                typeMode && typedAnswer.trim()
+                  ? `<div class="study-hint-box" style="margin-bottom:8px"><strong>Your answer:</strong> ${escapeHtml(typedAnswer)}</div>`
+                  : ''
+              }
               <div class="study-card-body-center">
-                <div class="study-prose study-card-prose">${renderRichHtml(card.back, { inline: false, glossary })}</div>
+                <div class="study-prose study-card-prose">${renderRichHtml(backMarkdown, { inline: false, glossary })}</div>
               </div>
               <div class="study-swipe-hint taro-muted">Swipe: ← Again · ↓ Hard · → Good · ↑ Easy</div>
             </div>
@@ -1425,10 +2218,29 @@ export function renderFlashcardSession(
     `;
 
     root.querySelector<HTMLElement>('.study-meta-mount')?.appendChild(
-      renderBookmarkAndNoteStrip(card.id, 'flashcard', progressMap, callbacks.onUpdateItemMeta, render)
+      renderBookmarkAndNoteStrip(
+        card.id,
+        'flashcard',
+        progressMap,
+        callbacks.onUpdateItemMeta,
+        render,
+        flipped ? card.back : card.front
+      )
     );
 
     root.querySelector('[data-exit]')?.addEventListener('click', () => callbacks.onClose());
+    root.querySelector('[data-fc-undo]')?.addEventListener('click', () => undoLastRating());
+    root.querySelector('[data-fc-type-toggle]')?.addEventListener('click', () => {
+      typeMode = !typeMode;
+      render();
+    });
+    root.querySelector('[data-fc-zen]')?.addEventListener('click', () => {
+      zenMode = !zenMode;
+      render();
+    });
+    root.querySelector<HTMLInputElement>('[data-fc-typed]')?.addEventListener('input', (e) => {
+      typedAnswer = (e.target as HTMLInputElement).value;
+    });
     root.querySelector('[data-toggle-notes]')?.addEventListener('click', () => {
       showNotes = !showNotes;
       render();
@@ -1601,6 +2413,7 @@ export function renderMockExamSession(
     }
 
     const xpEarned = Math.max(10, graded.correct * 12 + (graded.passed ? 25 : 0));
+    const durationSec = Math.max(1, desiredMinutes * 60 - secondsLeft);
     soundEngine.playSessionComplete(graded.pct === 100);
     await callbacks.onRecordReview({
       progressUpdates,
@@ -1609,6 +2422,22 @@ export function renderMockExamSession(
       correctCount: graded.correct,
       sessionCompleted: true,
       maxCombo: graded.correct,
+      questionOutcomes: graded.perQuestion.map((r) => ({
+        type: r.question.type,
+        tags: r.question.tags || [],
+        correct: r.correct,
+      })),
+      examRecord: {
+        id: `exam_${Date.now().toString(36)}`,
+        moduleId: mod?.id || 'module',
+        moduleTitle: mod?.title || title,
+        date: new Date().toISOString(),
+        correct: graded.correct,
+        total: graded.total,
+        pct: graded.pct,
+        passed: graded.passed,
+        durationSec,
+      },
     });
     render();
   };
@@ -1825,4 +2654,145 @@ export function renderMockExamSession(
 
   render();
   return stopTimer;
+}
+
+
+/**
+ * Feynman / Teach-Back mode: explain a lesson's core concepts in your own words,
+ * then compare side-by-side against the cheat sheet & key terms and self-grade.
+ */
+export function renderFeynmanSession(
+  root: HTMLElement,
+  opts: {
+    lessons: Array<{ unitTitle: string; lesson: StudyLesson }>;
+    glossary: StudyGlossaryTerm[];
+    onComplete: (xpEarned: number, conceptsCovered: number) => Promise<void>;
+    onClose: () => void;
+  }
+): () => void {
+  const { lessons, glossary, onComplete, onClose } = opts;
+  let idx = 0;
+  let draftText = '';
+  let revealed = false;
+  let checkedTerms = new Set<number>();
+  let totalCovered = 0;
+  let finished = false;
+
+  const render = () => {
+    if (finished || lessons.length === 0) {
+      root.innerHTML = `
+        <div class="study-session-shell">
+          <div class="study-complete-card taro-card animate-pop-in">
+            <div class="study-complete-kicker">Teach-Back complete</div>
+            <h2 class="study-complete-title">Feynman Session</h2>
+            <p class="taro-muted">Explaining ideas in plain words exposes subtle gaps faster than re-reading. You covered ${totalCovered} key concept${totalCovered === 1 ? '' : 's'}.</p>
+            <div class="study-row-end" style="margin-top:14px">
+              <button type="button" class="taro-btn taro-btn-primary" data-feynman-done>Back to module</button>
+            </div>
+          </div>
+        </div>
+      `;
+      root.querySelector('[data-feynman-done]')?.addEventListener('click', onClose);
+      return;
+    }
+
+    const entry = lessons[idx];
+    const keyTerms = (entry.lesson.glossary || []).slice(0, 8);
+    const pct = Math.round(((idx + (revealed ? 0.5 : 0)) / Math.max(1, lessons.length)) * 100);
+
+    root.innerHTML = `
+      <div class="study-session-shell">
+        <div class="study-session-topbar">
+          <button type="button" class="taro-btn" data-exit>Close</button>
+          <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
+          <span class="study-pill">Feynman · ${idx + 1}/${lessons.length}</span>
+        </div>
+        <div class="study-session-card taro-card">
+          <div class="study-q-meta">
+            <span class="study-badge is-good">Teach-Back</span>
+            <span class="taro-muted">${escapeHtml(entry.unitTitle)}</span>
+          </div>
+          <h3 style="margin:6px 0">${escapeHtml(entry.lesson.title)}</h3>
+          ${entry.lesson.subtitle ? `<p class="taro-muted" style="margin:0 0 10px">${escapeHtml(entry.lesson.subtitle)}</p>` : ''}
+          <p class="taro-muted">Pretend you are teaching this topic to a teammate in plain English. Write down the core mechanism, common pitfalls, and any key rules before comparing.</p>
+          <textarea class="taro-input study-json-area" rows="6" placeholder="Explain ${escapeHtml(entry.lesson.title)} in your own words..." data-feynman-text ${revealed ? 'disabled' : ''}>${escapeHtml(draftText)}</textarea>
+          ${
+            !revealed
+              ? `<div class="study-row-end" style="margin-top:12px">
+                  <button type="button" class="taro-btn taro-btn-primary" data-feynman-reveal ${draftText.trim().length < 10 ? 'disabled' : ''}>Compare with notes</button>
+                </div>`
+              : `<div class="study-feynman-compare">
+                  ${
+                    keyTerms.length > 0
+                      ? `<div class="study-feynman-checklist">
+                          <div class="study-section-label">Tick the key concepts you explained clearly (${checkedTerms.size}/${keyTerms.length})</div>
+                          ${keyTerms
+                            .map(
+                              (g, gi) => `<button type="button" class="study-opt-btn${checkedTerms.has(gi) ? ' is-selected is-correct' : ''}" data-feynman-term="${gi}">
+                                <span class="study-opt-key">${checkedTerms.has(gi) ? '✓' : gi + 1}</span>
+                                <span class="study-opt-text"><strong>${escapeHtml(g.term)}</strong>: ${escapeHtml(g.info)}</span>
+                              </button>`
+                            )
+                            .join('')}
+                        </div>`
+                      : ''
+                  }
+                  ${
+                    entry.lesson.summary_md?.trim()
+                      ? `<div class="study-feynman-notes">
+                          <div class="study-section-label">Reference Cheat Sheet</div>
+                          <div class="study-prose">${renderRichHtml(entry.lesson.summary_md, { inline: false, glossary })}</div>
+                        </div>`
+                      : ''
+                  }
+                  <div class="study-row-end" style="margin-top:12px">
+                    <button type="button" class="taro-btn taro-btn-primary" data-feynman-next>${idx + 1 >= lessons.length ? 'Finish Teach-Back' : 'Next topic'}</button>
+                  </div>
+                </div>`
+          }
+        </div>
+      </div>
+    `;
+
+    root.querySelector('[data-exit]')?.addEventListener('click', onClose);
+    root.querySelector<HTMLTextAreaElement>('[data-feynman-text]')?.addEventListener('input', (e) => {
+      draftText = (e.target as HTMLTextAreaElement).value;
+      const btn = root.querySelector<HTMLButtonElement>('[data-feynman-reveal]');
+      if (btn) btn.disabled = draftText.trim().length < 10;
+    });
+    root.querySelector('[data-feynman-reveal]')?.addEventListener('click', () => {
+      revealed = true;
+      soundEngine.playFlip();
+      render();
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-feynman-term]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const gi = Number(b.dataset.feynmanTerm);
+        if (checkedTerms.has(gi)) checkedTerms.delete(gi);
+        else checkedTerms.add(gi);
+        soundEngine.playSelect();
+        render();
+      });
+    });
+    root.querySelector('[data-feynman-next]')?.addEventListener('click', async () => {
+      totalCovered += Math.max(1, checkedTerms.size);
+      if (idx + 1 >= lessons.length) {
+        finished = true;
+        const xp = Math.max(15, totalCovered * 8);
+        soundEngine.playSessionComplete(true);
+        celebrate.session(true);
+        await onComplete(xp, totalCovered);
+        render();
+        return;
+      }
+      idx += 1;
+      draftText = '';
+      revealed = false;
+      checkedTerms = new Set();
+      render();
+    });
+  };
+
+  render();
+  return () => {};
 }

@@ -3,15 +3,20 @@ import type {
   EnrichedFlashcard,
   EnrichedQuestion,
   MasteryTier,
+  QuestionDifficulty,
+  QuestionType,
+  StudyAnalytics,
   StudyDailyActivity,
   StudyGlossaryTerm,
   StudyLesson,
+  StudyMockExamRecord,
   StudyModule,
   StudyProfile,
   StudyProgress,
   WorkspaceStudyModuleSummary,
 } from './types';
-import { createSampleBundle, STUDY_COLOR_PALETTE } from './importer';
+import { createCodingSampleBundle, createSampleBundle, STUDY_COLOR_PALETTE } from './importer';
+import { QUESTION_TYPE_LABELS } from './grading';
 import {
   buildHeatmapDays,
   DAILY_QUESTS,
@@ -28,6 +33,7 @@ import {
   collectModuleGlossary,
   collectModuleItems,
   collectModuleTags,
+  computeExamPlan,
   computeLevelFromXp,
   computeWeeklyRecap,
   countModuleTotals,
@@ -35,6 +41,7 @@ import {
   getLessonMastery,
   getModuleMastery,
   getUnitMastery,
+  interleaveByUnit,
   isItemDue,
   isItemMistake,
   prioritizeItems,
@@ -42,29 +49,35 @@ import {
 } from './srs';
 import {
   claimQuestAndSave,
+  defaultStudyAnalytics,
   listWorkspaceStudyModules,
   loadModuleProgress,
+  loadStudyAnalytics,
   loadUserStudyState,
   loadWorkspaceDuePool,
+  logStudyMinutes,
   makeId,
   mergeImportBundleIntoModule,
   parseModuleFromDocData,
   persistCrossModuleReviewBatch,
   persistReviewBatch,
+  recordStudyAnalyticsBatch,
   saveCurrentModuleDoc,
   saveModuleProgress,
   STUDY_ITEM_KIND,
 } from './store';
 import {
   LessonNotesEntry,
+  renderFeynmanSession,
   renderFlashcardSession,
   renderMockExamSession,
   renderQuestSession,
 } from './sessionViews';
 import { renderCramView, renderStudyGuideView } from './guideAndCram';
+import { renderCodingLabsView } from './codingTools';
 import { renderImportExportView, renderLessonEditorView, renderModuleSettingsView } from './editors';
 
-type ActiveTab = 'path' | 'guide' | 'cram' | 'overview';
+type ActiveTab = 'path' | 'guide' | 'cram' | 'labs' | 'overview';
 type PathLayoutMode = 'path' | 'grid';
 
 type SubView =
@@ -79,10 +92,20 @@ type SubView =
       unitIds?: string[];
       lessonId?: string;
       tag?: string;
-      order?: 'smart' | 'random';
+      difficulty?: QuestionDifficulty | '';
+      qType?: QuestionType | '';
+      order?: 'smart' | 'random' | 'interleaved';
       filter?: 'all' | 'due' | 'weak' | 'starred';
       limit?: number;
       masteryChallenge?: boolean;
+      blitzSeconds?: number;
+      learnMode?: boolean;
+    }
+  | {
+      kind: 'feynman';
+      unitId?: string;
+      unitIds?: string[];
+      lessonId?: string;
     }
   | {
       kind: 'flashcards';
@@ -144,13 +167,17 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   let soundOn = true;
   let launcherUnitIds = new Set<string>();
   let pickUnitsOpen = false;
+  let filtersDrawerOpen = false;
   let launcherTag = '';
+  let launcherDifficulty: QuestionDifficulty | '' = '';
+  let launcherQType: QuestionType | '' = '';
   let launcherOrder: 'smart' | 'random' = 'smart';
   let launcherLimit = 12;
   let mod: StudyModule = parseModuleFromDocData(itemId, null, itemTitle);
   let progressMap: Record<string, StudyProgress> = {};
   let profile: StudyProfile = defaultStudyProfile(dailyGoal);
   let activityMap: Record<string, StudyDailyActivity> = {};
+  let analytics: StudyAnalytics = defaultStudyAnalytics();
   let workspaceModules: WorkspaceStudyModuleSummary[] = [];
   let activeTab: ActiveTab = 'path';
   let subView: SubView = { kind: 'main' };
@@ -192,11 +219,12 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
 
   const loadAll = async () => {
     await syncSettings();
-    const [itemInfo, rawData, prog, userState] = await Promise.all([
+    const [itemInfo, rawData, prog, userState, loadedAnalytics] = await Promise.all([
       taro.workspace.getItem(itemId).catch(() => null),
       taro.item.getData().catch(() => ({})),
       loadModuleProgress(taro, itemId),
       loadUserStudyState(taro, dailyGoal),
+      loadStudyAnalytics(taro),
     ]);
     if (itemInfo?.title) itemTitle = itemInfo.title;
     docKeys = Object.keys(rawData || {});
@@ -204,6 +232,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     progressMap = prog;
     profile = userState.profile;
     activityMap = userState.activityMap;
+    analytics = loadedAnalytics;
   };
 
   const saveModule = async (next: StudyModule) => {
@@ -214,7 +243,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   const updateItemMeta = async (
     targetId: string,
     targetType: 'flashcard' | 'question',
-    patch: { bookmarked?: boolean; user_note?: string | null }
+    patch: { bookmarked?: boolean; user_note?: string | null; suspended?: boolean; buried_until?: string | null }
   ) => {
     const cur = progressMap[targetId] ?? createEmptyProgress(targetId, targetType);
     const updated: StudyProgress = { ...cur, ...patch };
@@ -229,11 +258,23 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     correctCount: number;
     sessionCompleted: boolean;
     maxCombo: number;
+    questionOutcomes?: Array<{ type: string; tags: string[]; correct: boolean }>;
+    examRecord?: StudyMockExamRecord;
   }) => {
     const res = await persistReviewBatch(taro, itemId, { ...opts, dailyGoal });
     progressMap = res.progressMap;
     profile = res.profile;
     activityMap = res.activityMap;
+    if ((opts.questionOutcomes && opts.questionOutcomes.length > 0) || opts.examRecord) {
+      analytics = await recordStudyAnalyticsBatch(taro, {
+        questionOutcomes: opts.questionOutcomes,
+        examRecord: opts.examRecord,
+      });
+    }
+  };
+
+  const handleLogStudyMinutes = async (minutes: number) => {
+    activityMap = await logStudyMinutes(taro, minutes, dailyGoal);
   };
 
   const closeSubView = () => {
@@ -472,7 +513,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
             <div class="study-stat-box"><div class="study-stat-num">${recap.xp}</div><div class="study-stat-label">XP (${recap.xp >= recap.prevXp ? '+' : ''}${recap.xp - recap.prevXp} vs prior)</div></div>
             <div class="study-stat-box"><div class="study-stat-num">${recap.reviewed}</div><div class="study-stat-label">Items reviewed</div></div>
             <div class="study-stat-box"><div class="study-stat-num">${recap.activeDays}/7</div><div class="study-stat-label">Active days</div></div>
-            <div class="study-stat-box"><div class="study-stat-num">${recap.nowStrong}</div><div class="study-stat-label">Now strong (70%+)</div></div>
+            <div class="study-stat-box"><div class="study-stat-num">${today.study_minutes || 0}m</div><div class="study-stat-label">Focus today</div></div>
           </div>
           <div class="study-section-label" style="margin-top:14px">12-Week Activity Heatmap</div>
           <div class="study-heatmap">
@@ -484,6 +525,101 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
               .join('')}
           </div>
         </div>
+
+        ${(() => {
+          const examPlan = computeExamPlan(mod, progressMap);
+          if (!examPlan) return '';
+          return `<div class="taro-card study-overview-card">
+            <div class="study-editor-head" style="margin-bottom:8px">
+              <div class="study-section-label" style="margin:0">Exam Readiness · ${escapeHtml(examPlan.examDate)}</div>
+              <span class="study-badge is-${examPlan.tone}">${escapeHtml(examPlan.statusLabel)}</span>
+            </div>
+            <div class="study-stat-row">
+              <div class="study-stat-box"><div class="study-stat-num">${examPlan.daysLeft >= 0 ? `${examPlan.daysLeft}d` : 'Past'}</div><div class="study-stat-label">Days left</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${examPlan.readinessPct}%</div><div class="study-stat-label">Readiness (goal ${examPlan.targetPct}%)</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${examPlan.recommendedDailyItems}</div><div class="study-stat-label">Recommended items/day</div></div>
+            </div>
+            ${
+              examPlan.recommendedDailyItems > 0
+                ? `<div class="study-btn-group" style="margin-top:10px">
+                    <button type="button" class="taro-btn taro-btn-primary" data-start-exam-plan="${examPlan.recommendedDailyItems}">Start Today's Plan (${Math.min(25, examPlan.recommendedDailyItems)} items)</button>
+                  </div>`
+                : ''
+            }
+          </div>`;
+        })()}
+
+        ${(() => {
+          const typeRows = Object.entries(analytics.byType)
+            .filter(([, s]) => s.answered > 0)
+            .map(([t, s]) => ({
+              label: QUESTION_TYPE_LABELS[t as QuestionType] || t,
+              answered: s.answered,
+              pct: Math.round((s.correct / s.answered) * 100),
+            }))
+            .sort((a, b) => a.pct - b.pct);
+          const tagRows = Object.entries(analytics.byTag)
+            .filter(([, s]) => s.answered >= 2)
+            .map(([tag, s]) => ({
+              tag,
+              answered: s.answered,
+              pct: Math.round((s.correct / s.answered) * 100),
+            }))
+            .sort((a, b) => a.pct - b.pct)
+            .slice(0, 8);
+          if (typeRows.length === 0 && tagRows.length === 0 && analytics.examHistory.length === 0) return '';
+          return `<div class="taro-card study-overview-card">
+            <div class="study-section-label">Accuracy Breakdown (Weakest First)</div>
+            ${
+              typeRows.length > 0
+                ? `<div class="study-breakdown-box">
+                    ${typeRows
+                      .map((r) => {
+                        const col = r.pct >= 80 ? '#1FBB74' : r.pct >= 55 ? '#FFB700' : '#FA5130';
+                        return `<div class="study-breakdown-row">
+                          <div class="study-breakdown-info">
+                            <div class="study-breakdown-title">${escapeHtml(r.label)} <span class="taro-muted">(${r.answered} answered)</span></div>
+                            <div class="study-progress-track"><div class="study-progress-fill" style="width:${r.pct}%;background:${col}"></div></div>
+                          </div>
+                          <span class="study-breakdown-pct" style="color:${col}">${r.pct}%</span>
+                        </div>`;
+                      })
+                      .join('')}
+                  </div>`
+                : ''
+            }
+            ${
+              tagRows.length > 0
+                ? `<div class="study-section-label" style="margin-top:12px">By Tag</div>
+                  <div class="study-pill-row">
+                    ${tagRows
+                      .map(
+                        (r) =>
+                          `<span class="study-badge ${r.pct >= 80 ? 'is-good' : r.pct >= 55 ? 'is-warn' : 'is-danger'}">#${escapeHtml(r.tag)} · ${r.pct}%</span>`
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
+            ${
+              analytics.examHistory.length > 0
+                ? `<div class="study-section-label" style="margin-top:12px">Recent Mock Exams (${analytics.examHistory.length})</div>
+                  <div class="study-manage-list">
+                    ${analytics.examHistory
+                      .slice(0, 6)
+                      .map(
+                        (ex) => `<div class="study-manage-row">
+                          <span class="study-badge ${ex.passed ? 'is-good' : 'is-danger'}">${ex.pct}%</span>
+                          <span>${escapeHtml(ex.moduleTitle)}</span>
+                          <span class="taro-muted">${ex.correct}/${ex.total} · ${escapeHtml(ex.date.slice(0, 10))}</span>
+                        </div>`
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
+          </div>`;
+        })()}
 
         <div class="taro-card study-overview-card">
           <div class="study-editor-head" style="margin-bottom:8px">
@@ -583,6 +719,12 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       });
     });
 
+    mount.querySelector('[data-start-exam-plan]')?.addEventListener('click', (e) => {
+      const lim = Math.min(25, Number((e.currentTarget as HTMLButtonElement).dataset.startExamPlan) || 15);
+      subView = { kind: 'quest', title: `${mod.title}: Today's Exam Plan`, filter: 'all', order: 'smart', limit: lim };
+      render();
+    });
+
     mount.querySelector('[data-new-ws-mod]')?.addEventListener('click', async () => {
       const created = await taro.workspace.createItem({
         kind: STUDY_ITEM_KIND,
@@ -618,10 +760,24 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           <div class="study-path-card-titles">
             <div class="study-path-card-badges">
               <span class="study-tier-pill is-${lStats.tier}">${TIER_LABELS[lStats.tier]} · ${lStats.masteryPct}%</span>
-              ${lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-ready-badge">Ready to review</span>` : ''}
+              ${lStats.needsRefresh ? `<span class="study-badge is-warn">Needs refresh</span>` : ''}
+              ${lStats.retentionPct > 0 && lStats.startedItems > 0 ? `<span class="study-badge">${lStats.retentionPct}% retention</span>` : ''}
+              ${!lStats.needsRefresh && lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-ready-badge">Ready to review</span>` : ''}
             </div>
             <h4 class="study-path-card-title">${escapeHtml(lesson.title)}</h4>
             ${lesson.subtitle ? `<p class="study-path-card-sub taro-muted">${escapeHtml(lesson.subtitle)}</p>` : ''}
+            ${
+              lesson.linked_items && lesson.linked_items.length > 0
+                ? `<div class="study-linked-row">
+                    ${lesson.linked_items
+                      .map(
+                        (li) =>
+                          `<button type="button" class="study-filter-pill" data-open-linked="${escapeHtml(li.itemId)}" title="Open linked ${escapeHtml(li.kind)}">${escapeHtml(li.title)}</button>`
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
           </div>
           ${
             canEdit
@@ -692,13 +848,20 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           <p class="taro-muted">Import AI-generated JSON from your lecture notes, try the built-in sample module, or add your first unit manually.</p>
           <div class="study-btn-group">
             ${canEdit ? `<button type="button" class="taro-btn taro-btn-primary" data-empty-import>Import JSON</button>` : ''}
-            ${canEdit ? `<button type="button" class="taro-btn" data-empty-sample>Load sample module</button>` : ''}
+            ${canEdit ? `<button type="button" class="taro-btn" data-empty-coding-sample>Load C++ &amp; Graphics starter</button>` : ''}
+            ${canEdit ? `<button type="button" class="taro-btn" data-empty-sample>Load general sample</button>` : ''}
             ${canEdit ? `<button type="button" class="taro-btn" data-empty-add-unit>+ Add unit</button>` : ''}
           </div>
         </div>
       `;
       mount.querySelector('[data-empty-import]')?.addEventListener('click', () => {
         subView = { kind: 'import_export' };
+        render();
+      });
+      mount.querySelector('[data-empty-coding-sample]')?.addEventListener('click', async () => {
+        const merged = mergeImportBundleIntoModule(mod, createCodingSampleBundle(), 'replace');
+        await saveModule(merged);
+        await taro.ui.toast('Loaded C++ & Graphics starter module', 'success');
         render();
       });
       mount.querySelector('[data-empty-sample]')?.addEventListener('click', async () => {
@@ -748,6 +911,12 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       })
       .filter((x) => !dirFilterLower || x.lessons.length > 0 || x.unit.title.toLowerCase().includes(dirFilterLower));
 
+    const availableTypes = Array.from(new Set(questions.map((q) => q.type)));
+    if (launcherQType && !availableTypes.includes(launcherQType)) launcherQType = '';
+    const activeFilterCount =
+      (launcherTag ? 1 : 0) + (launcherDifficulty ? 1 : 0) + (launcherQType ? 1 : 0) + (selectedUnitList.length > 0 ? 1 : 0);
+    const nextRecommended = findNextSuggestedLesson();
+
     mount.innerHTML = `
       <div class="study-launcher taro-card">
         <div class="study-launcher-top">
@@ -759,18 +928,9 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
                 ? `<button type="button" class="study-seg-btn${pickUnitsOpen || selectedUnitList.length > 0 ? ' is-active' : ''}" data-toggle-pick-units>Pick units${selectedUnitList.length > 0 ? ` (${selectedUnitList.length})` : ''}</button>`
                 : ''
             }
+            <button type="button" class="study-seg-btn${filtersDrawerOpen || activeFilterCount > 0 ? ' is-active' : ''}" data-toggle-filters>Filters${activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}</button>
           </div>
           <div class="study-launcher-right-controls">
-            ${
-              availableTags.length > 0
-                ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by tag" data-launcher-tag>
-                    <option value="">All tags</option>
-                    ${availableTags
-                      .map((t) => `<option value="${escapeHtml(t)}" ${launcherTag === t ? 'selected' : ''}>#${escapeHtml(t)}</option>`)
-                      .join('')}
-                  </select>`
-                : ''
-            }
             <div class="study-length-pills" role="group" aria-label="Session length">
               <span class="taro-muted" style="font-size:11px;font-weight:600">Length</span>
               ${[8, 12, 20, 0]
@@ -782,6 +942,41 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
             </div>
           </div>
         </div>
+        ${
+          filtersDrawerOpen
+            ? `<div class="study-launcher-filters">
+                <select class="taro-input study-select study-limit-select" aria-label="Filter by difficulty" data-launcher-diff>
+                  <option value="">All difficulties</option>
+                  <option value="easy" ${launcherDifficulty === 'easy' ? 'selected' : ''}>Easy</option>
+                  <option value="medium" ${launcherDifficulty === 'medium' ? 'selected' : ''}>Medium</option>
+                  <option value="hard" ${launcherDifficulty === 'hard' ? 'selected' : ''}>Hard</option>
+                </select>
+                ${
+                  availableTypes.length > 1
+                    ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by question type" data-launcher-qtype>
+                        <option value="">All question types</option>
+                        ${availableTypes
+                          .map(
+                            (t) =>
+                              `<option value="${t}" ${launcherQType === t ? 'selected' : ''}>${escapeHtml(QUESTION_TYPE_LABELS[t] || t)}</option>`
+                          )
+                          .join('')}
+                      </select>`
+                    : ''
+                }
+                ${
+                  availableTags.length > 0
+                    ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by tag" data-launcher-tag>
+                        <option value="">All tags</option>
+                        ${availableTags
+                          .map((t) => `<option value="${escapeHtml(t)}" ${launcherTag === t ? 'selected' : ''}>#${escapeHtml(t)}</option>`)
+                          .join('')}
+                      </select>`
+                    : ''
+                }
+              </div>`
+            : ''
+        }
         ${
           mod.units.length > 1 && pickUnitsOpen
             ? `<div class="study-launcher-units">
@@ -801,8 +996,12 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         }
         <div class="study-btn-group">
           <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-quest="all" ${questions.length === 0 ? 'disabled' : ''}>Smart Quest</button>
+          <button type="button" class="taro-btn study-btn-pop" data-launch-learn ${questions.length === 0 ? 'disabled' : ''} title="Drill items in small batches until mastered">Learn</button>
           <button type="button" class="taro-btn study-btn-pop" data-launch-cards="all" ${flashcards.length === 0 ? 'disabled' : ''}>Flashcards</button>
           <button type="button" class="taro-btn study-btn-pop" data-launch-exam ${questions.length === 0 ? 'disabled' : ''}>Mock Exam</button>
+          <button type="button" class="taro-btn study-btn-pop" data-launch-blitz ${questions.length === 0 ? 'disabled' : ''} title="90-second rapid-fire drill">Blitz 90s</button>
+          ${mod.units.length > 1 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-interleaved ${questions.length === 0 ? 'disabled' : ''} title="Alternate across different units each question">Mix &amp; Switch</button>` : ''}
+          <button type="button" class="taro-btn study-btn-pop" data-launch-feynman title="Explain topics in your own words, then check against notes">Feynman</button>
           ${dueQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="due">Review Due</button>` : ''}
           ${weakQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="weak">Weak Spots</button>` : ''}
           ${starredQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="starred">Starred</button>` : ''}
@@ -946,22 +1145,24 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
                               const dashOffset = circ * (1 - lStats.masteryPct / 100);
                               const offsetPx = getNodeOffsetPx(lIdx);
                               const started = lStats.tier !== 'unstarted';
+                              const isNextRec = nextRecommended?.lesson.id === lesson.id;
                               return `<div class="study-path-step" id="study-lesson-${escapeHtml(lesson.id)}">
                                 <div class="study-node-wrap" style="--node-offset:${offsetPx}px">
-                                  <button type="button" class="study-node-btn${isOpen ? ' is-open' : ''}" data-select-node="${escapeHtml(lesson.id)}">
+                                  ${isNextRec ? `<span class="study-next-pill">${started ? 'Continue' : 'Start here'}</span>` : ''}
+                                  <button type="button" class="study-node-btn${isOpen ? ' is-open' : ''}${lStats.needsRefresh ? ' is-cracked' : ''}" data-select-node="${escapeHtml(lesson.id)}">
                                     <span class="study-node-ring-box">
                                       <svg class="study-node-svg" viewBox="0 0 84 84">
                                         <circle cx="42" cy="42" r="36" fill="none" stroke="var(--taro-border)" stroke-width="5.5" opacity="0.55" />
-                                        <circle cx="42" cy="42" r="36" fill="none" stroke="${ringColor}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}" />
+                                        <circle cx="42" cy="42" r="36" fill="none" stroke="${lStats.needsRefresh ? '#FFB700' : ringColor}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${lStats.needsRefresh ? '10 6' : circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}" />
                                       </svg>
                                       <span class="study-node-core${started ? ' is-started' : ''}" style="${started ? `background:${escapeHtml(uColor)};color:#fff` : ''}">
                                         ${tierIconSvg(lStats.tier)}
                                       </span>
-                                      ${lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-node-due-dot" title="Ready to review"></span>` : ''}
+                                      ${lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-node-due-dot" title="${lStats.needsRefresh ? 'Needs refresh' : 'Ready to review'}"></span>` : ''}
                                     </span>
                                     <span class="study-node-label">${escapeHtml(lesson.title)}</span>
                                     <span class="study-node-sub">
-                                      <span class="study-tier-mini is-${lStats.tier}">${TIER_LABELS[lStats.tier]}</span>
+                                      <span class="study-tier-mini is-${lStats.tier}">${lStats.needsRefresh ? 'Refresh' : TIER_LABELS[lStats.tier]}</span>
                                       ${lStats.masteryPct > 0 ? `<span>${lStats.masteryPct}%</span>` : ''}
                                     </span>
                                   </button>
@@ -970,6 +1171,17 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
                               </div>`;
                             })
                             .join('')}
+                          ${
+                            uStats.totalItems >= 3
+                              ? `<div class="study-path-step">
+                                  <div class="study-node-wrap" style="--node-offset:0px">
+                                    <button type="button" class="study-checkpoint-btn" data-unit-boss="${escapeHtml(unit.id)}" title="Test the hardest questions across ${escapeHtml(unit.title)}">
+                                      <span>Unit ${uIdx + 1} Checkpoint</span>
+                                    </button>
+                                  </div>
+                                </div>`
+                              : ''
+                          }
                         </div>`
                       : `<div class="study-lessons-grid">
                           ${unit.lessons
@@ -1031,9 +1243,27 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       pickUnitsOpen = !pickUnitsOpen;
       render();
     });
+    mount.querySelector('[data-toggle-filters]')?.addEventListener('click', () => {
+      filtersDrawerOpen = !filtersDrawerOpen;
+      render();
+    });
+    mount.querySelector<HTMLSelectElement>('[data-launcher-diff]')?.addEventListener('change', (e) => {
+      launcherDifficulty = (e.target as HTMLSelectElement).value as QuestionDifficulty | '';
+      render();
+    });
+    mount.querySelector<HTMLSelectElement>('[data-launcher-qtype]')?.addEventListener('change', (e) => {
+      launcherQType = (e.target as HTMLSelectElement).value as QuestionType | '';
+      render();
+    });
     mount.querySelector<HTMLSelectElement>('[data-launcher-tag]')?.addEventListener('change', (e) => {
       launcherTag = (e.target as HTMLSelectElement).value;
       render();
+    });
+    mount.querySelectorAll<HTMLButtonElement>('[data-open-linked]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const linkedId = btn.dataset.openLinked;
+        if (linkedId) void taro.ui.openItem(linkedId);
+      });
     });
     mount.querySelectorAll<HTMLButtonElement>('[data-launcher-len]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1181,9 +1411,77 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           title: `${scopeLabel()}: ${label}`,
           unitIds: selectedUnitList.length > 0 ? selectedUnitList : undefined,
           tag: launcherTag || undefined,
+          difficulty: launcherDifficulty || undefined,
+          qType: launcherQType || undefined,
           order: launcherOrder,
           filter: f,
           limit: launcherLimit,
+        };
+        render();
+      });
+    });
+    mount.querySelector('[data-launch-learn]')?.addEventListener('click', () => {
+      subView = {
+        kind: 'quest',
+        title: `${scopeLabel()}: Learn Mode`,
+        unitIds: selectedUnitList.length > 0 ? selectedUnitList : undefined,
+        tag: launcherTag || undefined,
+        difficulty: launcherDifficulty || undefined,
+        qType: launcherQType || undefined,
+        order: 'smart',
+        filter: 'all',
+        limit: 5,
+        learnMode: true,
+      };
+      render();
+    });
+    mount.querySelector('[data-launch-blitz]')?.addEventListener('click', () => {
+      subView = {
+        kind: 'quest',
+        title: `${scopeLabel()}: Speed Blitz (90s)`,
+        unitIds: selectedUnitList.length > 0 ? selectedUnitList : undefined,
+        tag: launcherTag || undefined,
+        difficulty: launcherDifficulty || undefined,
+        qType: launcherQType || undefined,
+        order: 'random',
+        filter: 'all',
+        limit: 30,
+        blitzSeconds: 90,
+      };
+      render();
+    });
+    mount.querySelector('[data-launch-interleaved]')?.addEventListener('click', () => {
+      subView = {
+        kind: 'quest',
+        title: `${scopeLabel()}: Mix & Switch`,
+        unitIds: selectedUnitList.length > 0 ? selectedUnitList : undefined,
+        tag: launcherTag || undefined,
+        difficulty: launcherDifficulty || undefined,
+        qType: launcherQType || undefined,
+        order: 'interleaved',
+        filter: 'all',
+        limit: launcherLimit || 15,
+      };
+      render();
+    });
+    mount.querySelector('[data-launch-feynman]')?.addEventListener('click', () => {
+      subView = {
+        kind: 'feynman',
+        unitIds: selectedUnitList.length > 0 ? selectedUnitList : undefined,
+      };
+      render();
+    });
+    mount.querySelectorAll<HTMLButtonElement>('[data-unit-boss]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const u = mod.units.find((x) => x.id === btn.dataset.unitBoss);
+        if (!u) return;
+        subView = {
+          kind: 'quest',
+          title: `${u.title} · Checkpoint`,
+          unitId: u.id,
+          filter: 'all',
+          limit: 12,
+          masteryChallenge: resolveMasteryConfig(mod.mastery).allowMasteryChallenge,
         };
         render();
       });
@@ -1459,6 +1757,42 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       });
       return;
     }
+    if (subView.kind === 'feynman') {
+      const sv = subView;
+      const unitSet = sv.unitIds && sv.unitIds.length > 0 ? new Set(sv.unitIds) : null;
+      const lessonsList: Array<{ unitTitle: string; lesson: StudyLesson }> = [];
+      for (const u of mod.units) {
+        if (sv.unitId && u.id !== sv.unitId) continue;
+        if (unitSet && !unitSet.has(u.id)) continue;
+        for (const l of u.lessons) {
+          if (sv.lessonId && l.id !== sv.lessonId) continue;
+          if (l.summary_md?.trim() || (l.glossary && l.glossary.length > 0)) {
+            lessonsList.push({ unitTitle: u.title, lesson: l });
+          }
+        }
+      }
+      if (lessonsList.length === 0) {
+        void taro.ui.toast('Add lesson notes or glossary terms first to use Feynman mode', 'info');
+        closeSubView();
+        return;
+      }
+      cleanupSubView = renderFeynmanSession(root, {
+        lessons: lessonsList.slice(0, 6),
+        glossary,
+        onComplete: async (xpEarned, count) => {
+          await recordReview({
+            progressUpdates: {},
+            xpEarned,
+            answeredCount: count,
+            correctCount: count,
+            sessionCompleted: true,
+            maxCombo: count,
+          });
+        },
+        onClose: closeSubView,
+      });
+      return;
+    }
     if (subView.kind === 'quest') {
       const sv = subView;
       const { questions } = collectModuleItems(mod, {
@@ -1469,11 +1803,16 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         synthesizeIfEmpty: true,
       });
       let pool = questions;
+      if (sv.difficulty) pool = pool.filter((q) => q.difficulty === sv.difficulty);
+      if (sv.qType) pool = pool.filter((q) => q.type === sv.qType);
       if (sv.filter === 'due') pool = pool.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
       else if (sv.filter === 'weak') pool = pool.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
       else if (sv.filter === 'starred') pool = pool.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
 
-      const ordered = prioritizeItems(pool, progressMap, sv.order || 'smart');
+      const ordered =
+        sv.order === 'interleaved'
+          ? interleaveByUnit(prioritizeItems(pool, progressMap, 'smart'))
+          : prioritizeItems(pool, progressMap, sv.order || 'smart');
       const queue = sv.limit === 0 ? ordered : ordered.slice(0, sv.limit ?? 15);
       if (queue.length === 0) {
         void taro.ui.toast('No matching questions for this session', 'info');
@@ -1519,6 +1858,9 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         lessonNotesById: collectLessonNotesMap(mod),
         mod,
         profileBefore: { ...profile },
+        canEdit,
+        blitzSeconds: sv.blitzSeconds,
+        learnMode: sv.learnMode,
         masteryChallenge: masteryChallengeOpt,
         masteryChallengeHint: canOfferChallengeHint && currentLesson && sv.unitId
           ? {
@@ -1555,6 +1897,13 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         callbacks: {
           onRecordReview: recordReview,
           onUpdateItemMeta: updateItemMeta,
+          onLogStudyMinutes: handleLogStudyMinutes,
+          onQuickEditQuestion: canEdit
+            ? (uId, lId) => {
+                subView = { kind: 'edit_lesson', unitId: uId, lessonId: lId };
+                render();
+              }
+            : undefined,
           onClose: closeSubView,
         },
       });
@@ -1747,8 +2096,9 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         <nav class="study-tabs study-no-print" role="tablist">
           <button type="button" class="study-tab${activeTab === 'path' ? ' is-active' : ''}" data-tab="path">Path</button>
           <button type="button" class="study-tab${activeTab === 'guide' ? ' is-active' : ''}" data-tab="guide">Study Guide</button>
-          <button type="button" class="study-tab${activeTab === 'cram' ? ' is-active' : ''}" data-tab="cram">Cram &amp; Search</button>
-          <button type="button" class="study-tab${activeTab === 'overview' ? ' is-active' : ''}" data-tab="overview">Overview &amp; Due</button>
+          <button type="button" class="study-tab${activeTab === 'cram' ? ' is-active' : ''}" data-tab="cram">Cram &amp; Mistakes</button>
+          <button type="button" class="study-tab${activeTab === 'labs' ? ' is-active' : ''}" data-tab="labs">Coding Labs</button>
+          <button type="button" class="study-tab${activeTab === 'overview' ? ' is-active' : ''}" data-tab="overview">Overview &amp; Stats</button>
         </nav>
 
         <main class="study-main" data-main-mount></main>
@@ -1794,7 +2144,13 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           const next = !Boolean(progressMap[targetId]?.bookmarked);
           await updateItemMeta(targetId, targetType, { bookmarked: next });
         },
+        onUnsuspend: async (targetId, targetType) => {
+          await updateItemMeta(targetId, targetType, { suspended: false, buried_until: null });
+          await taro.ui.toast('Item restored to active reviews', 'success');
+        },
       });
+    } else if (activeTab === 'labs') {
+      renderCodingLabsView(mount);
     } else if (activeTab === 'overview') {
       renderOverviewTab(mount);
     }

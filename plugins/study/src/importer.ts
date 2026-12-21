@@ -1,21 +1,29 @@
 import type {
+  ClassifyPayload,
   ClozePayload,
+  CodeReviewPayload,
+  ComplexityPayload,
   MasteryPace,
   MatchPairsPayload,
   McqPayload,
+  MultiMcqPayload,
   NormalizedImportBundle,
   NormalizedImportLesson,
   NormalizedImportUnit,
+  NumericPayload,
   OrderStepsPayload,
+  ParsonsPayload,
   PredictOutputPayload,
   QuestionDifficulty,
   QuestionType,
+  ShortAnswerPayload,
   SpotBugPayload,
   StudyLesson,
   StudyMasteryConfig,
   StudyModule,
   StudyQuestionPayload,
   StudyUnit,
+  TraceTablePayload,
   TrueFalsePayload,
 } from './types';
 
@@ -137,6 +145,16 @@ function validateAndNormalizeQuestion(
   const tags = normalizeTags(src.tags);
   const explanation = String(src.explanation || 'Review the lesson notes for details.').trim();
   const hint = src.hint ? String(src.hint).trim() : undefined;
+  const followup_prompt = src.followup_prompt ? String(src.followup_prompt).trim() : undefined;
+  const followup_answer = src.followup_answer ? String(src.followup_answer).trim() : undefined;
+  const solution_steps = Array.isArray(src.solution_steps)
+    ? src.solution_steps.map((s: any) => String(s ?? '').trim()).filter(Boolean)
+    : undefined;
+  const commonExtras = {
+    ...(followup_prompt ? { followup_prompt } : {}),
+    ...(followup_answer ? { followup_answer } : {}),
+    ...(solution_steps && solution_steps.length > 0 ? { solution_steps } : {}),
+  };
 
   if (type === 'mcq' || type === 'predict_output') {
     const prompt = String(src.prompt || '').trim();
@@ -172,9 +190,99 @@ function validateAndNormalizeQuestion(
 
     const payload: McqPayload | PredictOutputPayload =
       type === 'predict_output'
-        ? { prompt, code: code!, code_lang, options, correct_index: correctIndex, hint, explanation }
-        : { prompt, code, code_lang, options, correct_index: correctIndex, hint, explanation };
+        ? { prompt, code: code!, code_lang, options, correct_index: correctIndex, hint, explanation, ...commonExtras }
+        : { prompt, code, code_lang, options, correct_index: correctIndex, hint, explanation, ...commonExtras };
 
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
+  if (type === 'multi_mcq') {
+    const prompt = String(src.prompt || '').trim();
+    const indexedOpts = Array.isArray(src.options)
+      ? src.options
+          .map((o: any, idx: number) => ({ text: String(o ?? '').trim(), idx }))
+          .filter((o: { text: string; idx: number }) => Boolean(o.text))
+      : [];
+    const options = indexedOpts.map((o: { text: string; idx: number }) => o.text);
+    const rawIndices: number[] = Array.isArray(src.correct_indices) ? src.correct_indices.map(Number) : [];
+    const correct_indices: number[] = Array.from(
+      new Set<number>(
+        rawIndices
+          .filter((n: number) => Number.isInteger(n))
+          .map((n: number) => indexedOpts.findIndex((o: { text: string; idx: number }) => o.idx === n))
+          .filter((i: number) => i >= 0 && i < options.length)
+      )
+    ).sort((a, b) => a - b);
+    if (!prompt) {
+      errors.push(`${label} (multi_mcq): missing "prompt".`);
+      return null;
+    }
+    if (options.length < 2) {
+      errors.push(`${label} (multi_mcq): needs at least 2 options.`);
+      return null;
+    }
+    if (correct_indices.length === 0) {
+      errors.push(`${label} (multi_mcq): needs at least 1 valid index in "correct_indices".`);
+      return null;
+    }
+    const payload: MultiMcqPayload = {
+      prompt,
+      code: src.code !== undefined ? String(src.code) : undefined,
+      code_lang: src.code_lang ? String(src.code_lang) : undefined,
+      options,
+      correct_indices,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
+  if (type === 'short_answer') {
+    const prompt = String(src.prompt || '').trim();
+    const answers = Array.isArray(src.answers)
+      ? src.answers.map((a: any) => String(a ?? '').trim()).filter(Boolean)
+      : src.answer
+        ? [String(src.answer).trim()].filter(Boolean)
+        : [];
+    if (!prompt || answers.length === 0) {
+      errors.push(`${label} (short_answer): needs "prompt" and non-empty "answers" array.`);
+      return null;
+    }
+    const payload: ShortAnswerPayload = {
+      prompt,
+      code: src.code !== undefined ? String(src.code) : undefined,
+      code_lang: src.code_lang ? String(src.code_lang) : undefined,
+      answers,
+      placeholder: src.placeholder ? String(src.placeholder).trim() : undefined,
+      case_sensitive: Boolean(src.case_sensitive),
+      ignore_whitespace: Boolean(src.ignore_whitespace),
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
+  if (type === 'numeric') {
+    const prompt = String(src.prompt || '').trim();
+    const expected = Number(src.expected);
+    if (!prompt || !Number.isFinite(expected)) {
+      errors.push(`${label} (numeric): needs "prompt" and numeric "expected".`);
+      return null;
+    }
+    const payload: NumericPayload = {
+      prompt,
+      code: src.code !== undefined ? String(src.code) : undefined,
+      code_lang: src.code_lang ? String(src.code_lang) : undefined,
+      expected,
+      tolerance: typeof src.tolerance === 'number' && Number.isFinite(src.tolerance) ? Math.abs(src.tolerance) : undefined,
+      tolerance_pct: typeof src.tolerance_pct === 'number' && Number.isFinite(src.tolerance_pct) ? Math.abs(src.tolerance_pct) : undefined,
+      unit: src.unit ? String(src.unit).trim() : undefined,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
     return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
   }
 
@@ -292,10 +400,25 @@ function validateAndNormalizeQuestion(
       errors.push(`${label} (spot_bug): missing "code" snippet.`);
       return null;
     }
-    if (!Number.isInteger(buggyLine) || buggyLine < 1 || buggyLine > lineCount) {
+    const rawBuggyLines: number[] | undefined = Array.isArray(src.buggy_lines)
+      ? Array.from(
+          new Set<number>(
+            src.buggy_lines
+              .map(Number)
+              .filter((n: number) => Number.isInteger(n) && n >= 1 && n <= lineCount)
+          )
+        ).sort((a, b) => a - b)
+      : undefined;
+    const effectiveBuggyLine: number = Number.isInteger(buggyLine) && buggyLine >= 1 && buggyLine <= lineCount
+      ? buggyLine
+      : rawBuggyLines && rawBuggyLines.length > 0
+        ? rawBuggyLines[0]
+        : 0;
+    if (!effectiveBuggyLine) {
       errors.push(`${label} (spot_bug): "buggy_line" (${src.buggy_line}) must be between 1 and ${lineCount}.`);
       return null;
     }
+    const fixed_line = src.fixed_line ? String(src.fixed_line).trim() : undefined;
     let reasons: string[] | undefined;
     let correct_reason_index: number | undefined;
     if (Array.isArray(src.reasons) && src.reasons.length >= 2) {
@@ -318,17 +441,188 @@ function validateAndNormalizeQuestion(
       prompt,
       code,
       code_lang,
-      buggy_line: buggyLine,
+      buggy_line: effectiveBuggyLine,
+      buggy_lines: rawBuggyLines && rawBuggyLines.length > 1 ? rawBuggyLines : undefined,
+      fixed_line,
       reasons,
       correct_reason_index,
       hint,
       explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
+  if (type === 'parsons') {
+    const prompt = String(src.prompt || 'Arrange and indent the code lines in the right order:').trim();
+    const lines = Array.isArray(src.lines)
+      ? src.lines
+          .map((l: any) => {
+            if (typeof l === 'string') {
+              const leading = l.match(/^(\s*)/)?.[1].length || 0;
+              return { text: l.trim(), indent: Math.min(4, Math.floor(leading / 2)) };
+            }
+            if (l && typeof l === 'object') {
+              return {
+                text: String(l.text || '').trim(),
+                indent: Math.max(0, Math.min(4, Math.round(Number(l.indent) || 0))),
+              };
+            }
+            return null;
+          })
+          .filter((l: any): l is { text: string; indent: number } => Boolean(l && l.text))
+      : [];
+    const distractors = Array.isArray(src.distractors)
+      ? src.distractors.map((d: any) => String(d ?? '').trim()).filter(Boolean)
+      : undefined;
+    if (lines.length < 2) {
+      errors.push(`${label} (parsons): needs at least 2 code lines.`);
+      return null;
+    }
+    const payload: ParsonsPayload = {
+      prompt,
+      code_lang: src.code_lang ? String(src.code_lang) : undefined,
+      lines,
+      distractors: distractors && distractors.length > 0 ? distractors : undefined,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
+  if (type === 'trace_table') {
+    const prompt = String(src.prompt || 'Trace the execution and fill in the table:').trim();
+    const code = String(src.code || '').replace(/\r\n/g, '\n').trimEnd();
+    const columns = Array.isArray(src.columns)
+      ? src.columns.map((c: any) => String(c ?? '').trim()).filter(Boolean)
+      : [];
+    const rows = Array.isArray(src.rows)
+      ? src.rows
+          .filter((r: any) => r && typeof r === 'object')
+          .map((r: any, rIdx: number) => {
+            const cells: Record<string, string> = {};
+            const rawCells = r.cells && typeof r.cells === 'object' ? r.cells : {};
+            for (const col of columns) {
+              cells[col] = String(rawCells[col] ?? '').trim();
+            }
+            const given = Array.isArray(r.given)
+              ? r.given.map((g: any) => String(g ?? '').trim()).filter((g: string) => columns.includes(g))
+              : undefined;
+            return {
+              label: String(r.label || `Step ${rIdx + 1}`).trim(),
+              cells,
+              given: given && given.length > 0 ? given : undefined,
+            };
+          })
+      : [];
+    if (!code || columns.length === 0 || rows.length === 0) {
+      errors.push(`${label} (trace_table): needs "code", non-empty "columns", and non-empty "rows".`);
+      return null;
+    }
+    const payload: TraceTablePayload = {
+      prompt,
+      code,
+      code_lang: src.code_lang ? String(src.code_lang) : undefined,
+      columns,
+      rows,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
+  if (type === 'classify') {
+    const prompt = String(src.prompt || 'Sort each item into the correct category:').trim();
+    const buckets = Array.isArray(src.buckets)
+      ? src.buckets.map((b: any) => String(b ?? '').trim()).filter(Boolean)
+      : [];
+    const items = Array.isArray(src.items)
+      ? src.items
+          .filter((it: any) => it && typeof it === 'object')
+          .map((it: any) => ({
+            text: String(it.text || '').trim(),
+            bucket: Number(it.bucket),
+            code: it.code ? String(it.code) : undefined,
+          }))
+          .filter((it: { text: string; bucket: number }) => Boolean(it.text) && Number.isInteger(it.bucket) && it.bucket >= 0 && it.bucket < buckets.length)
+      : [];
+    if (buckets.length < 2 || items.length < 2) {
+      errors.push(`${label} (classify): needs at least 2 buckets and 2 valid items.`);
+      return null;
+    }
+    const payload: ClassifyPayload = {
+      prompt,
+      code_lang: src.code_lang ? String(src.code_lang) : undefined,
+      buckets,
+      items,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
+  if (type === 'code_review') {
+    const prompt = String(src.prompt || 'Review this diff and choose the best diagnosis:').trim();
+    const diff = String(src.diff || '').replace(/\r\n/g, '\n').trimEnd();
+    const indexedOpts = Array.isArray(src.options)
+      ? src.options
+          .map((o: any, idx: number) => ({ text: String(o ?? '').trim(), idx }))
+          .filter((o: { text: string; idx: number }) => Boolean(o.text))
+      : [];
+    const options = indexedOpts.map((o: { text: string; idx: number }) => o.text);
+    const rawCorrectIndex = Number(src.correct_index);
+    const correctIndex = Number.isInteger(rawCorrectIndex)
+      ? indexedOpts.findIndex((o: { text: string; idx: number }) => o.idx === rawCorrectIndex)
+      : -1;
+    if (!diff || options.length < 2 || correctIndex < 0) {
+      errors.push(`${label} (code_review): needs "diff", at least 2 "options", and valid "correct_index".`);
+      return null;
+    }
+    const payload: CodeReviewPayload = {
+      prompt,
+      diff,
+      code_lang: src.code_lang ? String(src.code_lang) : undefined,
+      options,
+      correct_index: correctIndex,
+      hint,
+      explanation,
+      ...commonExtras,
+    };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+  }
+
+  if (type === 'complexity') {
+    const prompt = String(src.prompt || 'Identify the time and space complexity:').trim();
+    const time_worst = String(src.time_worst || '').trim();
+    const space = String(src.space || '').trim();
+    if (!prompt || !time_worst || !space) {
+      errors.push(`${label} (complexity): needs "prompt", "time_worst", and "space".`);
+      return null;
+    }
+    const choices = Array.isArray(src.choices)
+      ? src.choices.map((c: any) => String(c ?? '').trim()).filter(Boolean)
+      : undefined;
+    const payload: ComplexityPayload = {
+      prompt,
+      code: src.code !== undefined ? String(src.code) : undefined,
+      code_lang: src.code_lang ? String(src.code_lang) : undefined,
+      time_worst,
+      space,
+      time_best: src.time_best ? String(src.time_best).trim() : undefined,
+      time_avg: src.time_avg ? String(src.time_avg).trim() : undefined,
+      choices: choices && choices.length >= 2 ? choices : undefined,
+      hint,
+      explanation,
+      ...commonExtras,
     };
     return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
   }
 
   errors.push(
-    `${label}: unsupported type "${type}". Use mcq, true_false, cloze, match_pairs, order_steps, predict_output, or spot_bug.`
+    `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, or complexity.`
   );
   return null;
 }
@@ -470,6 +764,14 @@ export function parseAndValidateStudyImport(
       ? String(modSource.color).trim()
       : fallbackTarget?.module?.color || STUDY_COLOR_PALETTE[0],
     mastery: normalizeMasteryConfig(modSource?.mastery ?? parsed.mastery),
+    exam_date:
+      typeof modSource?.exam_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(modSource.exam_date.trim())
+        ? modSource.exam_date.trim()
+        : undefined,
+    target_mastery_pct:
+      typeof modSource?.target_mastery_pct === 'number' && Number.isFinite(modSource.target_mastery_pct)
+        ? Math.max(60, Math.min(100, Math.round(modSource.target_mastery_pct)))
+        : undefined,
   };
 
   const units: NormalizedImportUnit[] = [];
@@ -584,6 +886,8 @@ export function exportModuleToJson(mod: StudyModule): string {
       description: mod.description || undefined,
       color: mod.color,
       mastery: mod.mastery || undefined,
+      exam_date: mod.exam_date || undefined,
+      target_mastery_pct: mod.target_mastery_pct || undefined,
       units: mod.units.map((u, uIdx) => ({
         slug: u.slug,
         title: u.title,
@@ -983,6 +1287,383 @@ export function createSampleBundle(): NormalizedImportBundle {
                     'Re-test after a growing delay (1 day, then 4 days, then a week)',
                   ],
                   explanation: 'Brief initial exposure followed by immediate recall, feedback, and spaced re-testing builds durable memory.',
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+
+export interface ImportDiffSummary {
+  newUnits: number;
+  updatedUnits: number;
+  newLessons: number;
+  updatedLessons: number;
+  newFlashcards: number;
+  updatedFlashcards: number;
+  newQuestions: number;
+  updatedQuestions: number;
+}
+
+export function computeImportDiff(
+  existing: StudyModule,
+  bundle: NormalizedImportBundle
+): ImportDiffSummary {
+  const unitMap = new Map(existing.units.map((u) => [u.slug, u]));
+  const diff: ImportDiffSummary = {
+    newUnits: 0,
+    updatedUnits: 0,
+    newLessons: 0,
+    updatedLessons: 0,
+    newFlashcards: 0,
+    updatedFlashcards: 0,
+    newQuestions: 0,
+    updatedQuestions: 0,
+  };
+  for (const impU of bundle.units) {
+    const prevU = unitMap.get(impU.slug);
+    if (prevU) diff.updatedUnits += 1;
+    else diff.newUnits += 1;
+    const lessonMap = new Map((prevU?.lessons || []).map((l) => [l.slug, l]));
+    for (const impL of impU.lessons) {
+      const prevL = lessonMap.get(impL.slug);
+      if (prevL) diff.updatedLessons += 1;
+      else diff.newLessons += 1;
+      const fcSlugs = new Set((prevL?.flashcards || []).map((c) => c.slug));
+      const qSlugs = new Set((prevL?.questions || []).map((q) => q.slug));
+      for (const fc of impL.flashcards) {
+        if (fcSlugs.has(fc.slug)) diff.updatedFlashcards += 1;
+        else diff.newFlashcards += 1;
+      }
+      for (const q of impL.questions) {
+        if (qSlugs.has(q.slug)) diff.updatedQuestions += 1;
+        else diff.newQuestions += 1;
+      }
+    }
+  }
+  return diff;
+}
+
+/**
+ * Generates draft flashcards and cloze questions locally from pasted Markdown notes
+ * (supports `- **Term**: explanation`, `## Heading` + body, and `{{c1::cloze}}` lines).
+ */
+export function generateCardsFromMarkdown(mdText: string): {
+  flashcards: Array<{ front: string; back: string }>;
+  clozeQuestions: Array<{ prompt: string; template: string; blanks: string[]; word_bank: string[]; explanation: string }>;
+} {
+  const flashcards: Array<{ front: string; back: string }> = [];
+  const clozeQuestions: Array<{ prompt: string; template: string; blanks: string[]; word_bank: string[]; explanation: string }> = [];
+  const lines = mdText.split(/\r?\n/);
+
+  let currentHeading = '';
+  let headingBody: string[] = [];
+  const flushHeading = () => {
+    const body = headingBody.join('\n').trim();
+    if (currentHeading && body && body.length <= 420 && !body.startsWith('- **')) {
+      flashcards.push({ front: `Explain: **${currentHeading}**`, back: body });
+    }
+    headingBody = [];
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    // Heading -> Q&A card if concise
+    const headingMatch = line.match(/^#{2,4}\s+(.+)$/);
+    if (headingMatch) {
+      flushHeading();
+      currentHeading = headingMatch[1].trim();
+      continue;
+    }
+
+    // Bullet definition: `- **Term**: definition` or `- `Term`: definition`
+    const defMatch = line.match(/^[-*]\s+(?:\*\*([^*]+)\*\*|`([^`]+)`)\s*[:=-]\s+(.+)$/);
+    if (defMatch) {
+      const term = (defMatch[1] || defMatch[2] || '').trim();
+      const def = defMatch[3].trim();
+      if (term && def) {
+        flashcards.push({ front: `What is **${term}**?`, back: def });
+        continue;
+      }
+    }
+
+    // Explicit Anki-style cloze `{{c1::answer}}`
+    if (/\{\{c\d+::[^}]+\}\}/.test(line)) {
+      const blanks: string[] = [];
+      let idx = 0;
+      const template = line.replace(/\{\{c\d+::([^}:]+)(?:::[^}]+)?\}\}/g, (_, ans: string) => {
+        blanks.push(ans.trim());
+        return `{{${idx++}}}`;
+      });
+      if (blanks.length > 0) {
+        clozeQuestions.push({
+          prompt: 'Complete the statement:',
+          template,
+          blanks,
+          word_bank: [...blanks],
+          explanation: line.replace(/\{\{c\d+::([^}:]+)(?:::[^}]+)?\}\}/g, '**$1**'),
+        });
+        continue;
+      }
+    }
+
+    if (currentHeading) headingBody.push(line);
+  }
+  flushHeading();
+
+  // Add distractors to generated cloze questions from other terms
+  const poolTerms = flashcards
+    .map((f) => f.front.replace(/^What is \*\*|\*\*\?$/g, '').trim())
+    .filter((t) => t.length > 1 && t.length <= 40);
+  for (const cq of clozeQuestions) {
+    for (const term of poolTerms) {
+      if (cq.word_bank.length >= cq.blanks.length + 3) break;
+      if (!cq.word_bank.includes(term)) cq.word_bank.push(term);
+    }
+  }
+
+  return { flashcards, clozeQuestions };
+}
+
+export const CODING_AI_AUTHORING_PROMPT = `Turn the programming / software engineering materials (lectures, docs, code, or readings) I give you into a single valid JSON file for Taro Study (v2). Prioritise real debugging, execution tracing, memory/lifetime reasoning, complexity, and idiomatic code over generic trivia.
+
+### Rules
+1. **Output ONLY valid JSON**. Escape newlines as \`\\n\` and LaTeX backslashes as \`\\\\\`.
+2. **Plain, direct British English**: no em-dashes, no filler, no hype.
+3. **Use the coding-specific question types** (mix 10-16 per lesson):
+   - \`spot_bug\`: code + \`buggy_line\` (or \`buggy_lines: [3, 7]\` for multi-line bugs) + optional \`fixed_line\` + \`reasons\` + \`correct_reason_index\`.
+   - \`predict_output\`: minimal compilable snippet + 4 plausible outputs (include edge cases like UB/overflow/casting).
+   - \`parsons\`: \`lines: [{ "text": "...", "indent": 0 }, ...]\` + optional \`distractors: ["..."]\`.
+   - \`trace_table\`: \`code\`, \`columns: ["i", "sum"]\`, \`rows: [{ "label": "Start", "cells": { "i": "0", "sum": "0" }, "given": ["i"] }, ...]\`.
+   - \`classify\`: \`buckets: ["Well-defined", "Undefined Behaviour", "Compile Error", "Unspecified"]\`, \`items: [{ "text": "...", "code": "...", "bucket": 1 }]\`.
+   - \`code_review\`: \`diff\` (unified \`+\`/\`-\` diff), \`options\`, \`correct_index\`.
+   - \`complexity\`: \`code\`, \`time_worst\`, \`space\`, optional \`time_best\`, \`time_avg\`.
+   - \`multi_mcq\`: \`options\`, \`correct_indices: [0, 2]\`.
+   - \`short_answer\`: \`answers: ["std::move", "move"]\`, \`ignore_whitespace: true\`.
+   - \`numeric\`: \`expected\`, \`tolerance\`, \`unit\` (e.g. struct size in bytes, alignment, cache lines).
+   - Plus \`mcq\`, \`true_false\`, \`cloze\`, \`match_pairs\`, \`order_steps\`.
+4. **Authorable mastery & difficulty**:
+   - Set \`module.mastery\`: \`{ "pace": "balanced", "allow_mastery_challenge": true, "challenge_pass_pct": 85 }\`.
+   - Set \`difficulty\`: \`"easy"\` (masters faster), \`"medium"\`, or \`"hard"\` (extra rep, +35% XP), and optional \`mastery_reps\` (1-6).
+   - Add optional \`solution_steps: ["Step 1...", "Step 2..."]\` for worked solutions and \`followup_prompt\` / \`followup_answer\` for deeper "Why?" checks.
+5. **Rich cheat sheets**:
+   - Highlight key lines in fenced code with \`\`\`cpp {2,4-5}\`.
+   - Use tabbed code comparisons with \`\`\`tabs\` blocks separated by \`--- Tab Label\`.
+   - Include \`glossary\` entries so terms show hover tooltips even inside code blocks.
+   - Use Anki-style cloze flashcards (\`{{c1::RAII}}\`) where helpful.`;
+
+export const GRAPHICS_AI_AUTHORING_PROMPT = `Turn the graphics programming materials (Vulkan, OpenGL, DirectX, Metal, GLSL/HLSL, linear algebra, PBR, GPU architecture) I give you into a single valid JSON file for Taro Study (v2).
+
+### Focus Areas
+1. **Output ONLY valid JSON**. Escape newlines as \`\\n\` and LaTeX backslashes as \`\\\\\`. No em-dashes, plain direct English.
+2. **Test real graphics engineering skills**:
+   - **Memory & buffer layout**: use \`numeric\` questions for \`std140\` / \`std430\` struct sizes, offsets, and padding (e.g. \`vec3\` 16-byte alignment in \`std140\`).
+   - **Pipeline & shader stages**: use \`classify\` and \`order_steps\` for Input Assembly -> Vertex -> Rasterisation -> Fragment -> Blending, descriptor sets, and coordinate spaces (Model -> World -> View -> Clip -> NDC -> Screen).
+   - **Synchronisation & API hazards**: use \`spot_bug\` and \`code_review\` for Vulkan pipeline barriers, image layout transitions, swapchain acquire/present semaphores, OpenGL VAO/VBO binding state leaks, and shader UB.
+   - **Shader & maths tracing**: use \`trace_table\`, \`predict_output\`, \`numeric\`, and \`parsons\` for dot/cross products, matrix multiplication order, OpenGL \`[-1,1]\` vs Vulkan \`[0,1]\` NDC depth, normal transformation (inverse-transpose), and Fresnel/Cook-Torrance terms.
+   - **Comparisons**: use \`\`\`tabs\` code blocks in \`summary_md\` to compare OpenGL vs Vulkan or GLSL vs HLSL side by side.
+3. **Schema**: \`{ "schema_version": 1, "module": { "slug", "code", "title", "color", "mastery": { "pace": "balanced", "allow_mastery_challenge": true, "challenge_pass_pct": 85 }, "units": [{ "slug", "title", "lessons": [{ "slug", "title", "summary_md", "glossary", "flashcards", "questions" }] }] } }\`.
+4. Supported question types: \`mcq\`, \`multi_mcq\`, \`true_false\`, \`cloze\`, \`short_answer\`, \`numeric\`, \`match_pairs\`, \`order_steps\`, \`predict_output\`, \`spot_bug\`, \`parsons\`, \`trace_table\`, \`classify\`, \`code_review\`, \`complexity\`.`;
+
+export function createCodingSampleBundle(): NormalizedImportBundle {
+  return {
+    module: {
+      slug: 'cpp-graphics-engineering-starter',
+      code: 'CS-GFX',
+      title: 'C++ & Graphics Programming Starter',
+      description: 'Showcases coding & graphics question types: Trace Tables, Parsons code, Code Review diffs, Big-O, Behaviour Classification, std140 alignment, and steppers.',
+      color: '#2E97F5',
+      mastery: {
+        pace: 'balanced',
+        allow_mastery_challenge: true,
+        challenge_pass_pct: 85,
+      },
+    },
+    units: [
+      {
+        slug: 'unit-01-cpp-memory-ub',
+        title: 'Unit 1: C++ Memory, Lifetimes & Behaviour',
+        description: 'Undefined behaviour, value categories, pointer tracing, and safe RAII idioms.',
+        color: '#8A52F7',
+        position: 0,
+        lessons: [
+          {
+            slug: '01-ub-and-lifetimes',
+            title: 'Lifetimes, UB & Execution Tracing',
+            subtitle: 'Spot dangling references, trace loops, and classify C++ behaviour',
+            summary_md: [
+              '## Key Rules',
+              '- Returning a reference to a local stack variable is immediate [[Undefined Behaviour|The C++ standard imposes no requirements; the optimiser may assume it never happens]].',
+              '- Prefer [[RAII|Resource Acquisition Is Initialisation: tie resource lifetime to object scope]] (`std::unique_ptr`, `std::vector`) over raw `new`/`delete`.',
+              '',
+              '## OpenGL vs Vulkan NDC Depth',
+              '```tabs',
+              '--- OpenGL',
+              '// NDC Z is [-1, +1], Y points UP',
+              'glm::mat4 proj = glm::perspective(fov, aspect, nearZ, farZ);',
+              '--- Vulkan',
+              '// NDC Z is [0, +1], Y points DOWN',
+              'glm::mat4 proj = glm::perspectiveZO(fov, aspect, nearZ, farZ);',
+              'proj[1][1] *= -1.0f;',
+              '```',
+              '',
+              '## Interactive Execution Stepper',
+              '```stepper',
+              '{',
+              '  "lang": "cpp",',
+              '  "code": "int a = 3;\\nint* p = &a;\\n*p += 4;\\nint b = a * 2;",',
+              '  "steps": [',
+              '    { "line": 1, "note": "Allocate a on the stack with value 3.", "vars": { "a": "3" } },',
+              '    { "line": 2, "note": "p stores the stack address of a.", "vars": { "a": "3", "p": "&a (0x7ff0)" } },',
+              '    { "line": 3, "note": "Dereferencing p mutates a in place to 7.", "vars": { "a": "7", "p": "&a (0x7ff0)", "*p": "7" } },',
+              '    { "line": 4, "note": "b reads the updated value of a (7 * 2 = 14).", "vars": { "a": "7", "b": "14" } }',
+              '  ]',
+              '}',
+              '```',
+            ].join('\n'),
+            glossary: [
+              { term: 'RAII', info: 'Resource Acquisition Is Initialisation: bind resource cleanup to a deterministic destructor.', syntax: 'std::unique_ptr<T> p = std::make_unique<T>();' },
+              { term: 'std140', info: 'GLSL uniform buffer layout where vec3 aligns to 16 bytes (same as vec4).', syntax: 'layout(std140, binding = 0) uniform FrameUBO { ... };' },
+              { term: 'Undefined Behaviour', info: 'Code with no requirements from the C++ standard; compilers assume it cannot occur.' },
+            ],
+            position: 0,
+            flashcards: [
+              {
+                slug: 'gfx-fc-1',
+                front: 'In GLSL `std140`, a `vec3` has base alignment {{c1::16 bytes}} (the same as a `vec4`).',
+                back: '16 bytes! Never pack a `float` directly after a `vec3` without checking alignment in `std140` vs `std430`.',
+                tags: ['vulkan', 'opengl', 'memory'],
+                position: 0,
+              },
+              {
+                slug: 'gfx-fc-2',
+                front: 'What is the difference between **OpenGL** and **Vulkan** NDC clip space?',
+                back: 'OpenGL uses Z in `[-1, 1]` with Y pointing up. Vulkan uses Z in `[0, 1]` with Y pointing down.',
+                tags: ['vulkan', 'opengl'],
+                position: 1,
+              },
+            ],
+            questions: [
+              {
+                slug: 'gfx-q1-classify',
+                type: 'classify',
+                difficulty: 'medium',
+                tags: ['cpp', 'ub'],
+                position: 0,
+                payload: {
+                  prompt: 'Classify each C++ expression by its standard behaviour:',
+                  code_lang: 'cpp',
+                  buckets: ['Well-defined', 'Undefined Behaviour', 'Implementation-defined'],
+                  items: [
+                    { text: 'Signed integer overflow (INT_MAX + 1)', bucket: 1 },
+                    { text: 'Unsigned integer wraparound (UINT_MAX + 1u)', bucket: 0 },
+                    { text: 'sizeof(long) on a given platform', bucket: 2 },
+                    { text: 'Dereferencing a null pointer', bucket: 1 },
+                  ],
+                  explanation: 'Unsigned arithmetic wraps modulo 2^N (well-defined), sizeof(long) depends on the ABI (implementation-defined), and signed overflow or null dereference is UB.',
+                },
+              },
+              {
+                slug: 'gfx-q2-trace',
+                type: 'trace_table',
+                difficulty: 'medium',
+                tags: ['cpp', 'loops'],
+                position: 1,
+                payload: {
+                  prompt: 'Trace `i` and `acc` at the end of each loop iteration:',
+                  code_lang: 'cpp',
+                  code: 'int acc = 1;\nfor (int i = 1; i <= 3; ++i) {\n  acc += i * 2;\n}',
+                  columns: ['i', 'acc'],
+                  rows: [
+                    { label: 'Iter 1', cells: { i: '1', acc: '3' }, given: ['i'] },
+                    { label: 'Iter 2', cells: { i: '2', acc: '7' }, given: ['i'] },
+                    { label: 'Iter 3', cells: { i: '3', acc: '13' }, given: ['i'] },
+                  ],
+                  explanation: 'acc starts at 1, then +2 -> 3, +4 -> 7, +6 -> 13.',
+                },
+              },
+              {
+                slug: 'gfx-q3-parsons',
+                type: 'parsons',
+                difficulty: 'medium',
+                tags: ['cpp', 'raii'],
+                position: 2,
+                payload: {
+                  prompt: 'Assemble a safe C++ function that sums positive numbers (watch indentation, leave out the distractor):',
+                  code_lang: 'cpp',
+                  lines: [
+                    { text: 'int sum_pos(const std::vector<int>& v) {', indent: 0 },
+                    { text: 'int total = 0;', indent: 1 },
+                    { text: 'for (int x : v) {', indent: 1 },
+                    { text: 'if (x > 0) total += x;', indent: 2 },
+                    { text: '}', indent: 1 },
+                    { text: 'return total;', indent: 1 },
+                    { text: '}', indent: 0 },
+                  ],
+                  distractors: ['delete &v;'],
+                  explanation: 'Pass std::vector by const reference, iterate cleanly, and never call delete on a stack/reference object.',
+                },
+              },
+              {
+                slug: 'gfx-q4-numeric-std140',
+                type: 'numeric',
+                difficulty: 'hard',
+                tags: ['vulkan', 'opengl', 'memory'],
+                position: 3,
+                payload: {
+                  prompt: 'In GLSL `std140` layout, what is the byte offset of `vec3 color` in this uniform block?',
+                  code_lang: 'glsl',
+                  code: 'layout(std140) uniform Light {\n  float intensity; // offset 0\n  vec3 color;      // offset ?\n};',
+                  expected: 16,
+                  tolerance: 0,
+                  unit: 'bytes',
+                  explanation: 'In std140, vec3 has a 16-byte base alignment, so 12 bytes of padding are inserted after float intensity, placing color at offset 16.',
+                  solution_steps: [
+                    'float intensity occupies bytes 0..3 (size 4, align 4).',
+                    'In std140, vec3 has base alignment 4N = 16 bytes.',
+                    'The next multiple of 16 after 4 is 16, so color starts at byte offset 16.',
+                  ],
+                },
+              },
+              {
+                slug: 'gfx-q5-code-review',
+                type: 'code_review',
+                difficulty: 'hard',
+                tags: ['cpp', 'lifetimes'],
+                position: 4,
+                payload: {
+                  prompt: 'A teammate opened this PR to avoid copying a string. What is wrong with the change?',
+                  code_lang: 'cpp',
+                  diff: '- std::string make_tag(int id) {\n+ const std::string& make_tag(int id) {\n    std::string s = "mesh_" + std::to_string(id);\n    return s;\n  }',
+                  options: [
+                    'Returns a dangling reference to the local variable s, causing Undefined Behaviour',
+                    'std::to_string cannot be concatenated with a string literal',
+                    'Returning by value is always slower because C++ cannot elide copies',
+                    'Nothing is wrong; const references extend lifetimes across return boundaries',
+                  ],
+                  correct_index: 0,
+                  explanation: 'Local variable s is destroyed when make_tag returns. Returning by value lets NRVO/move elide the copy safely.',
+                },
+              },
+              {
+                slug: 'gfx-q6-complexity',
+                type: 'complexity',
+                difficulty: 'easy',
+                tags: ['algorithms'],
+                position: 5,
+                payload: {
+                  prompt: 'What are the worst-case time and auxiliary space complexities of binary search on a sorted array?',
+                  code_lang: 'cpp',
+                  code: 'int lo = 0, hi = n - 1;\nwhile (lo <= hi) {\n  int mid = lo + (hi - lo) / 2;\n  if (a[mid] == target) return mid;\n  if (a[mid] < target) lo = mid + 1;\n  else hi = mid - 1;\n}',
+                  time_worst: 'O(log n)',
+                  space: 'O(1)',
+                  explanation: 'Each iteration halves the search interval (O(log n)) and uses only a constant number of index variables (O(1) auxiliary space).',
                 },
               },
             ],

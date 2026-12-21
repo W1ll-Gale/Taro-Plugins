@@ -1669,6 +1669,14 @@
     const tags = normalizeTags(src.tags);
     const explanation = String(src.explanation || "Review the lesson notes for details.").trim();
     const hint = src.hint ? String(src.hint).trim() : void 0;
+    const followup_prompt = src.followup_prompt ? String(src.followup_prompt).trim() : void 0;
+    const followup_answer = src.followup_answer ? String(src.followup_answer).trim() : void 0;
+    const solution_steps = Array.isArray(src.solution_steps) ? src.solution_steps.map((s) => String(s ?? "").trim()).filter(Boolean) : void 0;
+    const commonExtras = {
+      ...followup_prompt ? { followup_prompt } : {},
+      ...followup_answer ? { followup_answer } : {},
+      ...solution_steps && solution_steps.length > 0 ? { solution_steps } : {}
+    };
     if (type === "mcq" || type === "predict_output") {
       const prompt = String(src.prompt || "").trim();
       const rawCorrectIndex = Number(src.correct_index);
@@ -1693,7 +1701,83 @@
         errors.push(`${label} (${type}): "correct_index" (${src.correct_index}) is out of range.`);
         return null;
       }
-      const payload = type === "predict_output" ? { prompt, code, code_lang, options, correct_index: correctIndex, hint, explanation } : { prompt, code, code_lang, options, correct_index: correctIndex, hint, explanation };
+      const payload = type === "predict_output" ? { prompt, code, code_lang, options, correct_index: correctIndex, hint, explanation, ...commonExtras } : { prompt, code, code_lang, options, correct_index: correctIndex, hint, explanation, ...commonExtras };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
+    if (type === "multi_mcq") {
+      const prompt = String(src.prompt || "").trim();
+      const indexedOpts = Array.isArray(src.options) ? src.options.map((o, idx) => ({ text: String(o ?? "").trim(), idx })).filter((o) => Boolean(o.text)) : [];
+      const options = indexedOpts.map((o) => o.text);
+      const rawIndices = Array.isArray(src.correct_indices) ? src.correct_indices.map(Number) : [];
+      const correct_indices = Array.from(
+        new Set(
+          rawIndices.filter((n) => Number.isInteger(n)).map((n) => indexedOpts.findIndex((o) => o.idx === n)).filter((i2) => i2 >= 0 && i2 < options.length)
+        )
+      ).sort((a2, b) => a2 - b);
+      if (!prompt) {
+        errors.push(`${label} (multi_mcq): missing "prompt".`);
+        return null;
+      }
+      if (options.length < 2) {
+        errors.push(`${label} (multi_mcq): needs at least 2 options.`);
+        return null;
+      }
+      if (correct_indices.length === 0) {
+        errors.push(`${label} (multi_mcq): needs at least 1 valid index in "correct_indices".`);
+        return null;
+      }
+      const payload = {
+        prompt,
+        code: src.code !== void 0 ? String(src.code) : void 0,
+        code_lang: src.code_lang ? String(src.code_lang) : void 0,
+        options,
+        correct_indices,
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
+    if (type === "short_answer") {
+      const prompt = String(src.prompt || "").trim();
+      const answers = Array.isArray(src.answers) ? src.answers.map((a2) => String(a2 ?? "").trim()).filter(Boolean) : src.answer ? [String(src.answer).trim()].filter(Boolean) : [];
+      if (!prompt || answers.length === 0) {
+        errors.push(`${label} (short_answer): needs "prompt" and non-empty "answers" array.`);
+        return null;
+      }
+      const payload = {
+        prompt,
+        code: src.code !== void 0 ? String(src.code) : void 0,
+        code_lang: src.code_lang ? String(src.code_lang) : void 0,
+        answers,
+        placeholder: src.placeholder ? String(src.placeholder).trim() : void 0,
+        case_sensitive: Boolean(src.case_sensitive),
+        ignore_whitespace: Boolean(src.ignore_whitespace),
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
+    if (type === "numeric") {
+      const prompt = String(src.prompt || "").trim();
+      const expected = Number(src.expected);
+      if (!prompt || !Number.isFinite(expected)) {
+        errors.push(`${label} (numeric): needs "prompt" and numeric "expected".`);
+        return null;
+      }
+      const payload = {
+        prompt,
+        code: src.code !== void 0 ? String(src.code) : void 0,
+        code_lang: src.code_lang ? String(src.code_lang) : void 0,
+        expected,
+        tolerance: typeof src.tolerance === "number" && Number.isFinite(src.tolerance) ? Math.abs(src.tolerance) : void 0,
+        tolerance_pct: typeof src.tolerance_pct === "number" && Number.isFinite(src.tolerance_pct) ? Math.abs(src.tolerance_pct) : void 0,
+        unit: src.unit ? String(src.unit).trim() : void 0,
+        hint,
+        explanation,
+        ...commonExtras
+      };
       return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
     }
     if (type === "true_false") {
@@ -1791,10 +1875,17 @@
         errors.push(`${label} (spot_bug): missing "code" snippet.`);
         return null;
       }
-      if (!Number.isInteger(buggyLine) || buggyLine < 1 || buggyLine > lineCount) {
+      const rawBuggyLines = Array.isArray(src.buggy_lines) ? Array.from(
+        new Set(
+          src.buggy_lines.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= lineCount)
+        )
+      ).sort((a2, b) => a2 - b) : void 0;
+      const effectiveBuggyLine = Number.isInteger(buggyLine) && buggyLine >= 1 && buggyLine <= lineCount ? buggyLine : rawBuggyLines && rawBuggyLines.length > 0 ? rawBuggyLines[0] : 0;
+      if (!effectiveBuggyLine) {
         errors.push(`${label} (spot_bug): "buggy_line" (${src.buggy_line}) must be between 1 and ${lineCount}.`);
         return null;
       }
+      const fixed_line = src.fixed_line ? String(src.fixed_line).trim() : void 0;
       let reasons;
       let correct_reason_index;
       if (Array.isArray(src.reasons) && src.reasons.length >= 2) {
@@ -1813,16 +1904,153 @@
         prompt,
         code,
         code_lang,
-        buggy_line: buggyLine,
+        buggy_line: effectiveBuggyLine,
+        buggy_lines: rawBuggyLines && rawBuggyLines.length > 1 ? rawBuggyLines : void 0,
+        fixed_line,
         reasons,
         correct_reason_index,
         hint,
-        explanation
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
+    if (type === "parsons") {
+      const prompt = String(src.prompt || "Arrange and indent the code lines in the right order:").trim();
+      const lines = Array.isArray(src.lines) ? src.lines.map((l) => {
+        if (typeof l === "string") {
+          const leading = l.match(/^(\s*)/)?.[1].length || 0;
+          return { text: l.trim(), indent: Math.min(4, Math.floor(leading / 2)) };
+        }
+        if (l && typeof l === "object") {
+          return {
+            text: String(l.text || "").trim(),
+            indent: Math.max(0, Math.min(4, Math.round(Number(l.indent) || 0)))
+          };
+        }
+        return null;
+      }).filter((l) => Boolean(l && l.text)) : [];
+      const distractors = Array.isArray(src.distractors) ? src.distractors.map((d) => String(d ?? "").trim()).filter(Boolean) : void 0;
+      if (lines.length < 2) {
+        errors.push(`${label} (parsons): needs at least 2 code lines.`);
+        return null;
+      }
+      const payload = {
+        prompt,
+        code_lang: src.code_lang ? String(src.code_lang) : void 0,
+        lines,
+        distractors: distractors && distractors.length > 0 ? distractors : void 0,
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
+    if (type === "trace_table") {
+      const prompt = String(src.prompt || "Trace the execution and fill in the table:").trim();
+      const code = String(src.code || "").replace(/\r\n/g, "\n").trimEnd();
+      const columns = Array.isArray(src.columns) ? src.columns.map((c2) => String(c2 ?? "").trim()).filter(Boolean) : [];
+      const rows = Array.isArray(src.rows) ? src.rows.filter((r) => r && typeof r === "object").map((r, rIdx) => {
+        const cells = {};
+        const rawCells = r.cells && typeof r.cells === "object" ? r.cells : {};
+        for (const col of columns) {
+          cells[col] = String(rawCells[col] ?? "").trim();
+        }
+        const given = Array.isArray(r.given) ? r.given.map((g2) => String(g2 ?? "").trim()).filter((g2) => columns.includes(g2)) : void 0;
+        return {
+          label: String(r.label || `Step ${rIdx + 1}`).trim(),
+          cells,
+          given: given && given.length > 0 ? given : void 0
+        };
+      }) : [];
+      if (!code || columns.length === 0 || rows.length === 0) {
+        errors.push(`${label} (trace_table): needs "code", non-empty "columns", and non-empty "rows".`);
+        return null;
+      }
+      const payload = {
+        prompt,
+        code,
+        code_lang: src.code_lang ? String(src.code_lang) : void 0,
+        columns,
+        rows,
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
+    if (type === "classify") {
+      const prompt = String(src.prompt || "Sort each item into the correct category:").trim();
+      const buckets = Array.isArray(src.buckets) ? src.buckets.map((b) => String(b ?? "").trim()).filter(Boolean) : [];
+      const items = Array.isArray(src.items) ? src.items.filter((it2) => it2 && typeof it2 === "object").map((it2) => ({
+        text: String(it2.text || "").trim(),
+        bucket: Number(it2.bucket),
+        code: it2.code ? String(it2.code) : void 0
+      })).filter((it2) => Boolean(it2.text) && Number.isInteger(it2.bucket) && it2.bucket >= 0 && it2.bucket < buckets.length) : [];
+      if (buckets.length < 2 || items.length < 2) {
+        errors.push(`${label} (classify): needs at least 2 buckets and 2 valid items.`);
+        return null;
+      }
+      const payload = {
+        prompt,
+        code_lang: src.code_lang ? String(src.code_lang) : void 0,
+        buckets,
+        items,
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
+    if (type === "code_review") {
+      const prompt = String(src.prompt || "Review this diff and choose the best diagnosis:").trim();
+      const diff = String(src.diff || "").replace(/\r\n/g, "\n").trimEnd();
+      const indexedOpts = Array.isArray(src.options) ? src.options.map((o, idx) => ({ text: String(o ?? "").trim(), idx })).filter((o) => Boolean(o.text)) : [];
+      const options = indexedOpts.map((o) => o.text);
+      const rawCorrectIndex = Number(src.correct_index);
+      const correctIndex = Number.isInteger(rawCorrectIndex) ? indexedOpts.findIndex((o) => o.idx === rawCorrectIndex) : -1;
+      if (!diff || options.length < 2 || correctIndex < 0) {
+        errors.push(`${label} (code_review): needs "diff", at least 2 "options", and valid "correct_index".`);
+        return null;
+      }
+      const payload = {
+        prompt,
+        diff,
+        code_lang: src.code_lang ? String(src.code_lang) : void 0,
+        options,
+        correct_index: correctIndex,
+        hint,
+        explanation,
+        ...commonExtras
+      };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
+    }
+    if (type === "complexity") {
+      const prompt = String(src.prompt || "Identify the time and space complexity:").trim();
+      const time_worst = String(src.time_worst || "").trim();
+      const space = String(src.space || "").trim();
+      if (!prompt || !time_worst || !space) {
+        errors.push(`${label} (complexity): needs "prompt", "time_worst", and "space".`);
+        return null;
+      }
+      const choices = Array.isArray(src.choices) ? src.choices.map((c2) => String(c2 ?? "").trim()).filter(Boolean) : void 0;
+      const payload = {
+        prompt,
+        code: src.code !== void 0 ? String(src.code) : void 0,
+        code_lang: src.code_lang ? String(src.code_lang) : void 0,
+        time_worst,
+        space,
+        time_best: src.time_best ? String(src.time_best).trim() : void 0,
+        time_avg: src.time_avg ? String(src.time_avg).trim() : void 0,
+        choices: choices && choices.length >= 2 ? choices : void 0,
+        hint,
+        explanation,
+        ...commonExtras
       };
       return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
     }
     errors.push(
-      `${label}: unsupported type "${type}". Use mcq, true_false, cloze, match_pairs, order_steps, predict_output, or spot_bug.`
+      `${label}: unsupported type "${type}". Use mcq, multi_mcq, true_false, cloze, short_answer, numeric, match_pairs, order_steps, predict_output, spot_bug, parsons, trace_table, classify, code_review, or complexity.`
     );
     return null;
   }
@@ -1930,7 +2158,9 @@
       code: modSource?.code ? String(modSource.code).trim() : fallbackTarget?.module?.code || void 0,
       description: modSource?.description ? String(modSource.description).trim() : void 0,
       color: modSource?.color ? String(modSource.color).trim() : fallbackTarget?.module?.color || STUDY_COLOR_PALETTE[0],
-      mastery: normalizeMasteryConfig(modSource?.mastery ?? parsed.mastery)
+      mastery: normalizeMasteryConfig(modSource?.mastery ?? parsed.mastery),
+      exam_date: typeof modSource?.exam_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(modSource.exam_date.trim()) ? modSource.exam_date.trim() : void 0,
+      target_mastery_pct: typeof modSource?.target_mastery_pct === "number" && Number.isFinite(modSource.target_mastery_pct) ? Math.max(60, Math.min(100, Math.round(modSource.target_mastery_pct))) : void 0
     };
     const units = [];
     const rawUnits = Array.isArray(modSource?.units) ? modSource.units : Array.isArray(parsed.units) ? parsed.units : null;
@@ -2030,6 +2260,8 @@
         description: mod.description || void 0,
         color: mod.color,
         mastery: mod.mastery || void 0,
+        exam_date: mod.exam_date || void 0,
+        target_mastery_pct: mod.target_mastery_pct || void 0,
         units: mod.units.map((u, uIdx) => ({
           slug: u.slug,
           title: u.title,
@@ -2414,6 +2646,637 @@
       ]
     };
   }
+  function computeImportDiff(existing, bundle) {
+    const unitMap = new Map(existing.units.map((u) => [u.slug, u]));
+    const diff = {
+      newUnits: 0,
+      updatedUnits: 0,
+      newLessons: 0,
+      updatedLessons: 0,
+      newFlashcards: 0,
+      updatedFlashcards: 0,
+      newQuestions: 0,
+      updatedQuestions: 0
+    };
+    for (const impU of bundle.units) {
+      const prevU = unitMap.get(impU.slug);
+      if (prevU) diff.updatedUnits += 1;
+      else diff.newUnits += 1;
+      const lessonMap = new Map((prevU?.lessons || []).map((l) => [l.slug, l]));
+      for (const impL of impU.lessons) {
+        const prevL = lessonMap.get(impL.slug);
+        if (prevL) diff.updatedLessons += 1;
+        else diff.newLessons += 1;
+        const fcSlugs = new Set((prevL?.flashcards || []).map((c2) => c2.slug));
+        const qSlugs = new Set((prevL?.questions || []).map((q) => q.slug));
+        for (const fc of impL.flashcards) {
+          if (fcSlugs.has(fc.slug)) diff.updatedFlashcards += 1;
+          else diff.newFlashcards += 1;
+        }
+        for (const q of impL.questions) {
+          if (qSlugs.has(q.slug)) diff.updatedQuestions += 1;
+          else diff.newQuestions += 1;
+        }
+      }
+    }
+    return diff;
+  }
+  function generateCardsFromMarkdown(mdText) {
+    const flashcards = [];
+    const clozeQuestions = [];
+    const lines = mdText.split(/\r?\n/);
+    let currentHeading = "";
+    let headingBody = [];
+    const flushHeading = () => {
+      const body = headingBody.join("\n").trim();
+      if (currentHeading && body && body.length <= 420 && !body.startsWith("- **")) {
+        flashcards.push({ front: `Explain: **${currentHeading}**`, back: body });
+      }
+      headingBody = [];
+    };
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const headingMatch = line.match(/^#{2,4}\s+(.+)$/);
+      if (headingMatch) {
+        flushHeading();
+        currentHeading = headingMatch[1].trim();
+        continue;
+      }
+      const defMatch = line.match(/^[-*]\s+(?:\*\*([^*]+)\*\*|`([^`]+)`)\s*[:=-]\s+(.+)$/);
+      if (defMatch) {
+        const term = (defMatch[1] || defMatch[2] || "").trim();
+        const def = defMatch[3].trim();
+        if (term && def) {
+          flashcards.push({ front: `What is **${term}**?`, back: def });
+          continue;
+        }
+      }
+      if (/\{\{c\d+::[^}]+\}\}/.test(line)) {
+        const blanks = [];
+        let idx = 0;
+        const template = line.replace(/\{\{c\d+::([^}:]+)(?:::[^}]+)?\}\}/g, (_2, ans) => {
+          blanks.push(ans.trim());
+          return `{{${idx++}}}`;
+        });
+        if (blanks.length > 0) {
+          clozeQuestions.push({
+            prompt: "Complete the statement:",
+            template,
+            blanks,
+            word_bank: [...blanks],
+            explanation: line.replace(/\{\{c\d+::([^}:]+)(?:::[^}]+)?\}\}/g, "**$1**")
+          });
+          continue;
+        }
+      }
+      if (currentHeading) headingBody.push(line);
+    }
+    flushHeading();
+    const poolTerms = flashcards.map((f) => f.front.replace(/^What is \*\*|\*\*\?$/g, "").trim()).filter((t) => t.length > 1 && t.length <= 40);
+    for (const cq of clozeQuestions) {
+      for (const term of poolTerms) {
+        if (cq.word_bank.length >= cq.blanks.length + 3) break;
+        if (!cq.word_bank.includes(term)) cq.word_bank.push(term);
+      }
+    }
+    return { flashcards, clozeQuestions };
+  }
+  var CODING_AI_AUTHORING_PROMPT = `Turn the programming / software engineering materials (lectures, docs, code, or readings) I give you into a single valid JSON file for Taro Study (v2). Prioritise real debugging, execution tracing, memory/lifetime reasoning, complexity, and idiomatic code over generic trivia.
+
+### Rules
+1. **Output ONLY valid JSON**. Escape newlines as \`\\n\` and LaTeX backslashes as \`\\\\\`.
+2. **Plain, direct British English**: no em-dashes, no filler, no hype.
+3. **Use the coding-specific question types** (mix 10-16 per lesson):
+   - \`spot_bug\`: code + \`buggy_line\` (or \`buggy_lines: [3, 7]\` for multi-line bugs) + optional \`fixed_line\` + \`reasons\` + \`correct_reason_index\`.
+   - \`predict_output\`: minimal compilable snippet + 4 plausible outputs (include edge cases like UB/overflow/casting).
+   - \`parsons\`: \`lines: [{ "text": "...", "indent": 0 }, ...]\` + optional \`distractors: ["..."]\`.
+   - \`trace_table\`: \`code\`, \`columns: ["i", "sum"]\`, \`rows: [{ "label": "Start", "cells": { "i": "0", "sum": "0" }, "given": ["i"] }, ...]\`.
+   - \`classify\`: \`buckets: ["Well-defined", "Undefined Behaviour", "Compile Error", "Unspecified"]\`, \`items: [{ "text": "...", "code": "...", "bucket": 1 }]\`.
+   - \`code_review\`: \`diff\` (unified \`+\`/\`-\` diff), \`options\`, \`correct_index\`.
+   - \`complexity\`: \`code\`, \`time_worst\`, \`space\`, optional \`time_best\`, \`time_avg\`.
+   - \`multi_mcq\`: \`options\`, \`correct_indices: [0, 2]\`.
+   - \`short_answer\`: \`answers: ["std::move", "move"]\`, \`ignore_whitespace: true\`.
+   - \`numeric\`: \`expected\`, \`tolerance\`, \`unit\` (e.g. struct size in bytes, alignment, cache lines).
+   - Plus \`mcq\`, \`true_false\`, \`cloze\`, \`match_pairs\`, \`order_steps\`.
+4. **Authorable mastery & difficulty**:
+   - Set \`module.mastery\`: \`{ "pace": "balanced", "allow_mastery_challenge": true, "challenge_pass_pct": 85 }\`.
+   - Set \`difficulty\`: \`"easy"\` (masters faster), \`"medium"\`, or \`"hard"\` (extra rep, +35% XP), and optional \`mastery_reps\` (1-6).
+   - Add optional \`solution_steps: ["Step 1...", "Step 2..."]\` for worked solutions and \`followup_prompt\` / \`followup_answer\` for deeper "Why?" checks.
+5. **Rich cheat sheets**:
+   - Highlight key lines in fenced code with \`\`\`cpp {2,4-5}\`.
+   - Use tabbed code comparisons with \`\`\`tabs\` blocks separated by \`--- Tab Label\`.
+   - Include \`glossary\` entries so terms show hover tooltips even inside code blocks.
+   - Use Anki-style cloze flashcards (\`{{c1::RAII}}\`) where helpful.`;
+  var GRAPHICS_AI_AUTHORING_PROMPT = `Turn the graphics programming materials (Vulkan, OpenGL, DirectX, Metal, GLSL/HLSL, linear algebra, PBR, GPU architecture) I give you into a single valid JSON file for Taro Study (v2).
+
+### Focus Areas
+1. **Output ONLY valid JSON**. Escape newlines as \`\\n\` and LaTeX backslashes as \`\\\\\`. No em-dashes, plain direct English.
+2. **Test real graphics engineering skills**:
+   - **Memory & buffer layout**: use \`numeric\` questions for \`std140\` / \`std430\` struct sizes, offsets, and padding (e.g. \`vec3\` 16-byte alignment in \`std140\`).
+   - **Pipeline & shader stages**: use \`classify\` and \`order_steps\` for Input Assembly -> Vertex -> Rasterisation -> Fragment -> Blending, descriptor sets, and coordinate spaces (Model -> World -> View -> Clip -> NDC -> Screen).
+   - **Synchronisation & API hazards**: use \`spot_bug\` and \`code_review\` for Vulkan pipeline barriers, image layout transitions, swapchain acquire/present semaphores, OpenGL VAO/VBO binding state leaks, and shader UB.
+   - **Shader & maths tracing**: use \`trace_table\`, \`predict_output\`, \`numeric\`, and \`parsons\` for dot/cross products, matrix multiplication order, OpenGL \`[-1,1]\` vs Vulkan \`[0,1]\` NDC depth, normal transformation (inverse-transpose), and Fresnel/Cook-Torrance terms.
+   - **Comparisons**: use \`\`\`tabs\` code blocks in \`summary_md\` to compare OpenGL vs Vulkan or GLSL vs HLSL side by side.
+3. **Schema**: \`{ "schema_version": 1, "module": { "slug", "code", "title", "color", "mastery": { "pace": "balanced", "allow_mastery_challenge": true, "challenge_pass_pct": 85 }, "units": [{ "slug", "title", "lessons": [{ "slug", "title", "summary_md", "glossary", "flashcards", "questions" }] }] } }\`.
+4. Supported question types: \`mcq\`, \`multi_mcq\`, \`true_false\`, \`cloze\`, \`short_answer\`, \`numeric\`, \`match_pairs\`, \`order_steps\`, \`predict_output\`, \`spot_bug\`, \`parsons\`, \`trace_table\`, \`classify\`, \`code_review\`, \`complexity\`.`;
+  function createCodingSampleBundle() {
+    return {
+      module: {
+        slug: "cpp-graphics-engineering-starter",
+        code: "CS-GFX",
+        title: "C++ & Graphics Programming Starter",
+        description: "Showcases coding & graphics question types: Trace Tables, Parsons code, Code Review diffs, Big-O, Behaviour Classification, std140 alignment, and steppers.",
+        color: "#2E97F5",
+        mastery: {
+          pace: "balanced",
+          allow_mastery_challenge: true,
+          challenge_pass_pct: 85
+        }
+      },
+      units: [
+        {
+          slug: "unit-01-cpp-memory-ub",
+          title: "Unit 1: C++ Memory, Lifetimes & Behaviour",
+          description: "Undefined behaviour, value categories, pointer tracing, and safe RAII idioms.",
+          color: "#8A52F7",
+          position: 0,
+          lessons: [
+            {
+              slug: "01-ub-and-lifetimes",
+              title: "Lifetimes, UB & Execution Tracing",
+              subtitle: "Spot dangling references, trace loops, and classify C++ behaviour",
+              summary_md: [
+                "## Key Rules",
+                "- Returning a reference to a local stack variable is immediate [[Undefined Behaviour|The C++ standard imposes no requirements; the optimiser may assume it never happens]].",
+                "- Prefer [[RAII|Resource Acquisition Is Initialisation: tie resource lifetime to object scope]] (`std::unique_ptr`, `std::vector`) over raw `new`/`delete`.",
+                "",
+                "## OpenGL vs Vulkan NDC Depth",
+                "```tabs",
+                "--- OpenGL",
+                "// NDC Z is [-1, +1], Y points UP",
+                "glm::mat4 proj = glm::perspective(fov, aspect, nearZ, farZ);",
+                "--- Vulkan",
+                "// NDC Z is [0, +1], Y points DOWN",
+                "glm::mat4 proj = glm::perspectiveZO(fov, aspect, nearZ, farZ);",
+                "proj[1][1] *= -1.0f;",
+                "```",
+                "",
+                "## Interactive Execution Stepper",
+                "```stepper",
+                "{",
+                '  "lang": "cpp",',
+                '  "code": "int a = 3;\\nint* p = &a;\\n*p += 4;\\nint b = a * 2;",',
+                '  "steps": [',
+                '    { "line": 1, "note": "Allocate a on the stack with value 3.", "vars": { "a": "3" } },',
+                '    { "line": 2, "note": "p stores the stack address of a.", "vars": { "a": "3", "p": "&a (0x7ff0)" } },',
+                '    { "line": 3, "note": "Dereferencing p mutates a in place to 7.", "vars": { "a": "7", "p": "&a (0x7ff0)", "*p": "7" } },',
+                '    { "line": 4, "note": "b reads the updated value of a (7 * 2 = 14).", "vars": { "a": "7", "b": "14" } }',
+                "  ]",
+                "}",
+                "```"
+              ].join("\n"),
+              glossary: [
+                { term: "RAII", info: "Resource Acquisition Is Initialisation: bind resource cleanup to a deterministic destructor.", syntax: "std::unique_ptr<T> p = std::make_unique<T>();" },
+                { term: "std140", info: "GLSL uniform buffer layout where vec3 aligns to 16 bytes (same as vec4).", syntax: "layout(std140, binding = 0) uniform FrameUBO { ... };" },
+                { term: "Undefined Behaviour", info: "Code with no requirements from the C++ standard; compilers assume it cannot occur." }
+              ],
+              position: 0,
+              flashcards: [
+                {
+                  slug: "gfx-fc-1",
+                  front: "In GLSL `std140`, a `vec3` has base alignment {{c1::16 bytes}} (the same as a `vec4`).",
+                  back: "16 bytes! Never pack a `float` directly after a `vec3` without checking alignment in `std140` vs `std430`.",
+                  tags: ["vulkan", "opengl", "memory"],
+                  position: 0
+                },
+                {
+                  slug: "gfx-fc-2",
+                  front: "What is the difference between **OpenGL** and **Vulkan** NDC clip space?",
+                  back: "OpenGL uses Z in `[-1, 1]` with Y pointing up. Vulkan uses Z in `[0, 1]` with Y pointing down.",
+                  tags: ["vulkan", "opengl"],
+                  position: 1
+                }
+              ],
+              questions: [
+                {
+                  slug: "gfx-q1-classify",
+                  type: "classify",
+                  difficulty: "medium",
+                  tags: ["cpp", "ub"],
+                  position: 0,
+                  payload: {
+                    prompt: "Classify each C++ expression by its standard behaviour:",
+                    code_lang: "cpp",
+                    buckets: ["Well-defined", "Undefined Behaviour", "Implementation-defined"],
+                    items: [
+                      { text: "Signed integer overflow (INT_MAX + 1)", bucket: 1 },
+                      { text: "Unsigned integer wraparound (UINT_MAX + 1u)", bucket: 0 },
+                      { text: "sizeof(long) on a given platform", bucket: 2 },
+                      { text: "Dereferencing a null pointer", bucket: 1 }
+                    ],
+                    explanation: "Unsigned arithmetic wraps modulo 2^N (well-defined), sizeof(long) depends on the ABI (implementation-defined), and signed overflow or null dereference is UB."
+                  }
+                },
+                {
+                  slug: "gfx-q2-trace",
+                  type: "trace_table",
+                  difficulty: "medium",
+                  tags: ["cpp", "loops"],
+                  position: 1,
+                  payload: {
+                    prompt: "Trace `i` and `acc` at the end of each loop iteration:",
+                    code_lang: "cpp",
+                    code: "int acc = 1;\nfor (int i = 1; i <= 3; ++i) {\n  acc += i * 2;\n}",
+                    columns: ["i", "acc"],
+                    rows: [
+                      { label: "Iter 1", cells: { i: "1", acc: "3" }, given: ["i"] },
+                      { label: "Iter 2", cells: { i: "2", acc: "7" }, given: ["i"] },
+                      { label: "Iter 3", cells: { i: "3", acc: "13" }, given: ["i"] }
+                    ],
+                    explanation: "acc starts at 1, then +2 -> 3, +4 -> 7, +6 -> 13."
+                  }
+                },
+                {
+                  slug: "gfx-q3-parsons",
+                  type: "parsons",
+                  difficulty: "medium",
+                  tags: ["cpp", "raii"],
+                  position: 2,
+                  payload: {
+                    prompt: "Assemble a safe C++ function that sums positive numbers (watch indentation, leave out the distractor):",
+                    code_lang: "cpp",
+                    lines: [
+                      { text: "int sum_pos(const std::vector<int>& v) {", indent: 0 },
+                      { text: "int total = 0;", indent: 1 },
+                      { text: "for (int x : v) {", indent: 1 },
+                      { text: "if (x > 0) total += x;", indent: 2 },
+                      { text: "}", indent: 1 },
+                      { text: "return total;", indent: 1 },
+                      { text: "}", indent: 0 }
+                    ],
+                    distractors: ["delete &v;"],
+                    explanation: "Pass std::vector by const reference, iterate cleanly, and never call delete on a stack/reference object."
+                  }
+                },
+                {
+                  slug: "gfx-q4-numeric-std140",
+                  type: "numeric",
+                  difficulty: "hard",
+                  tags: ["vulkan", "opengl", "memory"],
+                  position: 3,
+                  payload: {
+                    prompt: "In GLSL `std140` layout, what is the byte offset of `vec3 color` in this uniform block?",
+                    code_lang: "glsl",
+                    code: "layout(std140) uniform Light {\n  float intensity; // offset 0\n  vec3 color;      // offset ?\n};",
+                    expected: 16,
+                    tolerance: 0,
+                    unit: "bytes",
+                    explanation: "In std140, vec3 has a 16-byte base alignment, so 12 bytes of padding are inserted after float intensity, placing color at offset 16.",
+                    solution_steps: [
+                      "float intensity occupies bytes 0..3 (size 4, align 4).",
+                      "In std140, vec3 has base alignment 4N = 16 bytes.",
+                      "The next multiple of 16 after 4 is 16, so color starts at byte offset 16."
+                    ]
+                  }
+                },
+                {
+                  slug: "gfx-q5-code-review",
+                  type: "code_review",
+                  difficulty: "hard",
+                  tags: ["cpp", "lifetimes"],
+                  position: 4,
+                  payload: {
+                    prompt: "A teammate opened this PR to avoid copying a string. What is wrong with the change?",
+                    code_lang: "cpp",
+                    diff: '- std::string make_tag(int id) {\n+ const std::string& make_tag(int id) {\n    std::string s = "mesh_" + std::to_string(id);\n    return s;\n  }',
+                    options: [
+                      "Returns a dangling reference to the local variable s, causing Undefined Behaviour",
+                      "std::to_string cannot be concatenated with a string literal",
+                      "Returning by value is always slower because C++ cannot elide copies",
+                      "Nothing is wrong; const references extend lifetimes across return boundaries"
+                    ],
+                    correct_index: 0,
+                    explanation: "Local variable s is destroyed when make_tag returns. Returning by value lets NRVO/move elide the copy safely."
+                  }
+                },
+                {
+                  slug: "gfx-q6-complexity",
+                  type: "complexity",
+                  difficulty: "easy",
+                  tags: ["algorithms"],
+                  position: 5,
+                  payload: {
+                    prompt: "What are the worst-case time and auxiliary space complexities of binary search on a sorted array?",
+                    code_lang: "cpp",
+                    code: "int lo = 0, hi = n - 1;\nwhile (lo <= hi) {\n  int mid = lo + (hi - lo) / 2;\n  if (a[mid] == target) return mid;\n  if (a[mid] < target) lo = mid + 1;\n  else hi = mid - 1;\n}",
+                    time_worst: "O(log n)",
+                    space: "O(1)",
+                    explanation: "Each iteration halves the search interval (O(log n)) and uses only a constant number of index variables (O(1) auxiliary space)."
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  }
+
+  // plugins/study/src/grading.ts
+  var STANDARD_BIG_O_CHOICES = [
+    "O(1)",
+    "O(log n)",
+    "O(n)",
+    "O(n log n)",
+    "O(n^2)",
+    "O(n^3)",
+    "O(2^n)",
+    "O(n!)",
+    "O(V + E)",
+    "O(E log V)"
+  ];
+  var QUESTION_TYPE_LABELS = {
+    mcq: "Multiple Choice",
+    multi_mcq: "Multi-Select",
+    true_false: "True / False",
+    cloze: "Cloze",
+    short_answer: "Short Answer",
+    numeric: "Numeric",
+    match_pairs: "Match Pairs",
+    order_steps: "Order Steps",
+    predict_output: "Predict Output",
+    spot_bug: "Spot the Bug",
+    parsons: "Parsons Code",
+    trace_table: "Trace Table",
+    classify: "Classify",
+    code_review: "Code Review",
+    complexity: "Big-O Complexity"
+  };
+  function shuffle(arr) {
+    const copy = [...arr];
+    for (let i2 = copy.length - 1; i2 > 0; i2--) {
+      const j2 = Math.floor(Math.random() * (i2 + 1));
+      [copy[i2], copy[j2]] = [copy[j2], copy[i2]];
+    }
+    return copy;
+  }
+  function formatSeconds(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+  function normStr(s, opts) {
+    let out = String(s ?? "").trim();
+    if (opts?.ignoreWhitespace) out = out.replace(/\s+/g, "");
+    else out = out.replace(/\s+/g, " ");
+    if (!opts?.caseSensitive) out = out.toLowerCase();
+    return out;
+  }
+  function getExpectedBuggyLines(p) {
+    if (Array.isArray(p.buggy_lines) && p.buggy_lines.length > 0) {
+      return Array.from(new Set(p.buggy_lines)).sort((a2, b) => a2 - b);
+    }
+    return [p.buggy_line];
+  }
+  function isAnswerComplete(q, ans) {
+    if (!ans) return false;
+    if (ans.kind === "option" || ans.kind === "bool") return true;
+    if (ans.kind === "multi_option") return ans.indices.length > 0;
+    if (ans.kind === "short_answer") return ans.text.trim().length > 0;
+    if (ans.kind === "numeric") return ans.raw.trim().length > 0 && Number.isFinite(Number(ans.raw.trim()));
+    if (ans.kind === "cloze") return ans.slots.length > 0 && ans.slots.every((s) => s !== null);
+    if (ans.kind === "match") {
+      const p = q.payload;
+      return Object.keys(ans.mapping).length === p.pairs.length;
+    }
+    if (ans.kind === "order") {
+      const p = q.payload;
+      return ans.selected.length === p.steps.length;
+    }
+    if (ans.kind === "spot_bug") {
+      const p = q.payload;
+      const expected = getExpectedBuggyLines(p);
+      const needsReason = Array.isArray(p.reasons) && p.reasons.length >= 2 && typeof p.correct_reason_index === "number";
+      const picked = expected.length > 1 ? ans.lines || [] : ans.line !== null ? [ans.line] : [];
+      return picked.length >= expected.length && (!needsReason || ans.reason !== null);
+    }
+    if (ans.kind === "parsons") {
+      const p = q.payload;
+      return ans.selected.length === p.lines.length;
+    }
+    if (ans.kind === "trace_table") {
+      const p = q.payload;
+      for (let r = 0; r < p.rows.length; r++) {
+        const given = new Set(p.rows[r].given || []);
+        for (const col of p.columns) {
+          if (given.has(col)) continue;
+          const k = `${r}|${col}`;
+          if (!(ans.cells[k] || "").trim()) return false;
+        }
+      }
+      return true;
+    }
+    if (ans.kind === "classify") {
+      const p = q.payload;
+      return Object.keys(ans.placements).length === p.items.length;
+    }
+    if (ans.kind === "complexity") {
+      const p = q.payload;
+      if (!ans.time_worst || !ans.space) return false;
+      if (p.time_best && !ans.time_best) return false;
+      if (p.time_avg && !ans.time_avg) return false;
+      return true;
+    }
+    return false;
+  }
+  function gradeQuestion(q, ans) {
+    if (!ans) return false;
+    if (q.type === "mcq" || q.type === "predict_output" || q.type === "code_review") {
+      return ans.kind === "option" && ans.index === q.payload.correct_index;
+    }
+    if (q.type === "multi_mcq") {
+      if (ans.kind !== "multi_option") return false;
+      const p = q.payload;
+      const expected = Array.from(new Set(p.correct_indices)).sort((a2, b) => a2 - b);
+      const got = Array.from(new Set(ans.indices)).sort((a2, b) => a2 - b);
+      return expected.length === got.length && expected.every((v, i2) => got[i2] === v);
+    }
+    if (q.type === "true_false") {
+      return ans.kind === "bool" && ans.value === q.payload.correct;
+    }
+    if (q.type === "short_answer") {
+      if (ans.kind !== "short_answer") return false;
+      const p = q.payload;
+      const got = normStr(ans.text, {
+        caseSensitive: p.case_sensitive,
+        ignoreWhitespace: p.ignore_whitespace
+      });
+      if (!got) return false;
+      return p.answers.some(
+        (a2) => normStr(a2, {
+          caseSensitive: p.case_sensitive,
+          ignoreWhitespace: p.ignore_whitespace
+        }) === got
+      );
+    }
+    if (q.type === "numeric") {
+      if (ans.kind !== "numeric") return false;
+      const p = q.payload;
+      const val = Number(ans.raw.trim());
+      if (!Number.isFinite(val)) return false;
+      const diff = Math.abs(val - p.expected);
+      if (typeof p.tolerance === "number" && Number.isFinite(p.tolerance)) {
+        return diff <= Math.abs(p.tolerance) + 1e-9;
+      }
+      if (typeof p.tolerance_pct === "number" && Number.isFinite(p.tolerance_pct)) {
+        const bound = Math.abs(p.expected) * (Math.abs(p.tolerance_pct) / 100);
+        return diff <= Math.max(bound, 1e-9);
+      }
+      return diff <= 1e-6;
+    }
+    if (q.type === "cloze") {
+      if (ans.kind !== "cloze") return false;
+      const p = q.payload;
+      return p.blanks.every((b, idx) => ans.slots[idx] !== null && ans.bank[ans.slots[idx]] === b);
+    }
+    if (q.type === "match_pairs") {
+      if (ans.kind !== "match") return false;
+      const p = q.payload;
+      const pickedRights = Object.values(ans.mapping);
+      return Object.keys(ans.mapping).length === p.pairs.length && new Set(pickedRights).size === p.pairs.length && p.pairs.every((pair, leftIdx) => {
+        const pickedOrigIdx = ans.mapping[leftIdx];
+        return pickedOrigIdx !== void 0 && p.pairs[pickedOrigIdx]?.right === pair.right;
+      });
+    }
+    if (q.type === "order_steps") {
+      if (ans.kind !== "order") return false;
+      const p = q.payload;
+      return ans.selected.length === p.steps.length && ans.selected.every((poolIdx, pos) => ans.pool[poolIdx]?.text === p.steps[pos]);
+    }
+    if (q.type === "spot_bug") {
+      if (ans.kind !== "spot_bug") return false;
+      const p = q.payload;
+      const expected = getExpectedBuggyLines(p);
+      const picked = expected.length > 1 ? Array.from(new Set(ans.lines || [])).sort((a2, b) => a2 - b) : ans.line !== null ? [ans.line] : [];
+      const linesMatch = picked.length === expected.length && expected.every((ln2, idx) => picked[idx] === ln2);
+      const needsReason = Array.isArray(p.reasons) && p.reasons.length >= 2 && typeof p.correct_reason_index === "number";
+      return linesMatch && (!needsReason || ans.reason === p.correct_reason_index);
+    }
+    if (q.type === "parsons") {
+      if (ans.kind !== "parsons") return false;
+      const p = q.payload;
+      if (ans.selected.length !== p.lines.length) return false;
+      return p.lines.every((exp, pos) => {
+        const sel = ans.selected[pos];
+        const lineObj = ans.pool[sel.poolIdx];
+        return Boolean(lineObj) && lineObj.text === exp.text && sel.indent === exp.indent;
+      });
+    }
+    if (q.type === "trace_table") {
+      if (ans.kind !== "trace_table") return false;
+      const p = q.payload;
+      for (let r = 0; r < p.rows.length; r++) {
+        const given = new Set(p.rows[r].given || []);
+        for (const col of p.columns) {
+          if (given.has(col)) continue;
+          const expected = normStr(p.rows[r].cells[col] ?? "");
+          const got = normStr(ans.cells[`${r}|${col}`] ?? "");
+          if (got !== expected) return false;
+        }
+      }
+      return true;
+    }
+    if (q.type === "classify") {
+      if (ans.kind !== "classify") return false;
+      const p = q.payload;
+      return p.items.every((it2, idx) => ans.placements[idx] === it2.bucket);
+    }
+    if (q.type === "complexity") {
+      if (ans.kind !== "complexity") return false;
+      const p = q.payload;
+      const eq = (a2, b) => normStr(a2 || "", { ignoreWhitespace: true }) === normStr(b || "", { ignoreWhitespace: true });
+      if (!eq(ans.time_worst, p.time_worst)) return false;
+      if (!eq(ans.space, p.space)) return false;
+      if (p.time_best && !eq(ans.time_best, p.time_best)) return false;
+      if (p.time_avg && !eq(ans.time_avg, p.time_avg)) return false;
+      return true;
+    }
+    return false;
+  }
+  function summarizeCorrectAnswer(q) {
+    if (q.type === "mcq" || q.type === "predict_output" || q.type === "code_review") {
+      const p = q.payload;
+      return p.options[p.correct_index] || "";
+    }
+    if (q.type === "multi_mcq") {
+      const p = q.payload;
+      return p.correct_indices.map((i2) => p.options[i2]).filter(Boolean).join("; ");
+    }
+    if (q.type === "true_false") return q.payload.correct ? "True" : "False";
+    if (q.type === "short_answer") return q.payload.answers[0] || "";
+    if (q.type === "numeric") {
+      const p = q.payload;
+      return `${p.expected}${p.unit ? ` ${p.unit}` : ""}`;
+    }
+    if (q.type === "cloze") return q.payload.blanks.join(", ");
+    if (q.type === "order_steps") return q.payload.steps.join(" -> ");
+    if (q.type === "match_pairs") {
+      return q.payload.pairs.map((p) => `${p.left} = ${p.right}`).join("; ");
+    }
+    if (q.type === "spot_bug") {
+      const p = q.payload;
+      const lines = getExpectedBuggyLines(p);
+      const reason = p.reasons && typeof p.correct_reason_index === "number" ? ` (${p.reasons[p.correct_reason_index]})` : "";
+      const fix = p.fixed_line ? ` | Fix: ${p.fixed_line}` : "";
+      return `Line${lines.length > 1 ? "s" : ""} ${lines.join(", ")}${reason}${fix}`;
+    }
+    if (q.type === "parsons") {
+      const p = q.payload;
+      return p.lines.map((l) => `${"  ".repeat(l.indent)}${l.text}`).join(" ; ");
+    }
+    if (q.type === "trace_table") {
+      const p = q.payload;
+      return p.rows.map((r) => `${r.label}: ${p.columns.map((c2) => `${c2}=${r.cells[c2] ?? ""}`).join(", ")}`).join(" | ");
+    }
+    if (q.type === "classify") {
+      const p = q.payload;
+      return p.items.map((it2) => `${it2.text} -> ${p.buckets[it2.bucket] || ""}`).join("; ");
+    }
+    if (q.type === "complexity") {
+      const p = q.payload;
+      const parts = [`Time (worst): ${p.time_worst}`, `Space: ${p.space}`];
+      if (p.time_best) parts.unshift(`Best: ${p.time_best}`);
+      if (p.time_avg) parts.splice(p.time_best ? 1 : 0, 0, `Avg: ${p.time_avg}`);
+      return parts.join(" · ");
+    }
+    return "";
+  }
+  function gradeMockExam(questions, answers, passThresholdPct = 70) {
+    const unitMap = /* @__PURE__ */ new Map();
+    const perQuestion = questions.map((q) => {
+      const answer = answers[q.id];
+      const correct2 = gradeQuestion(q, answer);
+      const u = unitMap.get(q.unitTitle) || { unitTitle: q.unitTitle, correct: 0, total: 0 };
+      u.total += 1;
+      if (correct2) u.correct += 1;
+      unitMap.set(q.unitTitle, u);
+      return { question: q, answer, correct: correct2 };
+    });
+    const correct = perQuestion.filter((r) => r.correct).length;
+    const total = questions.length;
+    const pct = total > 0 ? Math.round(correct / total * 100) : 0;
+    const byUnit = Array.from(unitMap.values()).map((u) => ({ ...u, pct: u.total > 0 ? Math.round(u.correct / u.total * 100) : 0 })).sort((a2, b) => a2.pct - b.pct);
+    return {
+      correct,
+      total,
+      pct,
+      passed: pct >= passThresholdPct,
+      perQuestion,
+      byUnit
+    };
+  }
 
   // plugins/study/src/srs.ts
   var DEFAULT_EASE = 2.5;
@@ -2515,11 +3378,32 @@
       repetitions: 0,
       lapses: 0,
       mastery_score: 0,
+      stability_days: 0,
+      difficulty_d: 5,
       times_seen: 0,
       times_correct: 0,
       last_reviewed_at: null,
-      next_review_at: null
+      next_review_at: null,
+      suspended: false,
+      buried_until: null
     };
+  }
+  function predictItemRetention(progress, nowMs = Date.now()) {
+    if (!progress || progress.times_seen === 0 || !progress.last_reviewed_at) return 0;
+    const elapsedDays = Math.max(0, (nowMs - new Date(progress.last_reviewed_at).getTime()) / 864e5);
+    const stability = Math.max(0.4, progress.stability_days || progress.interval_days || 1);
+    const r = Math.pow(1 + elapsedDays / (9 * stability), -1);
+    return Math.max(0, Math.min(100, Math.round(r * 100)));
+  }
+  function isItemSuspendedOrBuried(progress, todayStr = getTodayLocalDateStr()) {
+    if (!progress) return false;
+    if (progress.suspended) return true;
+    if (progress.buried_until && progress.buried_until > todayStr) return true;
+    return false;
+  }
+  function isItemLeech(progress) {
+    if (!progress || progress.times_seen === 0) return false;
+    return progress.lapses >= 4 && progress.mastery_score < 70;
   }
   function computeSm2Next(existing, itemId, itemType, rating, nowDate = /* @__PURE__ */ new Date(), gainOpts) {
     const prev = existing ?? createEmptyProgress(itemId, itemType);
@@ -2529,20 +3413,31 @@
     let reps = prev.repetitions || 0;
     let interval = prev.interval_days || 0;
     let lapses = prev.lapses || 0;
+    let stability = prev.stability_days || interval || 0;
+    let difficultyD = typeof prev.difficulty_d === "number" ? prev.difficulty_d : 5;
     const q = rating === 1 ? 1 : rating === 2 ? 3 : rating === 3 ? 4 : 5;
     if (rating === 1) {
       reps = 0;
       lapses += 1;
       interval = 0;
-      ease = Math.max(MIN_EASE, ease - 0.2);
+      ease = Math.max(MIN_EASE, ease - 0.15);
+      difficultyD = Math.min(10, Math.round((difficultyD + 0.8) * 10) / 10);
+      stability = Math.max(0.5, Math.round(Math.max(0.5, stability * 0.45) * 10) / 10);
     } else {
+      const dDelta = rating === 2 ? 0.35 : rating === 4 ? -0.6 : -0.15;
+      difficultyD = Math.max(1, Math.min(10, Math.round((difficultyD + dDelta) * 10) / 10));
       if (reps === 0) {
         interval = rating === 2 ? 0.5 : rating === 3 ? 1 : 3;
+        stability = interval;
       } else if (reps === 1) {
         interval = rating === 2 ? 2 : rating === 3 ? 4 : 6;
+        stability = interval;
       } else {
-        const mult = rating === 2 ? 1.2 : rating === 4 ? ease * 1.3 : ease;
-        interval = Math.min(MAX_INTERVAL_DAYS, Math.max(1, Math.round(interval * mult * 10) / 10));
+        const difficultyFactor = Math.max(1.15, (11 - difficultyD) * 0.28 + 1);
+        const ratingFactor = rating === 2 ? 0.8 : rating === 4 ? 1.35 : 1;
+        const growth = Math.max(1.2, difficultyFactor * ratingFactor);
+        stability = Math.min(MAX_INTERVAL_DAYS, Math.max(1, Math.round(Math.max(stability, interval) * growth * 10) / 10));
+        interval = stability;
       }
       reps += 1;
       ease = Math.max(
@@ -2572,12 +3467,16 @@
       repetitions: reps,
       lapses,
       mastery_score: Math.max(0, Math.min(100, Math.round(mastery))),
+      stability_days: stability,
+      difficulty_d: difficultyD,
       times_seen: timesSeen,
       times_correct: timesCorrect,
       last_reviewed_at: nowIso,
       next_review_at: new Date(nextMs).toISOString(),
       bookmarked: prev.bookmarked ?? false,
-      user_note: prev.user_note ?? null
+      user_note: prev.user_note ?? null,
+      suspended: prev.suspended ?? false,
+      buried_until: null
     };
   }
   function computeMasteredProgress(existing, itemId, itemType, nowDate = /* @__PURE__ */ new Date()) {
@@ -2593,12 +3492,16 @@
       repetitions: Math.max(3, (prev.repetitions || 0) + 1),
       lapses: prev.lapses || 0,
       mastery_score: 100,
+      stability_days: Math.max(10, prev.stability_days || 10),
+      difficulty_d: Math.min(4.5, typeof prev.difficulty_d === "number" ? prev.difficulty_d : 4.5),
       times_seen: Math.max(1, prev.times_seen || 0),
       times_correct: Math.max(1, prev.times_correct || 0),
       last_reviewed_at: nowIso,
       next_review_at: new Date(nextMs).toISOString(),
       bookmarked: prev.bookmarked ?? false,
-      user_note: prev.user_note ?? null
+      user_note: prev.user_note ?? null,
+      suspended: prev.suspended ?? false,
+      buried_until: null
     };
   }
   function buildMasteryPromotionBatch(lessons, progressMap, nowDate = /* @__PURE__ */ new Date()) {
@@ -2644,11 +3547,14 @@
     return `${months}mo`;
   }
   function isItemDue(progress, nowMs = Date.now()) {
+    if (progress && isItemSuspendedOrBuried(progress, getTodayLocalDateStr(new Date(nowMs)))) {
+      return false;
+    }
     if (!progress || !progress.next_review_at) return true;
     return new Date(progress.next_review_at).getTime() <= nowMs;
   }
   function isItemMistake(progress) {
-    if (!progress || progress.times_seen === 0) return false;
+    if (!progress || progress.times_seen === 0 || progress.suspended) return false;
     return progress.lapses > 0 && progress.mastery_score < 70;
   }
   function computeLevelFromXp(xp) {
@@ -2676,19 +3582,36 @@
     const qIds = lesson.questions.map((q) => q.id);
     const totalItems = fcIds.length + qIds.length;
     if (totalItems === 0) {
-      return { totalItems: 0, startedItems: 0, dueItems: 0, masteryPct: 0, tier: "unstarted" };
+      return {
+        totalItems: 0,
+        startedItems: 0,
+        dueItems: 0,
+        masteryPct: 0,
+        retentionPct: 0,
+        needsRefresh: false,
+        tier: "unstarted"
+      };
     }
     let fcSum = 0;
     let qSum = 0;
     let started = 0;
     let due = 0;
+    let retentionSum = 0;
+    let overdueRefreshCount = 0;
+    const twoDaysMs = 2 * 864e5;
     for (const id of fcIds) {
       const p = progressMap[id];
       if (p && p.times_seen > 0) {
         started += 1;
         fcSum += p.mastery_score;
-        if (isItemDue(p, nowMs)) due += 1;
-      } else {
+        retentionSum += predictItemRetention(p, nowMs);
+        if (isItemDue(p, nowMs)) {
+          due += 1;
+          if (p.next_review_at && nowMs - new Date(p.next_review_at).getTime() >= twoDaysMs) {
+            overdueRefreshCount += 1;
+          }
+        }
+      } else if (!p?.suspended) {
         due += 1;
       }
     }
@@ -2697,8 +3620,14 @@
       if (p && p.times_seen > 0) {
         started += 1;
         qSum += p.mastery_score;
-        if (isItemDue(p, nowMs)) due += 1;
-      } else {
+        retentionSum += predictItemRetention(p, nowMs);
+        if (isItemDue(p, nowMs)) {
+          due += 1;
+          if (p.next_review_at && nowMs - new Date(p.next_review_at).getTime() >= twoDaysMs) {
+            overdueRefreshCount += 1;
+          }
+        }
+      } else if (!p?.suspended) {
         due += 1;
       }
     }
@@ -2706,12 +3635,17 @@
     const qPct = qIds.length > 0 ? Math.round(qSum / qIds.length) : 0;
     const fcPct = fcIds.length > 0 ? Math.round(fcSum / fcIds.length) : 0;
     const masteryPct = qIds.length > 0 && fcIds.length > 0 ? Math.max(qPct, fcPct, combinedPct) : qIds.length > 0 ? qPct : fcPct;
+    const retentionPct = started > 0 ? Math.round(retentionSum / started) : 0;
+    const tier = getMasteryTier(masteryPct, started);
+    const needsRefresh = tier === "crowned" && (retentionPct < 75 || overdueRefreshCount > 0);
     return {
       totalItems,
       startedItems: started,
       dueItems: due,
       masteryPct,
-      tier: getMasteryTier(masteryPct, started)
+      retentionPct,
+      needsRefresh,
+      tier
     };
   }
   function getUnitMastery(unit, progressMap, nowMs = Date.now()) {
@@ -2719,19 +3653,26 @@
     let startedItems = 0;
     let dueItems = 0;
     let weightedSum = 0;
+    let retentionWeighted = 0;
+    let needsRefresh = false;
     for (const lesson of unit.lessons || []) {
       const s = getLessonMastery(lesson, progressMap, nowMs);
       totalItems += s.totalItems;
       startedItems += s.startedItems;
       dueItems += s.dueItems;
       weightedSum += s.masteryPct * s.totalItems;
+      retentionWeighted += s.retentionPct * s.startedItems;
+      if (s.needsRefresh) needsRefresh = true;
     }
     const masteryPct = totalItems > 0 ? Math.round(weightedSum / totalItems) : 0;
+    const retentionPct = startedItems > 0 ? Math.round(retentionWeighted / startedItems) : 0;
     return {
       totalItems,
       startedItems,
       dueItems,
       masteryPct,
+      retentionPct,
+      needsRefresh,
       tier: getMasteryTier(masteryPct, startedItems)
     };
   }
@@ -2740,21 +3681,116 @@
     let startedItems = 0;
     let dueItems = 0;
     let weightedSum = 0;
+    let retentionWeighted = 0;
+    let needsRefresh = false;
     for (const unit of mod.units || []) {
       const s = getUnitMastery(unit, progressMap, nowMs);
       totalItems += s.totalItems;
       startedItems += s.startedItems;
       dueItems += s.dueItems;
       weightedSum += s.masteryPct * s.totalItems;
+      retentionWeighted += s.retentionPct * s.startedItems;
+      if (s.needsRefresh) needsRefresh = true;
     }
     const masteryPct = totalItems > 0 ? Math.round(weightedSum / totalItems) : 0;
+    const retentionPct = startedItems > 0 ? Math.round(retentionWeighted / startedItems) : 0;
     return {
       totalItems,
       startedItems,
       dueItems,
       masteryPct,
+      retentionPct,
+      needsRefresh,
       tier: getMasteryTier(masteryPct, startedItems)
     };
+  }
+  function computeExamPlan(mod, progressMap, now = /* @__PURE__ */ new Date()) {
+    if (!mod.exam_date || !/^\d{4}-\d{2}-\d{2}$/.test(mod.exam_date)) return null;
+    const [y, m, d] = mod.exam_date.split("-").map(Number);
+    const examUtc = Date.UTC(y, m - 1, d);
+    const todayStr = getTodayLocalDateStr(now);
+    const [ty, tm, td] = todayStr.split("-").map(Number);
+    const todayUtc = Date.UTC(ty, tm - 1, td);
+    const daysLeft = Math.round((examUtc - todayUtc) / 864e5);
+    const targetPct = Math.max(60, Math.min(100, mod.target_mastery_pct || 90));
+    const stats = getModuleMastery(mod, progressMap, now.getTime());
+    let unmasteredItems = 0;
+    for (const u of mod.units || []) {
+      for (const l of u.lessons || []) {
+        const items = l.questions.length > 0 ? l.questions : l.flashcards;
+        for (const it2 of items) {
+          const p = progressMap[it2.id];
+          if (p?.suspended) continue;
+          if (!p || p.mastery_score < targetPct) unmasteredItems += 1;
+        }
+      }
+    }
+    const effectiveDays = Math.max(1, daysLeft);
+    const recommendedDailyItems = unmasteredItems > 0 ? Math.max(5, Math.ceil(unmasteredItems * 1.5 / effectiveDays)) : 0;
+    const readinessPct = Math.min(100, Math.round(stats.masteryPct / Math.max(1, targetPct) * 100));
+    let statusLabel = "On track";
+    let tone = "good";
+    if (daysLeft < 0) {
+      statusLabel = "Exam date passed";
+      tone = "warn";
+    } else if (readinessPct >= 100) {
+      statusLabel = "Exam ready";
+      tone = "good";
+    } else if (daysLeft <= 3 && readinessPct < 80) {
+      statusLabel = "Crunch time";
+      tone = "danger";
+    } else if (recommendedDailyItems > 30) {
+      statusLabel = "Pick up the pace";
+      tone = "warn";
+    }
+    return {
+      examDate: mod.exam_date,
+      daysLeft,
+      targetPct,
+      currentPct: stats.masteryPct,
+      readinessPct,
+      unmasteredItems,
+      recommendedDailyItems,
+      statusLabel,
+      tone
+    };
+  }
+  function interleaveByUnit(items) {
+    const buckets = /* @__PURE__ */ new Map();
+    for (const item of items) {
+      const arr = buckets.get(item.unitId) || [];
+      arr.push(item);
+      buckets.set(item.unitId, arr);
+    }
+    const queues = Array.from(buckets.values());
+    const out = [];
+    let added = true;
+    while (added) {
+      added = false;
+      for (const q of queues) {
+        const next = q.shift();
+        if (next) {
+          out.push(next);
+          added = true;
+        }
+      }
+    }
+    return out;
+  }
+  function parseFlashcardCloze(text3) {
+    const re2 = /\{\{c\d+::([^}:]+)(?:::([^}]+))?\}\}/g;
+    const blanks = [];
+    if (!re2.test(text3)) {
+      return { hasCloze: false, promptHtmlText: text3, answerHtmlText: text3, blanks: [] };
+    }
+    re2.lastIndex = 0;
+    const promptHtmlText = text3.replace(re2, (_2, ans, hint) => {
+      blanks.push(ans.trim());
+      return hint ? `[... ${hint.trim()} ...]` : "[......]";
+    });
+    re2.lastIndex = 0;
+    const answerHtmlText = text3.replace(re2, (_2, ans) => `**${ans.trim()}**`);
+    return { hasCloze: true, promptHtmlText, answerHtmlText, blanks };
   }
   function synthesizeQuestionsFromFlashcards(lesson) {
     const cards = lesson.flashcards || [];
@@ -2826,7 +3862,8 @@
     return generated;
   }
   function prioritizeItems(items, progressMap, mode, nowMs = Date.now()) {
-    const copy = [...items];
+    const todayStr = getTodayLocalDateStr(new Date(nowMs));
+    const copy = items.filter((item) => !isItemSuspendedOrBuried(progressMap[item.id], todayStr));
     if (mode === "random") {
       for (let i2 = copy.length - 1; i2 > 0; i2--) {
         const j2 = Math.floor(Math.random() * (i2 + 1));
@@ -3152,6 +4189,7 @@ Rules:
         reviewed: existing.reviewed || 0,
         sessions: existing.sessions || 0,
         max_combo: existing.max_combo || 0,
+        study_minutes: existing.study_minutes || 0,
         quests_claimed: Array.isArray(existing.quests_claimed) ? existing.quests_claimed : []
       };
     }
@@ -3161,6 +4199,7 @@ Rules:
       reviewed: 0,
       sessions: 0,
       max_combo: 0,
+      study_minutes: 0,
       quests_claimed: []
     };
   }
@@ -3182,6 +4221,7 @@ Rules:
       reviewed: cur.reviewed + Math.max(0, opts.reviewedDelta),
       sessions: cur.sessions + Math.max(0, opts.sessionDelta),
       max_combo: Math.max(cur.max_combo, Math.max(0, opts.maxCombo)),
+      study_minutes: (cur.study_minutes || 0) + Math.max(0, Math.round(opts.studyMinutesDelta || 0)),
       quests_claimed: [...cur.quests_claimed]
     };
     return pruneActivityMap({ ...activityMap, [opts.localDate]: next });
@@ -16238,14 +17278,14 @@ Please report this to https://github.com/markedjs/marked.`;
       }
       denomShift = options.fontMetrics().denom2;
     }
-    var frac;
+    var frac2;
     if (!rule) {
       var candidateClearance = numShift - numerm.depth - (denomm.height - denomShift);
       if (candidateClearance < clearance) {
         numShift += 0.5 * (clearance - candidateClearance);
         denomShift += 0.5 * (clearance - candidateClearance);
       }
-      frac = makeVList({
+      frac2 = makeVList({
         positionType: "individualShift",
         children: [{
           type: "elem",
@@ -16266,7 +17306,7 @@ Please report this to https://github.com/markedjs/marked.`;
         denomShift += clearance - (axisHeight - 0.5 * ruleWidth - (denomm.height - denomShift));
       }
       var midShift = -(axisHeight - 0.5 * ruleWidth);
-      frac = makeVList({
+      frac2 = makeVList({
         positionType: "individualShift",
         children: [{
           type: "elem",
@@ -16284,8 +17324,8 @@ Please report this to https://github.com/markedjs/marked.`;
       });
     }
     newOptions = options.havingStyle(style);
-    frac.height *= newOptions.sizeMultiplier / options.sizeMultiplier;
-    frac.depth *= newOptions.sizeMultiplier / options.sizeMultiplier;
+    frac2.height *= newOptions.sizeMultiplier / options.sizeMultiplier;
+    frac2.depth *= newOptions.sizeMultiplier / options.sizeMultiplier;
     var delimSize;
     if (style.size === Style$1.DISPLAY.size) {
       delimSize = options.fontMetrics().delim1;
@@ -16308,7 +17348,7 @@ Please report this to https://github.com/markedjs/marked.`;
     } else {
       rightDelim = makeCustomSizedDelim(group.rightDelim, delimSize, true, options.havingStyle(style), group.mode, ["mclose"]);
     }
-    return makeSpan(["mord"].concat(newOptions.sizingClasses(options)), [leftDelim, makeSpan(["mfrac"], [frac]), rightDelim], options);
+    return makeSpan(["mord"].concat(newOptions.sizingClasses(options)), [leftDelim, makeSpan(["mfrac"], [frac2]), rightDelim], options);
   };
   var mathmlBuilder$3 = (group, options) => {
     var node = new MathNode("mfrac", [buildGroup2(group.numer, options), buildGroup2(group.denom, options)]);
@@ -16335,15 +17375,15 @@ Please report this to https://github.com/markedjs/marked.`;
     }
     return node;
   };
-  var wrapWithStyle = (frac, style) => {
+  var wrapWithStyle = (frac2, style) => {
     if (!style) {
-      return frac;
+      return frac2;
     }
     var wrapper = {
       type: "styling",
-      mode: frac.mode,
+      mode: frac2.mode,
       style,
-      body: [frac]
+      body: [frac2]
     };
     return wrapper;
   };
@@ -22421,6 +23461,1030 @@ Please report this to https://github.com/markedjs/marked.`;
     };
   }
 
+  // node_modules/highlight.js/es/languages/csharp.js
+  function csharp(hljs) {
+    const BUILT_IN_KEYWORDS = [
+      "bool",
+      "byte",
+      "char",
+      "decimal",
+      "delegate",
+      "double",
+      "dynamic",
+      "enum",
+      "float",
+      "int",
+      "long",
+      "nint",
+      "nuint",
+      "object",
+      "sbyte",
+      "short",
+      "string",
+      "ulong",
+      "uint",
+      "ushort"
+    ];
+    const FUNCTION_MODIFIERS = [
+      "public",
+      "private",
+      "protected",
+      "static",
+      "internal",
+      "protected",
+      "abstract",
+      "async",
+      "extern",
+      "override",
+      "unsafe",
+      "virtual",
+      "new",
+      "sealed",
+      "partial"
+    ];
+    const LITERAL_KEYWORDS = [
+      "default",
+      "false",
+      "null",
+      "true"
+    ];
+    const NORMAL_KEYWORDS = [
+      "abstract",
+      "as",
+      "base",
+      "break",
+      "case",
+      "catch",
+      "class",
+      "const",
+      "continue",
+      "do",
+      "else",
+      "event",
+      "explicit",
+      "extern",
+      "finally",
+      "fixed",
+      "for",
+      "foreach",
+      "goto",
+      "if",
+      "implicit",
+      "in",
+      "interface",
+      "internal",
+      "is",
+      "lock",
+      "namespace",
+      "new",
+      "operator",
+      "out",
+      "override",
+      "params",
+      "private",
+      "protected",
+      "public",
+      "readonly",
+      "record",
+      "ref",
+      "return",
+      "scoped",
+      "sealed",
+      "sizeof",
+      "stackalloc",
+      "static",
+      "struct",
+      "switch",
+      "this",
+      "throw",
+      "try",
+      "typeof",
+      "unchecked",
+      "unsafe",
+      "using",
+      "virtual",
+      "void",
+      "volatile",
+      "while"
+    ];
+    const CONTEXTUAL_KEYWORDS = [
+      "add",
+      "alias",
+      "and",
+      "ascending",
+      "args",
+      "async",
+      "await",
+      "by",
+      "descending",
+      "dynamic",
+      "equals",
+      "file",
+      "from",
+      "get",
+      "global",
+      "group",
+      "init",
+      "into",
+      "join",
+      "let",
+      "nameof",
+      "not",
+      "notnull",
+      "on",
+      "or",
+      "orderby",
+      "partial",
+      "record",
+      "remove",
+      "required",
+      "scoped",
+      "select",
+      "set",
+      "unmanaged",
+      "value|0",
+      "var",
+      "when",
+      "where",
+      "with",
+      "yield"
+    ];
+    const KEYWORDS3 = {
+      keyword: NORMAL_KEYWORDS.concat(CONTEXTUAL_KEYWORDS),
+      built_in: BUILT_IN_KEYWORDS,
+      literal: LITERAL_KEYWORDS
+    };
+    const TITLE_MODE = hljs.inherit(hljs.TITLE_MODE, { begin: "[a-zA-Z](\\.?\\w)*" });
+    const DIGITS = "\\d(_*\\d)*";
+    const INTEGER_SUFFIX = "([uU][lL]?|[lL][uU]?)?";
+    const REAL_SUFFIX = "([fFdDmM]|[uU][lL]?|[lL][uU]?)?";
+    const NUMBERS = {
+      className: "number",
+      variants: [
+        { begin: "\\b0[bB]_*[01](_*[01])*" + INTEGER_SUFFIX },
+        { begin: "(-?)\\b0[xX]_*[a-fA-F0-9](_*[a-fA-F0-9])*" + INTEGER_SUFFIX },
+        { begin: "(-?)(\\b" + DIGITS + "(\\.(" + DIGITS + ")?)?|\\." + DIGITS + ")([eE][-+]?" + DIGITS + ")?" + REAL_SUFFIX }
+      ],
+      relevance: 0
+    };
+    const RAW_STRING = {
+      scope: "string",
+      begin: /"""("*)(?!")(?:(?!"""\1(?!"))[^])*?"""\1(?!")/
+    };
+    const VERBATIM_STRING = {
+      className: "string",
+      begin: '@"',
+      end: '"',
+      contains: [{ begin: '""' }]
+    };
+    const VERBATIM_STRING_NO_LF = hljs.inherit(VERBATIM_STRING, { illegal: /\n/ });
+    const SUBST = {
+      className: "subst",
+      begin: /\{/,
+      end: /\}/,
+      keywords: KEYWORDS3
+    };
+    const SUBST_NO_LF = hljs.inherit(SUBST, { illegal: /\n/ });
+    const INTERPOLATED_STRING = {
+      className: "string",
+      begin: /\$"/,
+      end: '"',
+      illegal: /\n/,
+      contains: [
+        { begin: /\{\{/ },
+        { begin: /\}\}/ },
+        hljs.BACKSLASH_ESCAPE,
+        SUBST_NO_LF
+      ]
+    };
+    const INTERPOLATED_VERBATIM_STRING = {
+      className: "string",
+      begin: /\$@"/,
+      end: '"',
+      contains: [
+        { begin: /\{\{/ },
+        { begin: /\}\}/ },
+        { begin: '""' },
+        SUBST
+      ]
+    };
+    const INTERPOLATED_VERBATIM_STRING_NO_LF = hljs.inherit(INTERPOLATED_VERBATIM_STRING, {
+      illegal: /\n/,
+      contains: [
+        { begin: /\{\{/ },
+        { begin: /\}\}/ },
+        { begin: '""' },
+        SUBST_NO_LF
+      ]
+    });
+    SUBST.contains = [
+      INTERPOLATED_VERBATIM_STRING,
+      INTERPOLATED_STRING,
+      VERBATIM_STRING,
+      hljs.APOS_STRING_MODE,
+      hljs.QUOTE_STRING_MODE,
+      NUMBERS,
+      hljs.C_BLOCK_COMMENT_MODE
+    ];
+    SUBST_NO_LF.contains = [
+      INTERPOLATED_VERBATIM_STRING_NO_LF,
+      INTERPOLATED_STRING,
+      VERBATIM_STRING_NO_LF,
+      hljs.APOS_STRING_MODE,
+      hljs.QUOTE_STRING_MODE,
+      NUMBERS,
+      hljs.inherit(hljs.C_BLOCK_COMMENT_MODE, { illegal: /\n/ })
+    ];
+    const STRING = { variants: [
+      RAW_STRING,
+      INTERPOLATED_VERBATIM_STRING,
+      INTERPOLATED_STRING,
+      VERBATIM_STRING,
+      hljs.APOS_STRING_MODE,
+      hljs.QUOTE_STRING_MODE
+    ] };
+    const GENERIC_MODIFIER = {
+      begin: "<",
+      end: ">",
+      contains: [
+        { beginKeywords: "in out" },
+        TITLE_MODE
+      ]
+    };
+    const TYPE_IDENT_RE = hljs.IDENT_RE + "(<" + hljs.IDENT_RE + "(\\s*,\\s*" + hljs.IDENT_RE + ")*>)?(\\[\\])?";
+    const AT_IDENTIFIER = {
+      // prevents expressions like `@class` from incorrect flagging
+      // `class` as a keyword
+      begin: "@" + hljs.IDENT_RE,
+      relevance: 0
+    };
+    return {
+      name: "C#",
+      aliases: [
+        "cs",
+        "c#"
+      ],
+      keywords: KEYWORDS3,
+      illegal: /::/,
+      contains: [
+        hljs.COMMENT(
+          "///",
+          "$",
+          {
+            returnBegin: true,
+            contains: [
+              {
+                className: "doctag",
+                variants: [
+                  {
+                    begin: "///",
+                    relevance: 0
+                  },
+                  { begin: "<!--|-->" },
+                  {
+                    begin: "</?",
+                    end: ">"
+                  }
+                ]
+              }
+            ]
+          }
+        ),
+        hljs.C_LINE_COMMENT_MODE,
+        hljs.C_BLOCK_COMMENT_MODE,
+        {
+          className: "meta",
+          begin: "#",
+          end: "$",
+          keywords: { keyword: "if else elif endif define undef warning error line region endregion pragma checksum" }
+        },
+        STRING,
+        NUMBERS,
+        {
+          beginKeywords: "class interface",
+          relevance: 0,
+          end: /[{;=]/,
+          illegal: /[^\s:,]/,
+          contains: [
+            { beginKeywords: "where class" },
+            TITLE_MODE,
+            GENERIC_MODIFIER,
+            hljs.C_LINE_COMMENT_MODE,
+            hljs.C_BLOCK_COMMENT_MODE
+          ]
+        },
+        {
+          beginKeywords: "namespace",
+          relevance: 0,
+          end: /[{;=]/,
+          illegal: /[^\s:]/,
+          contains: [
+            TITLE_MODE,
+            hljs.C_LINE_COMMENT_MODE,
+            hljs.C_BLOCK_COMMENT_MODE
+          ]
+        },
+        {
+          beginKeywords: "record",
+          relevance: 0,
+          end: /[{;=]/,
+          illegal: /[^\s:]/,
+          contains: [
+            TITLE_MODE,
+            GENERIC_MODIFIER,
+            hljs.C_LINE_COMMENT_MODE,
+            hljs.C_BLOCK_COMMENT_MODE
+          ]
+        },
+        {
+          // [Attributes("")]
+          scope: "meta",
+          begin: /^[^\S\r\n\u2028\u2029]*\[(?=\w)/,
+          excludeBegin: true,
+          end: /\]/,
+          excludeEnd: true,
+          contains: [
+            {
+              className: "string",
+              begin: /"/,
+              end: /"/
+            }
+          ]
+        },
+        {
+          // Expression keywords prevent 'keyword Name(...)' from being
+          // recognized as a function definition
+          beginKeywords: "new return throw await else",
+          relevance: 0
+        },
+        {
+          scope: "function",
+          // a method's own type parameters never nest, so `<[^<>=]+>` stops at the
+          // first '>': in `Task<int> Run<T>(` the name is `Run`, not `Task`
+          begin: "\\b(" + TYPE_IDENT_RE + "\\s+){1,10}" + hljs.IDENT_RE + "\\s*(<[^<>=]+>\\s*)?\\(",
+          returnBegin: true,
+          end: /\s*[{;=]/,
+          excludeEnd: true,
+          keywords: KEYWORDS3,
+          contains: [
+            // prevents these from being highlighted `title`
+            {
+              beginKeywords: FUNCTION_MODIFIERS.join(" "),
+              relevance: 0
+            },
+            {
+              begin: hljs.IDENT_RE + "\\s*(<[^<>=]+>\\s*)?\\(",
+              returnBegin: true,
+              contains: [
+                hljs.TITLE_MODE,
+                GENERIC_MODIFIER
+              ],
+              relevance: 0
+            },
+            { match: /\(\)/ },
+            {
+              className: "params",
+              begin: /\(/,
+              end: /\)/,
+              excludeBegin: true,
+              excludeEnd: true,
+              keywords: KEYWORDS3,
+              relevance: 0,
+              contains: [
+                STRING,
+                NUMBERS,
+                hljs.C_BLOCK_COMMENT_MODE
+              ]
+            },
+            hljs.C_LINE_COMMENT_MODE,
+            hljs.C_BLOCK_COMMENT_MODE
+          ]
+        },
+        AT_IDENTIFIER
+      ]
+    };
+  }
+
+  // node_modules/highlight.js/es/languages/rust.js
+  function rust(hljs) {
+    const regex = hljs.regex;
+    const RAW_IDENTIFIER = /(r#)?/;
+    const UNDERSCORE_IDENT_RE = regex.concat(RAW_IDENTIFIER, hljs.UNDERSCORE_IDENT_RE);
+    const IDENT_RE3 = regex.concat(RAW_IDENTIFIER, hljs.IDENT_RE);
+    const FUNCTION_INVOKE = {
+      scope: "title.function.invoke",
+      relevance: 0,
+      begin: regex.concat(
+        /\b/,
+        /(?!(?:let|for|while|if|else|match)\b)/,
+        IDENT_RE3,
+        regex.lookahead(/\s*\(/)
+      )
+    };
+    const META_COMMENT = [
+      hljs.C_LINE_COMMENT_MODE,
+      hljs.COMMENT("/\\*", "\\*/", { contains: ["self"] })
+    ];
+    const NUMBER_SUFFIX = "([ui](8|16|32|64|128|size)|f(16|32|64|128))?";
+    const KEYWORDS3 = [
+      "abstract",
+      "as",
+      "async",
+      "await",
+      "become",
+      "box",
+      "break",
+      "const",
+      "continue",
+      "crate",
+      "do",
+      "dyn",
+      "else",
+      "enum",
+      "extern",
+      "false",
+      "final",
+      "fn",
+      "for",
+      "if",
+      "impl",
+      "in",
+      "let",
+      "loop",
+      "macro",
+      "match",
+      "mod",
+      "move",
+      "mut",
+      "override",
+      "priv",
+      "pub",
+      "raw",
+      "ref",
+      "return",
+      "self",
+      "Self",
+      "static",
+      "struct",
+      "super",
+      "trait",
+      "true",
+      "try",
+      "type",
+      "typeof",
+      "union",
+      "unsafe",
+      "unsized",
+      "use",
+      "virtual",
+      "where",
+      "while",
+      "yield"
+    ];
+    const LITERALS3 = [
+      "true",
+      "false",
+      "Some",
+      "None",
+      "Ok",
+      "Err"
+    ];
+    const BUILTINS = [
+      // functions
+      "drop ",
+      // traits
+      "Copy",
+      "Send",
+      "Sized",
+      "Sync",
+      "Drop",
+      "Fn",
+      "FnMut",
+      "FnOnce",
+      "ToOwned",
+      "Clone",
+      "Debug",
+      "PartialEq",
+      "PartialOrd",
+      "Eq",
+      "Ord",
+      "AsRef",
+      "AsMut",
+      "Into",
+      "From",
+      "Default",
+      "Iterator",
+      "Extend",
+      "IntoIterator",
+      "DoubleEndedIterator",
+      "ExactSizeIterator",
+      "SliceConcatExt",
+      "ToString",
+      // macros
+      "assert!",
+      "assert_eq!",
+      "bitflags!",
+      "bytes!",
+      "cfg!",
+      "col!",
+      "concat!",
+      "concat_idents!",
+      "debug_assert!",
+      "debug_assert_eq!",
+      "env!",
+      "eprintln!",
+      "panic!",
+      "file!",
+      "format!",
+      "format_args!",
+      "include_bytes!",
+      "include_str!",
+      "line!",
+      "local_data_key!",
+      "module_path!",
+      "option_env!",
+      "print!",
+      "println!",
+      "select!",
+      "stringify!",
+      "try!",
+      "unimplemented!",
+      "unreachable!",
+      "vec!",
+      "write!",
+      "writeln!",
+      "macro_rules!",
+      "assert_ne!",
+      "debug_assert_ne!"
+    ];
+    const QUOTE_STRING = hljs.inherit(hljs.QUOTE_STRING_MODE, {
+      begin: /b?"/,
+      illegal: null
+    });
+    const RAW_STRING = hljs.END_SAME_AS_BEGIN({
+      scope: "string",
+      begin: /b?r(#{0,255})"/,
+      end: /"(#{0,255})/
+    });
+    const CHARACTER = {
+      scope: "string",
+      begin: /b?'/,
+      end: /'/,
+      contains: [
+        {
+          scope: "char.escape",
+          match: /\\('|"|\\|\w|x\w{2}|u\w{4}|U\w{8})/
+        }
+      ]
+    };
+    const TYPES3 = [
+      "i8",
+      "i16",
+      "i32",
+      "i64",
+      "i128",
+      "isize",
+      "u8",
+      "u16",
+      "u32",
+      "u64",
+      "u128",
+      "usize",
+      "f16",
+      "f32",
+      "f64",
+      "f128",
+      "str",
+      "char",
+      "bool",
+      "Box",
+      "Option",
+      "Result",
+      "String",
+      "Vec"
+    ];
+    return {
+      name: "Rust",
+      aliases: ["rs"],
+      keywords: {
+        $pattern: hljs.IDENT_RE + "!?",
+        type: TYPES3,
+        keyword: KEYWORDS3,
+        literal: LITERALS3,
+        built_in: BUILTINS
+      },
+      illegal: "</",
+      contains: [
+        hljs.C_LINE_COMMENT_MODE,
+        hljs.COMMENT("/\\*", "\\*/", { contains: ["self"] }),
+        QUOTE_STRING,
+        {
+          scope: "symbol",
+          // negative lookahead to avoid matching `'`
+          begin: /'[a-zA-Z_][a-zA-Z0-9_]*(?!')/
+        },
+        RAW_STRING,
+        CHARACTER,
+        {
+          scope: "number",
+          variants: [
+            { begin: "\\b0b([01_]+)" + NUMBER_SUFFIX },
+            { begin: "\\b0o([0-7_]+)" + NUMBER_SUFFIX },
+            { begin: "\\b0x([A-Fa-f0-9_]+)" + NUMBER_SUFFIX },
+            { begin: "\\b(\\d[\\d_]*(\\.[0-9_]+)?([eE][+-]?[0-9_]+)?)" + NUMBER_SUFFIX }
+          ],
+          relevance: 0
+        },
+        {
+          begin: [
+            /\bsafe/,
+            /\s+/,
+            /extern/
+          ],
+          scope: {
+            1: "keyword",
+            3: "keyword"
+          }
+        },
+        {
+          begin: [
+            /fn/,
+            /\s+/,
+            UNDERSCORE_IDENT_RE
+          ],
+          scope: {
+            1: "keyword",
+            3: "title.function"
+          }
+        },
+        {
+          scope: "meta",
+          begin: "#!?\\[",
+          end: "\\]",
+          contains: [
+            ...META_COMMENT,
+            QUOTE_STRING,
+            RAW_STRING,
+            CHARACTER,
+            {
+              variants: [
+                {
+                  begin: /\(/,
+                  end: /\)/
+                },
+                {
+                  begin: /\[/,
+                  end: /\]/
+                },
+                {
+                  begin: /\{/,
+                  end: /\}/
+                }
+              ],
+              contains: [
+                "self",
+                ...META_COMMENT,
+                QUOTE_STRING,
+                RAW_STRING,
+                CHARACTER
+              ]
+            }
+          ]
+        },
+        {
+          begin: [
+            /let/,
+            /\s+/,
+            /(?:mut\s+)?/,
+            UNDERSCORE_IDENT_RE
+          ],
+          scope: {
+            1: "keyword",
+            3: "keyword",
+            4: "variable"
+          }
+        },
+        // must come before impl/for rule later
+        {
+          begin: [
+            /for/,
+            /\s+/,
+            UNDERSCORE_IDENT_RE,
+            /\s+/,
+            /in/
+          ],
+          scope: {
+            1: "keyword",
+            3: "variable",
+            5: "keyword"
+          }
+        },
+        {
+          begin: [
+            /type/,
+            /\s+/,
+            UNDERSCORE_IDENT_RE
+          ],
+          scope: {
+            1: "keyword",
+            3: "title.class"
+          }
+        },
+        {
+          begin: [
+            /(?:trait|enum|struct|union|impl|for)/,
+            /\s+/,
+            UNDERSCORE_IDENT_RE
+          ],
+          scope: {
+            1: "keyword",
+            3: "title.class"
+          }
+        },
+        {
+          begin: hljs.IDENT_RE + "::",
+          keywords: {
+            keyword: "Self",
+            built_in: BUILTINS,
+            type: TYPES3
+          }
+        },
+        {
+          scope: "punctuation",
+          begin: "->"
+        },
+        FUNCTION_INVOKE
+      ]
+    };
+  }
+
+  // node_modules/highlight.js/es/languages/java.js
+  var decimalDigits = "[0-9](_*[0-9])*";
+  var frac = `\\.(${decimalDigits})`;
+  var hexDigits = "[0-9a-fA-F](_*[0-9a-fA-F])*";
+  var NUMERIC = {
+    className: "number",
+    variants: [
+      // DecimalFloatingPointLiteral
+      // including ExponentPart
+      { begin: `(\\b(${decimalDigits})((${frac})|\\.)?|(${frac}))[eE][+-]?(${decimalDigits})[fFdD]?\\b` },
+      // excluding ExponentPart
+      { begin: `\\b(${decimalDigits})((${frac})[fFdD]?\\b|\\.([fFdD]\\b)?)` },
+      { begin: `(${frac})[fFdD]?\\b` },
+      { begin: `\\b(${decimalDigits})[fFdD]\\b` },
+      // HexadecimalFloatingPointLiteral
+      { begin: `\\b0[xX]((${hexDigits})\\.?|(${hexDigits})?\\.(${hexDigits}))[pP][+-]?(${decimalDigits})[fFdD]?\\b` },
+      // DecimalIntegerLiteral
+      { begin: "\\b(0|[1-9](_*[0-9])*)[lL]?\\b" },
+      // HexIntegerLiteral
+      { begin: `\\b0[xX](${hexDigits})[lL]?\\b` },
+      // OctalIntegerLiteral
+      { begin: "\\b0(_*[0-7])*[lL]?\\b" },
+      // BinaryIntegerLiteral
+      { begin: "\\b0[bB][01](_*[01])*[lL]?\\b" }
+    ],
+    relevance: 0
+  };
+  function recurRegex(re2, substitution, depth) {
+    if (depth === -1) return "";
+    return re2.replace(substitution, (_2) => {
+      return recurRegex(re2, substitution, depth - 1);
+    });
+  }
+  function java(hljs) {
+    const regex = hljs.regex;
+    const JAVA_IDENT_RE = "[À-ʸa-zA-Z_$][À-ʸa-zA-Z_$0-9]*";
+    const ARRAY_BRACKETS_OPTIONAL_RE = "(?:(?:\\s*\\[\\s*])+)?";
+    const SIMPLE_TYPE_RE = JAVA_IDENT_RE + "(?:\\." + JAVA_IDENT_RE + ")*<@@@>" + ARRAY_BRACKETS_OPTIONAL_RE;
+    const WILDCARD_TYPE_RE = "\\?(?:\\s+(?:extends|super)\\s+" + SIMPLE_TYPE_RE + ")?";
+    const TYPE_ARG_RE = "(?:" + WILDCARD_TYPE_RE + "|" + SIMPLE_TYPE_RE + ")";
+    const TYPE_ARGS_OPTIONAL_RE = recurRegex(
+      "(?:\\s*<\\s*" + TYPE_ARG_RE + "(?:\\s*,\\s*" + TYPE_ARG_RE + ")*\\s*>)?",
+      /<@@@>/g,
+      2
+    );
+    const MAIN_KEYWORDS = [
+      "synchronized",
+      "abstract",
+      "private",
+      "var",
+      "static",
+      "if",
+      "const ",
+      "for",
+      "while",
+      "strictfp",
+      "finally",
+      "protected",
+      "import",
+      "native",
+      "final",
+      "void",
+      "enum",
+      "else",
+      "break",
+      "transient",
+      "catch",
+      "instanceof",
+      "volatile",
+      "case",
+      "assert",
+      "package",
+      "default",
+      "public",
+      "try",
+      "switch",
+      "continue",
+      "throws",
+      "protected",
+      "public",
+      "private",
+      "module",
+      "requires",
+      "exports",
+      "do",
+      "sealed",
+      "yield",
+      "permits",
+      "goto",
+      "when"
+    ];
+    const BUILT_INS3 = [
+      "super",
+      "this"
+    ];
+    const LITERALS3 = [
+      "false",
+      "true",
+      "null"
+    ];
+    const TYPES3 = [
+      "char",
+      "boolean",
+      "long",
+      "float",
+      "int",
+      "byte",
+      "short",
+      "double"
+    ];
+    const KEYWORDS3 = {
+      keyword: MAIN_KEYWORDS,
+      literal: LITERALS3,
+      type: TYPES3,
+      built_in: BUILT_INS3
+    };
+    const ANNOTATION = {
+      className: "meta",
+      begin: "@" + JAVA_IDENT_RE,
+      contains: [
+        {
+          begin: /\(/,
+          end: /\)/,
+          contains: ["self"]
+          // allow nested () inside our annotation
+        }
+      ]
+    };
+    const PARAMS = {
+      className: "params",
+      begin: /\(/,
+      end: /\)/,
+      keywords: KEYWORDS3,
+      relevance: 0,
+      contains: [hljs.C_BLOCK_COMMENT_MODE],
+      endsParent: true
+    };
+    return {
+      name: "Java",
+      aliases: ["jsp"],
+      keywords: KEYWORDS3,
+      illegal: /<\/|#/,
+      contains: [
+        hljs.COMMENT(
+          "/\\*\\*",
+          "\\*/",
+          {
+            relevance: 0,
+            contains: [
+              {
+                // eat up @'s in emails to prevent them to be recognized as doctags
+                begin: /\w+@/,
+                relevance: 0
+              },
+              {
+                className: "doctag",
+                begin: "@[A-Za-z]+"
+              }
+            ]
+          }
+        ),
+        // relevance boost
+        {
+          begin: /import java\.[a-z]+\./,
+          keywords: "import",
+          relevance: 2
+        },
+        hljs.C_LINE_COMMENT_MODE,
+        hljs.C_BLOCK_COMMENT_MODE,
+        {
+          begin: /"""/,
+          end: /"""/,
+          className: "string",
+          contains: [hljs.BACKSLASH_ESCAPE]
+        },
+        hljs.APOS_STRING_MODE,
+        hljs.QUOTE_STRING_MODE,
+        {
+          match: [
+            /\b(?:class|interface|enum|extends|implements|new)/,
+            /\s+/,
+            JAVA_IDENT_RE
+          ],
+          className: {
+            1: "keyword",
+            3: "title.class"
+          }
+        },
+        {
+          // Exceptions for hyphenated keywords
+          match: /non-sealed/,
+          scope: "keyword"
+        },
+        {
+          // Expression keywords prevent keyword-led expressions from being
+          // recognized as variable or method declarations.
+          beginKeywords: "new throw return else yield assert",
+          relevance: 0
+        },
+        {
+          begin: [
+            JAVA_IDENT_RE,
+            regex.concat(TYPE_ARGS_OPTIONAL_RE, ARRAY_BRACKETS_OPTIONAL_RE, /\s+/),
+            JAVA_IDENT_RE,
+            ARRAY_BRACKETS_OPTIONAL_RE,
+            /\s*/,
+            /=(?!=)/
+          ],
+          className: {
+            1: "type",
+            3: "variable",
+            6: "operator"
+          }
+        },
+        {
+          begin: [
+            /record/,
+            /\s+/,
+            JAVA_IDENT_RE
+          ],
+          className: {
+            1: "keyword",
+            3: "title.class"
+          },
+          contains: [
+            PARAMS,
+            hljs.C_LINE_COMMENT_MODE,
+            hljs.C_BLOCK_COMMENT_MODE
+          ]
+        },
+        {
+          begin: [
+            JAVA_IDENT_RE,
+            regex.concat(TYPE_ARGS_OPTIONAL_RE, ARRAY_BRACKETS_OPTIONAL_RE, /\s+/),
+            JAVA_IDENT_RE,
+            /\s*(?=\()/
+          ],
+          className: {
+            1: "type",
+            3: "title.function"
+          },
+          keywords: KEYWORDS3,
+          contains: [
+            {
+              className: "params",
+              begin: /\(/,
+              end: /\)/,
+              keywords: KEYWORDS3,
+              relevance: 0,
+              contains: [
+                ANNOTATION,
+                hljs.APOS_STRING_MODE,
+                hljs.QUOTE_STRING_MODE,
+                NUMERIC,
+                hljs.C_BLOCK_COMMENT_MODE
+              ]
+            },
+            hljs.C_LINE_COMMENT_MODE,
+            hljs.C_BLOCK_COMMENT_MODE
+          ]
+        },
+        NUMERIC,
+        ANNOTATION
+      ]
+    };
+  }
+
   // node_modules/highlight.js/es/languages/x86asm.js
   function x86asm(hljs) {
     return {
@@ -23272,15 +25336,15 @@ Please report this to https://github.com/markedjs/marked.`;
       built_in: BUILT_INS,
       "variable.language": BUILT_IN_VARIABLES
     };
-    const decimalDigits = "[0-9](_?[0-9])*";
-    const frac = `\\.(${decimalDigits})`;
+    const decimalDigits2 = "[0-9](_?[0-9])*";
+    const frac2 = `\\.(${decimalDigits2})`;
     const decimalInteger = `0|[1-9](_?[0-9])*|0[0-7]*[89][0-9]*`;
     const NUMBER = {
       className: "number",
       variants: [
         // DecimalLiteral
-        { begin: `(\\b(${decimalInteger})((${frac})|\\.)?|(${frac}))[eE][+-]?(${decimalDigits})\\b` },
-        { begin: `\\b(${decimalInteger})\\b((${frac})\\b|\\.)?|(${frac})\\b` },
+        { begin: `(\\b(${decimalInteger})((${frac2})|\\.)?|(${frac2}))[eE][+-]?(${decimalDigits2})\\b` },
+        { begin: `\\b(${decimalInteger})\\b((${frac2})\\b|\\.)?|(${frac2})\\b` },
         // DecimalBigIntegerLiteral
         { begin: `\\b(0|[1-9](_?[0-9])*)n\\b` },
         // NonDecimalIntegerLiteral
@@ -23989,15 +26053,15 @@ Please report this to https://github.com/markedjs/marked.`;
       built_in: BUILT_INS2,
       "variable.language": BUILT_IN_VARIABLES2
     };
-    const decimalDigits = "[0-9](_?[0-9])*";
-    const frac = `\\.(${decimalDigits})`;
+    const decimalDigits2 = "[0-9](_?[0-9])*";
+    const frac2 = `\\.(${decimalDigits2})`;
     const decimalInteger = `0|[1-9](_?[0-9])*|0[0-7]*[89][0-9]*`;
     const NUMBER = {
       className: "number",
       variants: [
         // DecimalLiteral
-        { begin: `(\\b(${decimalInteger})((${frac})|\\.)?|(${frac}))[eE][+-]?(${decimalDigits})\\b` },
-        { begin: `\\b(${decimalInteger})\\b((${frac})\\b|\\.)?|(${frac})\\b` },
+        { begin: `(\\b(${decimalInteger})((${frac2})|\\.)?|(${frac2}))[eE][+-]?(${decimalDigits2})\\b` },
+        { begin: `\\b(${decimalInteger})\\b((${frac2})\\b|\\.)?|(${frac2})\\b` },
         // DecimalBigIntegerLiteral
         { begin: `\\b(0|[1-9](_?[0-9])*)n\\b` },
         // NonDecimalIntegerLiteral
@@ -28080,6 +30144,14 @@ Please report this to https://github.com/markedjs/marked.`;
   core_default.registerLanguage("c", c);
   core_default.registerLanguage("cpp", cpp);
   core_default.registerLanguage("c++", cpp);
+  core_default.registerLanguage("csharp", csharp);
+  core_default.registerLanguage("cs", csharp);
+  core_default.registerLanguage("c#", csharp);
+  core_default.registerLanguage("rust", rust);
+  core_default.registerLanguage("rs", rust);
+  core_default.registerLanguage("java", java);
+  core_default.registerLanguage("hlsl", glsl);
+  core_default.registerLanguage("wgsl", rust);
   core_default.registerLanguage("x86asm", x86asm);
   core_default.registerLanguage("asm", x86asm);
   core_default.registerLanguage("python", python);
@@ -28222,6 +30294,97 @@ Please report this to https://github.com/markedjs/marked.`;
       return `<code>${escapeHtml(expr)}</code>`;
     }
   }
+  function parseHighlightLines(spec) {
+    const out = /* @__PURE__ */ new Set();
+    if (!spec) return out;
+    for (const part of spec.split(",")) {
+      const t = part.trim();
+      const range = t.match(/^(\d+)\s*-\s*(\d+)$/);
+      if (range) {
+        const a2 = Number(range[1]);
+        const b = Number(range[2]);
+        for (let i2 = Math.min(a2, b); i2 <= Math.max(a2, b); i2++) out.add(i2);
+      } else if (/^\d+$/.test(t)) {
+        out.add(Number(t));
+      }
+    }
+    return out;
+  }
+  function renderCodeBlockHtml(code, lang, highlightSet) {
+    const lines = code.split("\n");
+    const showLines = lines.length >= 2 || highlightSet && highlightSet.size > 0;
+    const label = lang ? `<span class="study-code-lang-pill">${escapeHtml(lang)}</span>` : "<span></span>";
+    const copyBtn = `<button type="button" class="study-code-copy-btn" data-copy-code="1" title="Copy code">Copy</button>`;
+    if (!showLines) {
+      const highlighted = highlightCode(code, lang);
+      return `<div class="study-code-block"><div class="study-code-head">${label}${copyBtn}</div><pre><code class="hljs">${highlighted}</code></pre></div>`;
+    }
+    const rowsHtml = lines.map((line, i2) => {
+      const ln2 = i2 + 1;
+      const isHi = highlightSet?.has(ln2);
+      const hiHtml = highlightCode(line, lang) || " ";
+      return `<div class="study-code-line${isHi ? " is-highlighted" : ""}"><span class="study-code-ln">${ln2}</span><span class="study-code-src">${hiHtml}</span></div>`;
+    }).join("");
+    return `<div class="study-code-block has-lines"><div class="study-code-head">${label}${copyBtn}</div><pre><code class="hljs">${rowsHtml}</code></pre></div>`;
+  }
+  function renderTabbedCodeBlock(body) {
+    const sections = [];
+    const rawParts = body.split(/^---\s+(.+)$/m);
+    for (let i2 = 1; i2 < rawParts.length; i2 += 2) {
+      const header = rawParts[i2].trim();
+      const content = (rawParts[i2 + 1] || "").replace(/^\n+|\n+$/g, "");
+      const langMatch = header.match(/\[([a-zA-Z0-9_+#-]+)\]$/);
+      const label = langMatch ? header.slice(0, langMatch.index).trim() : header;
+      const guessedLang = langMatch ? langMatch[1].toLowerCase() : /vulkan|opengl|glsl|hlsl/i.test(label) ? "cpp" : /c#|csharp/i.test(label) ? "csharp" : /rust/i.test(label) ? "rust" : /python/i.test(label) ? "python" : /js|ts/i.test(label) ? "ts" : "cpp";
+      sections.push({ label, lang: guessedLang, code: content });
+    }
+    if (sections.length === 0) return renderCodeBlockHtml(body, "");
+    const tabsHtml = sections.map(
+      (sec, idx) => `<button type="button" class="study-code-tab-btn${idx === 0 ? " is-active" : ""}" data-code-tab="${idx}">${escapeHtml(sec.label)}</button>`
+    ).join("");
+    const panelsHtml = sections.map(
+      (sec, idx) => `<div class="study-code-tab-panel${idx === 0 ? " is-active" : ""}" data-code-panel="${idx}">${renderCodeBlockHtml(sec.code, sec.lang)}</div>`
+    ).join("");
+    return `<div class="study-code-tabs"><div class="study-code-tab-bar">${tabsHtml}</div>${panelsHtml}</div>`;
+  }
+  function renderStepperFrameHtml(spec, stepIdx) {
+    const idx = Math.max(0, Math.min(spec.steps.length - 1, stepIdx));
+    const frame = spec.steps[idx];
+    const lines = spec.code.split("\n");
+    const codeHtml = lines.map((line, i2) => {
+      const ln2 = i2 + 1;
+      const active = frame.line === ln2;
+      return `<div class="study-code-line${active ? " is-step-active" : ""}"><span class="study-code-ln">${active ? "▶" : ln2}</span><span class="study-code-src">${highlightCode(line, spec.lang) || " "}</span></div>`;
+    }).join("");
+    const varsEntries = Object.entries(frame.vars || {});
+    const varsHtml = varsEntries.length > 0 ? `<div class="study-stepper-vars">${varsEntries.map(([k, v]) => `<span class="study-stepper-var"><code>${escapeHtml(k)}</code> = <strong>${escapeHtml(v)}</strong></span>`).join("")}</div>` : "";
+    const outHtml = frame.stdout ? `<div class="study-stepper-out"><strong>stdout:</strong> <code>${escapeHtml(frame.stdout)}</code></div>` : "";
+    return `
+    <div class="study-stepper-head">
+      <span class="study-badge">Step ${idx + 1} / ${spec.steps.length}</span>
+      <div class="study-btn-group">
+        <button type="button" class="taro-btn" data-stepper-dir="-1" ${idx === 0 ? "disabled" : ""}>← Prev</button>
+        <button type="button" class="taro-btn taro-btn-primary" data-stepper-dir="1" ${idx >= spec.steps.length - 1 ? "disabled" : ""}>Next →</button>
+      </div>
+    </div>
+    <div class="study-code-block has-lines"><pre><code class="hljs">${codeHtml}</code></pre></div>
+    <div class="study-stepper-note">${escapeHtml(frame.note)}</div>
+    ${varsHtml}
+    ${outHtml}
+  `;
+  }
+  function renderStepperBlock(body) {
+    try {
+      const parsed = JSON.parse(body);
+      if (!parsed || typeof parsed.code !== "string" || !Array.isArray(parsed.steps) || parsed.steps.length === 0) {
+        return renderCodeBlockHtml(body, "json");
+      }
+      const encoded = escapeHtml(JSON.stringify(parsed));
+      return `<div class="study-stepper-box" data-stepper-idx="0" data-stepper-data="${encoded}">${renderStepperFrameHtml(parsed, 0)}</div>`;
+    } catch {
+      return renderCodeBlockHtml(body, "json");
+    }
+  }
   function preprocessContent(raw) {
     const tokens = /* @__PURE__ */ new Map();
     let idx = 0;
@@ -28231,7 +30394,7 @@ Please report this to https://github.com/markedjs/marked.`;
       return key;
     };
     let s = String(raw || "").replace(/\r\n/g, "\n");
-    s = s.replace(/```([a-zA-Z0-9_+#-]*)\n([\s\S]*?)```/g, (_2, langRaw, body) => {
+    s = s.replace(/```([a-zA-Z0-9_+#-]*)(?:[ \t]*\{([0-9,\s-]+)\})?[ \t]*\n([\s\S]*?)```/g, (_2, langRaw, hiSpec, body) => {
       const lang = (langRaw || "").trim().toLowerCase();
       const trimmedBody = body.replace(/\n$/, "");
       if (lang === "mermaid") {
@@ -28241,15 +30404,16 @@ Please report this to https://github.com/markedjs/marked.`;
             `<div class="study-mermaid" role="button" tabindex="0" title="Click to zoom diagram">${svg2}</div>`
           );
         }
-        return hold(
-          `<div class="study-code-block"><div class="study-code-lang">mermaid</div><pre><code>${escapeHtml(trimmedBody)}</code></pre></div>`
-        );
+        return hold(renderCodeBlockHtml(trimmedBody, "mermaid"));
       }
-      const highlighted = highlightCode(trimmedBody, lang);
-      const label = lang ? `<div class="study-code-lang">${escapeHtml(lang)}</div>` : "";
-      return hold(
-        `<div class="study-code-block">${label}<pre><code class="hljs">${highlighted}</code></pre></div>`
-      );
+      if (lang === "tabs") {
+        return hold(renderTabbedCodeBlock(trimmedBody));
+      }
+      if (lang === "stepper") {
+        return hold(renderStepperBlock(trimmedBody));
+      }
+      const hiSet = hiSpec ? parseHighlightLines(hiSpec) : void 0;
+      return hold(renderCodeBlockHtml(trimmedBody, lang, hiSet));
     });
     const inlineCodeProtected = [];
     s = s.replace(/`([^`\n]+)`/g, (full) => {
@@ -28312,7 +30476,7 @@ Please report this to https://github.com/markedjs/marked.`;
     while (cur = walker.nextNode()) {
       const parent = cur.parentElement;
       if (!parent) continue;
-      if (parent.closest(".study-tip-term, .study-mermaid, svg, math, .study-math-inline, .study-math-block, a, pre, script, style")) {
+      if (parent.closest(".study-tip-term, .study-mermaid, .study-code-ln, .study-code-head, svg, math, .study-math-inline, .study-math-block, a, script, style, button")) {
         continue;
       }
       if (!cur.nodeValue || !cur.nodeValue.trim()) continue;
@@ -28360,7 +30524,21 @@ Please report this to https://github.com/markedjs/marked.`;
   }
   var PURIFY_CONFIG = {
     USE_PROFILES: { html: true, mathMl: true, svg: true },
-    ADD_ATTR: ["data-tip-term", "data-tip-info", "data-tip-syntax", "tabindex", "role", "marker-end", "marker-start"],
+    ADD_ATTR: [
+      "data-tip-term",
+      "data-tip-info",
+      "data-tip-syntax",
+      "data-code-tab",
+      "data-code-panel",
+      "data-copy-code",
+      "data-stepper-dir",
+      "data-stepper-idx",
+      "data-stepper-data",
+      "tabindex",
+      "role",
+      "marker-end",
+      "marker-start"
+    ],
     FORBID_TAGS: ["style", "script", "iframe", "object", "embed", "form", "input", "textarea", "select"],
     FORBID_ATTR: ["style", "onerror", "onload", "onclick"]
   };
@@ -28482,7 +30660,56 @@ Please report this to https://github.com/markedjs/marked.`;
     if (popoverBound || typeof document === "undefined") return;
     popoverBound = true;
     document.addEventListener("click", (e) => {
-      const mermaidEl = e.target?.closest?.(".study-mermaid");
+      const el = e.target;
+      const codeTabBtn = el?.closest?.("[data-code-tab]");
+      if (codeTabBtn) {
+        const wrap = codeTabBtn.closest(".study-code-tabs");
+        const idx = codeTabBtn.getAttribute("data-code-tab");
+        if (wrap && idx !== null) {
+          wrap.querySelectorAll("[data-code-tab]").forEach((b) => {
+            b.classList.toggle("is-active", b.getAttribute("data-code-tab") === idx);
+          });
+          wrap.querySelectorAll("[data-code-panel]").forEach((p) => {
+            p.classList.toggle("is-active", p.getAttribute("data-code-panel") === idx);
+          });
+        }
+        return;
+      }
+      const stepBtn = el?.closest?.("[data-stepper-dir]");
+      if (stepBtn && !stepBtn.disabled) {
+        const box = stepBtn.closest(".study-stepper-box");
+        if (box) {
+          const raw = box.getAttribute("data-stepper-data");
+          const curIdx = Number(box.getAttribute("data-stepper-idx") || "0");
+          const delta = Number(stepBtn.getAttribute("data-stepper-dir") || "0");
+          if (raw) {
+            try {
+              const spec = JSON.parse(raw);
+              const nextIdx = Math.max(0, Math.min(spec.steps.length - 1, curIdx + delta));
+              box.setAttribute("data-stepper-idx", String(nextIdx));
+              box.innerHTML = renderStepperFrameHtml(spec, nextIdx);
+            } catch {
+            }
+          }
+        }
+        return;
+      }
+      const copyBtn = el?.closest?.("[data-copy-code]");
+      if (copyBtn) {
+        const block = copyBtn.closest(".study-code-block");
+        const srcLines = block?.querySelectorAll(".study-code-src");
+        const text3 = srcLines && srcLines.length > 0 ? Array.from(srcLines).map((n) => n.textContent || "").join("\n") : block?.querySelector("code")?.textContent || "";
+        if (text3 && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(text3).catch(() => {
+          });
+        }
+        copyBtn.textContent = "Copied";
+        window.setTimeout(() => {
+          copyBtn.textContent = "Copy";
+        }, 1200);
+        return;
+      }
+      const mermaidEl = el?.closest?.(".study-mermaid");
       if (mermaidEl && !mermaidEl.closest(".study-zoom-overlay")) {
         e.stopPropagation();
         showMermaidZoom(mermaidEl);
@@ -29096,6 +31323,7 @@ Please report this to https://github.com/markedjs/marked.`;
           subtitle: typeof rawL.subtitle === "string" ? rawL.subtitle : void 0,
           summary_md: typeof rawL.summary_md === "string" ? rawL.summary_md : void 0,
           glossary: Array.isArray(rawL.glossary) ? rawL.glossary : void 0,
+          linked_items: Array.isArray(rawL.linked_items) ? rawL.linked_items : void 0,
           mastery_reps: typeof rawL.mastery_reps === "number" ? rawL.mastery_reps : void 0,
           position: typeof rawL.position === "number" ? rawL.position : lIdx,
           flashcards: Array.isArray(rawL.flashcards) ? rawL.flashcards : [],
@@ -29108,6 +31336,7 @@ Please report this to https://github.com/markedjs/marked.`;
         title: typeof u.title === "string" ? u.title : `Unit ${uIdx + 1}`,
         description: typeof u.description === "string" ? u.description : void 0,
         color: typeof u.color === "string" ? u.color : void 0,
+        linked_items: Array.isArray(u.linked_items) ? u.linked_items : void 0,
         position: typeof u.position === "number" ? u.position : uIdx,
         lessons
       };
@@ -29121,6 +31350,8 @@ Please report this to https://github.com/markedjs/marked.`;
       description: typeof meta.description === "string" && meta.description.trim() ? meta.description.trim() : void 0,
       color: typeof meta.color === "string" && meta.color.trim() ? meta.color.trim() : STUDY_COLOR_PALETTE[0],
       mastery: meta.mastery && typeof meta.mastery === "object" ? meta.mastery : void 0,
+      exam_date: typeof meta.exam_date === "string" ? meta.exam_date : void 0,
+      target_mastery_pct: typeof meta.target_mastery_pct === "number" ? meta.target_mastery_pct : void 0,
       units,
       updatedAt: typeof meta.updatedAt === "string" ? meta.updatedAt : void 0
     };
@@ -29136,6 +31367,8 @@ Please report this to https://github.com/markedjs/marked.`;
         description: mod.description || void 0,
         color: mod.color || STUDY_COLOR_PALETTE[0],
         mastery: mod.mastery || void 0,
+        exam_date: mod.exam_date || void 0,
+        target_mastery_pct: mod.target_mastery_pct || void 0,
         updatedAt: nowIso
       },
       units: mod.units.map((u, uIdx) => ({
@@ -29144,6 +31377,7 @@ Please report this to https://github.com/markedjs/marked.`;
         title: u.title,
         description: u.description || void 0,
         color: u.color || void 0,
+        linked_items: u.linked_items && u.linked_items.length > 0 ? u.linked_items : void 0,
         position: uIdx,
         lessonIds: u.lessons.map((l) => l.id)
       }))
@@ -29282,6 +31516,8 @@ Please report this to https://github.com/markedjs/marked.`;
       description: updateMeta ? bundle.module.description : existing.description || bundle.module.description,
       color: updateMeta ? bundle.module.color : existing.color,
       mastery: bundle.module.mastery ?? (updateMeta ? void 0 : existing.mastery),
+      exam_date: bundle.module.exam_date ?? existing.exam_date,
+      target_mastery_pct: bundle.module.target_mastery_pct ?? existing.target_mastery_pct,
       units: nextUnits.map((u, idx) => ({ ...u, position: idx })),
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
@@ -29307,6 +31543,52 @@ Please report this to https://github.com/markedjs/marked.`;
     if (dailyGoal > 0) profile.daily_xp_goal = dailyGoal;
     const activityMap = rawActivity && typeof rawActivity === "object" ? rawActivity : {};
     return { profile, activityMap };
+  }
+  function defaultStudyAnalytics() {
+    return { byType: {}, byTag: {}, examHistory: [] };
+  }
+  async function loadStudyAnalytics(taro) {
+    const raw = await taro.storage.user.get("analytics");
+    return {
+      byType: raw?.byType && typeof raw.byType === "object" ? { ...raw.byType } : {},
+      byTag: raw?.byTag && typeof raw.byTag === "object" ? { ...raw.byTag } : {},
+      examHistory: Array.isArray(raw?.examHistory) ? [...raw.examHistory] : []
+    };
+  }
+  async function recordStudyAnalyticsBatch(taro, opts) {
+    const cur = await loadStudyAnalytics(taro);
+    for (const o of opts.questionOutcomes || []) {
+      const t = cur.byType[o.type] || { answered: 0, correct: 0 };
+      t.answered += 1;
+      if (o.correct) t.correct += 1;
+      cur.byType[o.type] = t;
+      for (const tag of o.tags || []) {
+        const k = tag.trim().toLowerCase();
+        if (!k) continue;
+        const ts = cur.byTag[k] || { answered: 0, correct: 0 };
+        ts.answered += 1;
+        if (o.correct) ts.correct += 1;
+        cur.byTag[k] = ts;
+      }
+    }
+    if (opts.examRecord) {
+      cur.examHistory = [opts.examRecord, ...cur.examHistory].slice(0, 30);
+    }
+    await taro.storage.user.set("analytics", cur);
+    return cur;
+  }
+  async function logStudyMinutes(taro, minutes, dailyGoal = 50) {
+    const state = await loadUserStudyState(taro, dailyGoal);
+    const next = recordActivityDelta(state.activityMap, {
+      localDate: getTodayLocalDateStr(),
+      xpDelta: 0,
+      reviewedDelta: 0,
+      sessionDelta: 0,
+      maxCombo: 0,
+      studyMinutesDelta: minutes
+    });
+    await taro.storage.user.set("activity", next);
+    return next;
   }
   async function loadModuleProgress(taro, moduleItemId) {
     const raw = await taro.storage.user.get(progressStorageKey(moduleItemId));
@@ -29367,6 +31649,14 @@ Please report this to https://github.com/markedjs/marked.`;
           const mod = parseModuleFromDocData(item.id, data, item.title);
           const totals = countModuleTotals(mod);
           const mastery = getModuleMastery(mod, prog);
+          let needsRefreshCount = 0;
+          for (const u of mod.units) {
+            for (const l of u.lessons) {
+              if (getModuleMastery({ ...mod, units: [{ ...u, lessons: [l] }] }, prog).needsRefresh) {
+                needsRefreshCount += 1;
+              }
+            }
+          }
           return {
             itemId: item.id,
             title: mod.title || item.title,
@@ -29376,7 +31666,9 @@ Please report this to https://github.com/markedjs/marked.`;
             lessons: totals.lessons,
             totalItems: mastery.totalItems,
             dueItems: mastery.dueItems,
-            masteryPct: mastery.masteryPct
+            masteryPct: mastery.masteryPct,
+            examDate: mod.exam_date,
+            needsRefreshCount
           };
         } catch {
           return {
@@ -29508,117 +31800,29 @@ Please report this to https://github.com/markedjs/marked.`;
     }
   }
 
-  // plugins/study/src/grading.ts
-  function shuffle(arr) {
-    const copy = [...arr];
-    for (let i2 = copy.length - 1; i2 > 0; i2--) {
-      const j2 = Math.floor(Math.random() * (i2 + 1));
-      [copy[i2], copy[j2]] = [copy[j2], copy[i2]];
-    }
-    return copy;
-  }
-  function formatSeconds(sec) {
-    const s = Math.max(0, Math.floor(sec));
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
-  }
-  function isAnswerComplete(q, ans) {
-    if (!ans) return false;
-    if (ans.kind === "option" || ans.kind === "bool") return true;
-    if (ans.kind === "cloze") return ans.slots.length > 0 && ans.slots.every((s) => s !== null);
-    if (ans.kind === "match") {
-      const p = q.payload;
-      return Object.keys(ans.mapping).length === p.pairs.length;
-    }
-    if (ans.kind === "order") {
-      const p = q.payload;
-      return ans.selected.length === p.steps.length;
-    }
-    if (ans.kind === "spot_bug") {
-      const p = q.payload;
-      const needsReason = Array.isArray(p.reasons) && p.reasons.length >= 2 && typeof p.correct_reason_index === "number";
-      return ans.line !== null && (!needsReason || ans.reason !== null);
-    }
-    return false;
-  }
-  function gradeQuestion(q, ans) {
-    if (!ans) return false;
-    if (q.type === "mcq" || q.type === "predict_output") {
-      return ans.kind === "option" && ans.index === q.payload.correct_index;
-    }
-    if (q.type === "true_false") {
-      return ans.kind === "bool" && ans.value === q.payload.correct;
-    }
-    if (q.type === "cloze") {
-      if (ans.kind !== "cloze") return false;
-      const p = q.payload;
-      return p.blanks.every((b, idx) => ans.slots[idx] !== null && ans.bank[ans.slots[idx]] === b);
-    }
-    if (q.type === "match_pairs") {
-      if (ans.kind !== "match") return false;
-      const p = q.payload;
-      const pickedRights = Object.values(ans.mapping);
-      return Object.keys(ans.mapping).length === p.pairs.length && new Set(pickedRights).size === p.pairs.length && p.pairs.every((pair, leftIdx) => {
-        const pickedOrigIdx = ans.mapping[leftIdx];
-        return pickedOrigIdx !== void 0 && p.pairs[pickedOrigIdx]?.right === pair.right;
-      });
-    }
-    if (q.type === "order_steps") {
-      if (ans.kind !== "order") return false;
-      const p = q.payload;
-      return ans.selected.length === p.steps.length && ans.selected.every((poolIdx, pos) => ans.pool[poolIdx]?.text === p.steps[pos]);
-    }
-    if (q.type === "spot_bug") {
-      if (ans.kind !== "spot_bug") return false;
-      const p = q.payload;
-      const needsReason = Array.isArray(p.reasons) && p.reasons.length >= 2 && typeof p.correct_reason_index === "number";
-      return ans.line === p.buggy_line && (!needsReason || ans.reason === p.correct_reason_index);
-    }
-    return false;
-  }
-  function summarizeCorrectAnswer(q) {
-    if (q.type === "mcq" || q.type === "predict_output") {
-      const p2 = q.payload;
-      return p2.options[p2.correct_index] || "";
-    }
-    if (q.type === "true_false") return q.payload.correct ? "True" : "False";
-    if (q.type === "cloze") return q.payload.blanks.join(", ");
-    if (q.type === "order_steps") return q.payload.steps.join(" -> ");
-    if (q.type === "match_pairs") {
-      return q.payload.pairs.map((p2) => `${p2.left} = ${p2.right}`).join("; ");
-    }
-    const p = q.payload;
-    const reason = p.reasons && typeof p.correct_reason_index === "number" ? ` (${p.reasons[p.correct_reason_index]})` : "";
-    return `Line ${p.buggy_line}${reason}`;
-  }
-  function gradeMockExam(questions, answers, passThresholdPct = 70) {
-    const unitMap = /* @__PURE__ */ new Map();
-    const perQuestion = questions.map((q) => {
-      const answer = answers[q.id];
-      const correct2 = gradeQuestion(q, answer);
-      const u = unitMap.get(q.unitTitle) || { unitTitle: q.unitTitle, correct: 0, total: 0 };
-      u.total += 1;
-      if (correct2) u.correct += 1;
-      unitMap.set(q.unitTitle, u);
-      return { question: q, answer, correct: correct2 };
-    });
-    const correct = perQuestion.filter((r) => r.correct).length;
-    const total = questions.length;
-    const pct = total > 0 ? Math.round(correct / total * 100) : 0;
-    const byUnit = Array.from(unitMap.values()).map((u) => ({ ...u, pct: u.total > 0 ? Math.round(u.correct / u.total * 100) : 0 })).sort((a2, b) => a2.pct - b.pct);
-    return {
-      correct,
-      total,
-      pct,
-      passed: pct >= passThresholdPct,
-      perQuestion,
-      byUnit
-    };
-  }
-
   // plugins/study/src/sessionViews.ts
+  function speakTextOffline(text3) {
+    try {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+      window.speechSynthesis.cancel();
+      const cleaned = text3.replace(/[`*_#[\]()]/g, " ").replace(/\s+/g, " ").trim();
+      if (!cleaned) return;
+      const utt = new SpeechSynthesisUtterance(cleaned);
+      utt.rate = 1;
+      window.speechSynthesis.speak(utt);
+    } catch {
+    }
+  }
   function createInitialAnswer(q) {
+    if (q.type === "multi_mcq") {
+      return { kind: "multi_option", indices: [] };
+    }
+    if (q.type === "short_answer") {
+      return { kind: "short_answer", text: "" };
+    }
+    if (q.type === "numeric") {
+      return { kind: "numeric", raw: "" };
+    }
     if (q.type === "cloze") {
       const p = q.payload;
       return { kind: "cloze", slots: p.blanks.map(() => null), bank: shuffle(p.word_bank) };
@@ -29634,7 +31838,24 @@ Please report this to https://github.com/markedjs/marked.`;
       return { kind: "order", selected: [], pool };
     }
     if (q.type === "spot_bug") {
-      return { kind: "spot_bug", line: null, reason: null };
+      return { kind: "spot_bug", line: null, lines: [], reason: null };
+    }
+    if (q.type === "parsons") {
+      const p = q.payload;
+      const pool = shuffle([
+        ...p.lines.map((l) => ({ text: l.text, isDistractor: false })),
+        ...(p.distractors || []).map((d) => ({ text: d, isDistractor: true }))
+      ]);
+      return { kind: "parsons", selected: [], pool };
+    }
+    if (q.type === "trace_table") {
+      return { kind: "trace_table", cells: {} };
+    }
+    if (q.type === "classify") {
+      return { kind: "classify", placements: {} };
+    }
+    if (q.type === "complexity") {
+      return { kind: "complexity", time_worst: "", space: "", time_best: "", time_avg: "" };
     }
     return void 0;
   }
@@ -29642,11 +31863,19 @@ Please report this to https://github.com/markedjs/marked.`;
     const rich = (md, inline = true) => renderRichHtml(md, { inline, glossary });
     const payload = q.payload;
     let html2 = `<div class="study-q-prompt">${rich(payload.prompt || "", false)}</div>`;
-    if ((q.type === "mcq" || q.type === "predict_output" || q.type === "true_false") && payload.code) {
+    if ((q.type === "mcq" || q.type === "multi_mcq" || q.type === "predict_output" || q.type === "true_false" || q.type === "short_answer" || q.type === "numeric" || q.type === "complexity") && payload.code) {
       const lang = payload.code_lang || "";
       html2 += `<div class="study-code-block">${lang ? `<div class="study-code-lang">${escapeHtml(lang)}</div>` : ""}<pre><code class="hljs">${highlightCode(payload.code, lang)}</code></pre></div>`;
     }
-    if (q.type === "mcq" || q.type === "predict_output") {
+    if (q.type === "code_review") {
+      const p = q.payload;
+      const diffLines = p.diff.split("\n");
+      html2 += `<div class="study-diff-block">${diffLines.map((line) => {
+        const cls = line.startsWith("+") ? "is-add" : line.startsWith("-") ? "is-del" : "is-ctx";
+        return `<div class="study-diff-line ${cls}"><code>${escapeHtml(line || " ")}</code></div>`;
+      }).join("")}</div>`;
+    }
+    if (q.type === "mcq" || q.type === "predict_output" || q.type === "code_review") {
       const p = q.payload;
       const picked = ans?.kind === "option" ? ans.index : -1;
       html2 += `<div class="study-options-list">`;
@@ -29663,6 +31892,43 @@ Please report this to https://github.com/markedjs/marked.`;
       </button>`;
       });
       html2 += `</div>`;
+    } else if (q.type === "multi_mcq") {
+      const p = q.payload;
+      const picked = new Set(ans?.kind === "multi_option" ? ans.indices : []);
+      const correctSet = new Set(p.correct_indices);
+      html2 += `<div class="study-match-hint taro-muted">Select all options that apply (${p.correct_indices.length} correct).</div>`;
+      html2 += `<div class="study-options-list">`;
+      p.options.forEach((opt, idx) => {
+        let cls = "study-opt-btn";
+        if (picked.has(idx)) cls += " is-selected";
+        if (opts.showTruth) {
+          if (correctSet.has(idx)) cls += " is-correct";
+          else if (picked.has(idx) && !correctSet.has(idx)) cls += " is-wrong";
+        }
+        html2 += `<button type="button" class="${cls}" data-multi-idx="${idx}" ${opts.locked ? "disabled" : ""}>
+        <span class="study-opt-key">${picked.has(idx) ? "✓" : idx + 1}</span>
+        <span class="study-opt-text">${rich(opt, true)}</span>
+      </button>`;
+      });
+      html2 += `</div>`;
+    } else if (q.type === "short_answer") {
+      const p = q.payload;
+      const val = ans?.kind === "short_answer" ? ans.text : "";
+      html2 += `<div class="study-short-wrap">
+      <input type="text" class="taro-input study-short-input" placeholder="${escapeHtml(p.placeholder || "Type your answer...")}" value="${escapeHtml(val)}" data-short-inp ${opts.locked ? "disabled" : ""} />
+      ${opts.showTruth ? `<div class="taro-muted" style="font-size:12px;margin-top:6px">Accepted: <code>${escapeHtml(p.answers.join(" / "))}</code></div>` : ""}
+    </div>`;
+    } else if (q.type === "numeric") {
+      const p = q.payload;
+      const val = ans?.kind === "numeric" ? ans.raw : "";
+      html2 += `<div class="study-numeric-wrap">
+      <input type="text" inputmode="decimal" class="taro-input study-short-input" placeholder="Enter a number..." value="${escapeHtml(val)}" data-num-inp ${opts.locked ? "disabled" : ""} />
+      ${p.unit ? `<span class="study-pill">${escapeHtml(p.unit)}</span>` : ""}
+    </div>`;
+      if (opts.showTruth) {
+        const tol = typeof p.tolerance === "number" && p.tolerance > 0 ? ` (±${p.tolerance})` : typeof p.tolerance_pct === "number" && p.tolerance_pct > 0 ? ` (±${p.tolerance_pct}%)` : "";
+        html2 += `<div class="taro-muted" style="font-size:12px;margin-top:6px">Expected: <strong>${p.expected}${p.unit ? ` ${escapeHtml(p.unit)}` : ""}</strong>${tol}</div>`;
+      }
     } else if (q.type === "true_false") {
       const p = q.payload;
       const picked = ans?.kind === "bool" ? ans.value : null;
@@ -29786,17 +32052,24 @@ Please report this to https://github.com/markedjs/marked.`;
       html2 += `</div>`;
     } else if (q.type === "spot_bug") {
       const p = q.payload;
-      const state = ans?.kind === "spot_bug" ? ans : { kind: "spot_bug", line: null, reason: null };
+      const expectedLines = getExpectedBuggyLines(p);
+      const isMulti = expectedLines.length > 1;
+      const expectedSet = new Set(expectedLines);
+      const state = ans?.kind === "spot_bug" ? ans : { kind: "spot_bug", line: null, lines: [], reason: null };
+      const pickedSet = new Set(isMulti ? state.lines || [] : state.line !== null ? [state.line] : []);
       const lines = p.code.split("\n");
       const lang = p.code_lang || "";
+      if (isMulti) {
+        html2 += `<div class="study-match-hint taro-muted">Select all ${expectedLines.length} buggy lines (${pickedSet.size}/${expectedLines.length} selected).</div>`;
+      }
       html2 += `<div class="study-spot-code">`;
       lines.forEach((lineText, idx) => {
         const lineNo = idx + 1;
         let cls = "study-code-line-btn";
-        if (state.line === lineNo) cls += " is-selected";
+        if (pickedSet.has(lineNo)) cls += " is-selected";
         if (opts.showTruth) {
-          if (lineNo === p.buggy_line) cls += " is-correct";
-          else if (state.line === lineNo && lineNo !== p.buggy_line) cls += " is-wrong";
+          if (expectedSet.has(lineNo)) cls += " is-correct";
+          else if (pickedSet.has(lineNo) && !expectedSet.has(lineNo)) cls += " is-wrong";
         }
         html2 += `<button type="button" class="${cls}" data-bug-line="${lineNo}" ${opts.locked ? "disabled" : ""}>
         <span class="study-line-no">${lineNo}</span>
@@ -29804,6 +32077,9 @@ Please report this to https://github.com/markedjs/marked.`;
       </button>`;
       });
       html2 += `</div>`;
+      if (opts.showTruth && p.fixed_line) {
+        html2 += `<div class="study-valid-box" style="margin-top:8px"><strong>Fixed line:</strong> <code>${escapeHtml(p.fixed_line)}</code></div>`;
+      }
       if (Array.isArray(p.reasons) && p.reasons.length >= 2 && typeof p.correct_reason_index === "number") {
         html2 += `<div class="study-reason-heading">Why is that line buggy?</div><div class="study-options-list">`;
         p.reasons.forEach((reasonText, rIdx) => {
@@ -29820,6 +32096,135 @@ Please report this to https://github.com/markedjs/marked.`;
         });
         html2 += `</div>`;
       }
+    } else if (q.type === "parsons") {
+      const p = q.payload;
+      const state = ans?.kind === "parsons" ? ans : { kind: "parsons", selected: [], pool: p.lines.map((l) => ({ text: l.text })) };
+      const usedSet = new Set(state.selected.map((s) => s.poolIdx));
+      const lang = p.code_lang || "";
+      html2 += `<div class="study-order-zone">
+      <div class="study-order-label taro-muted">Your code (${state.selected.length}/${p.lines.length} lines)${p.distractors?.length ? " · Leave distractors unused" : ""}</div>`;
+      if (state.selected.length === 0) {
+        html2 += `<div class="study-order-empty taro-muted">Tap code lines below in order, then adjust indentation with ← / →.</div>`;
+      } else {
+        html2 += `<div class="study-order-list">`;
+        state.selected.forEach((sel, pos) => {
+          const text3 = state.pool[sel.poolIdx]?.text || "";
+          const exp = p.lines[pos];
+          let cls = "study-parsons-row is-picked";
+          if (opts.showTruth && exp) {
+            cls += text3 === exp.text && sel.indent === exp.indent ? " is-correct" : " is-wrong";
+          }
+          html2 += `<div class="${cls}">
+          <div class="study-parsons-code" style="padding-left:${sel.indent * 18}px">
+            <code class="hljs">${highlightCode(text3, lang)}</code>
+          </div>
+          <div class="study-parsons-ctrls">
+            <button type="button" class="taro-btn" data-parsons-indent="${pos}|-1" ${opts.locked || sel.indent <= 0 ? "disabled" : ""} title="Outdent">←</button>
+            <button type="button" class="taro-btn" data-parsons-indent="${pos}|1" ${opts.locked || sel.indent >= 4 ? "disabled" : ""} title="Indent">→</button>
+            <button type="button" class="taro-btn" data-parsons-rm="${pos}" ${opts.locked ? "disabled" : ""} title="Remove line">×</button>
+          </div>
+        </div>`;
+        });
+        html2 += `</div>`;
+      }
+      html2 += `</div><div class="study-order-pool">`;
+      state.pool.forEach((entry, poolIdx) => {
+        if (usedSet.has(poolIdx)) return;
+        html2 += `<button type="button" class="study-order-item" data-parsons-add="${poolIdx}" ${opts.locked ? "disabled" : ""}>
+        <code class="hljs">${highlightCode(entry.text, lang)}</code>
+      </button>`;
+      });
+      html2 += `</div>`;
+    } else if (q.type === "trace_table") {
+      const p = q.payload;
+      const state = ans?.kind === "trace_table" ? ans : { kind: "trace_table", cells: {} };
+      const lang = p.code_lang || "";
+      html2 += `<div class="study-code-block">${lang ? `<div class="study-code-lang">${escapeHtml(lang)}</div>` : ""}<pre><code class="hljs">${highlightCode(p.code, lang)}</code></pre></div>`;
+      html2 += `<div class="study-glossary-table-wrap"><table class="study-trace-table">
+      <thead><tr><th>Step</th>${p.columns.map((c2) => `<th><code>${escapeHtml(c2)}</code></th>`).join("")}</tr></thead>
+      <tbody>
+        ${p.rows.map((row, rIdx) => {
+        const given = new Set(row.given || []);
+        return `<tr>
+              <td class="study-trace-lbl">${escapeHtml(row.label)}</td>
+              ${p.columns.map((col) => {
+          const key = `${rIdx}|${col}`;
+          if (given.has(col)) {
+            return `<td class="study-trace-given"><code>${escapeHtml(row.cells[col] ?? "")}</code></td>`;
+          }
+          const val = state.cells[key] ?? "";
+          const expected = row.cells[col] ?? "";
+          const ok = val.trim().toLowerCase() === expected.trim().toLowerCase();
+          const cls = opts.showTruth ? ok ? " is-correct" : " is-wrong" : "";
+          return `<td><input type="text" class="taro-input study-trace-inp${cls}" value="${escapeHtml(val)}" data-trace-cell="${escapeHtml(key)}" ${opts.locked ? "disabled" : ""} />${opts.showTruth && !ok ? `<div class="study-trace-ans">${escapeHtml(expected)}</div>` : ""}</td>`;
+        }).join("")}
+            </tr>`;
+      }).join("")}
+      </tbody>
+    </table></div>`;
+    } else if (q.type === "classify") {
+      const p = q.payload;
+      const state = ans?.kind === "classify" ? ans : { kind: "classify", placements: {} };
+      const activeItem = container.__classifyActiveItem ?? null;
+      const bucketColors = ["#8A52F7", "#2E97F5", "#1FBB74", "#FFB700", "#FF4785", "#FA5130"];
+      html2 += `<div class="study-match-hint taro-muted">Tap an item below, then tap the category bucket it belongs to.</div>`;
+      html2 += `<div class="study-classify-buckets">`;
+      p.buckets.forEach((bName, bIdx) => {
+        const bCol = bucketColors[bIdx % bucketColors.length];
+        const placedIndices = p.items.map((_2, idx) => idx).filter((idx) => state.placements[idx] === bIdx);
+        html2 += `<div class="study-classify-bucket" style="border-top:3px solid ${bCol}" data-classify-bucket="${bIdx}">
+        <div class="study-classify-bucket-head">${escapeHtml(bName)} (${placedIndices.length})</div>
+        <div class="study-classify-bucket-items">
+          ${placedIndices.map((idx) => {
+          const it2 = p.items[idx];
+          let cls = "study-chip-btn is-placed";
+          if (opts.showTruth) cls += it2.bucket === bIdx ? " is-correct" : " is-wrong";
+          return `<button type="button" class="${cls}" data-classify-unplace="${idx}" ${opts.locked ? "disabled" : ""}>${escapeHtml(it2.text)}</button>`;
+        }).join("")}
+        </div>
+      </div>`;
+      });
+      html2 += `</div><div class="study-classify-pool">`;
+      p.items.forEach((it2, idx) => {
+        if (state.placements[idx] !== void 0) return;
+        html2 += `<button type="button" class="study-chip-btn${activeItem === idx ? " is-selected" : ""}" data-classify-item="${idx}" ${opts.locked ? "disabled" : ""}>
+        ${escapeHtml(it2.text)}${it2.code ? ` <code>${escapeHtml(it2.code)}</code>` : ""}
+      </button>`;
+      });
+      html2 += `</div>`;
+    } else if (q.type === "complexity") {
+      const p = q.payload;
+      const state = ans?.kind === "complexity" ? ans : { kind: "complexity", time_worst: "", space: "", time_best: "", time_avg: "" };
+      const choices = Array.from(
+        /* @__PURE__ */ new Set([
+          ...p.choices || STANDARD_BIG_O_CHOICES,
+          p.time_worst,
+          p.space,
+          ...p.time_best ? [p.time_best] : [],
+          ...p.time_avg ? [p.time_avg] : []
+        ])
+      );
+      const renderRow = (field, label, expected) => {
+        const picked = state[field] || "";
+        return `<div class="study-complexity-group">
+        <div class="study-section-label">${label}</div>
+        <div class="study-word-bank">
+          ${choices.map((ch2) => {
+          let cls = "study-chip-btn";
+          if (picked === ch2) cls += " is-selected";
+          if (opts.showTruth) {
+            if (ch2 === expected) cls += " is-correct";
+            else if (picked === ch2 && ch2 !== expected) cls += " is-wrong";
+          }
+          return `<button type="button" class="${cls}" data-cplx="${field}|${escapeHtml(ch2)}" ${opts.locked ? "disabled" : ""}>${escapeHtml(ch2)}</button>`;
+        }).join("")}
+        </div>
+      </div>`;
+      };
+      if (p.time_best) html2 += renderRow("time_best", "Best-case time", p.time_best);
+      if (p.time_avg) html2 += renderRow("time_avg", "Average-case time", p.time_avg);
+      html2 += renderRow("time_worst", "Worst-case time", p.time_worst);
+      html2 += renderRow("space", "Auxiliary space", p.space);
     }
     container.innerHTML = html2;
     if (opts.locked) return;
@@ -29914,24 +32319,128 @@ Please report this to https://github.com/markedjs/marked.`;
     });
     container.querySelectorAll("[data-bug-line]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const cur = ans?.kind === "spot_bug" ? ans : { kind: "spot_bug", line: null, reason: null };
+        const p = q.payload;
+        const expected = getExpectedBuggyLines(p);
+        const cur = ans?.kind === "spot_bug" ? ans : { kind: "spot_bug", line: null, lines: [], reason: null };
+        const lineNo = Number(btn.dataset.bugLine);
         soundEngine.playSelect();
-        opts.onChange({ ...cur, line: Number(btn.dataset.bugLine) });
+        if (expected.length > 1) {
+          const set = new Set(cur.lines || []);
+          if (set.has(lineNo)) set.delete(lineNo);
+          else set.add(lineNo);
+          const arr = Array.from(set).sort((a2, b) => a2 - b);
+          opts.onChange({ ...cur, line: arr[0] ?? null, lines: arr });
+        } else {
+          opts.onChange({ ...cur, line: lineNo, lines: [lineNo] });
+        }
       });
     });
     container.querySelectorAll("[data-bug-reason]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const cur = ans?.kind === "spot_bug" ? ans : { kind: "spot_bug", line: null, reason: null };
+        const cur = ans?.kind === "spot_bug" ? ans : { kind: "spot_bug", line: null, lines: [], reason: null };
         soundEngine.playSelect();
         opts.onChange({ ...cur, reason: Number(btn.dataset.bugReason) });
       });
     });
+    container.querySelectorAll("[data-multi-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cur = ans?.kind === "multi_option" ? ans.indices : [];
+        const idx = Number(btn.dataset.multiIdx);
+        const set = new Set(cur);
+        if (set.has(idx)) set.delete(idx);
+        else set.add(idx);
+        soundEngine.playSelect();
+        opts.onChange({ kind: "multi_option", indices: Array.from(set).sort((a2, b) => a2 - b) });
+      });
+    });
+    container.querySelector("[data-short-inp]")?.addEventListener("input", (e) => {
+      opts.onChange({ kind: "short_answer", text: e.target.value });
+    });
+    container.querySelector("[data-num-inp]")?.addEventListener("input", (e) => {
+      opts.onChange({ kind: "numeric", raw: e.target.value });
+    });
+    container.querySelectorAll("[data-parsons-add]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (ans?.kind !== "parsons") return;
+        soundEngine.playSelect();
+        const poolIdx = Number(btn.dataset.parsonsAdd);
+        opts.onChange({ ...ans, selected: [...ans.selected, { poolIdx, indent: 0 }] });
+      });
+    });
+    container.querySelectorAll("[data-parsons-rm]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (ans?.kind !== "parsons") return;
+        const pos = Number(btn.dataset.parsonsRm);
+        const next = [...ans.selected];
+        next.splice(pos, 1);
+        opts.onChange({ ...ans, selected: next });
+      });
+    });
+    container.querySelectorAll("[data-parsons-indent]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (ans?.kind !== "parsons") return;
+        const [posStr, deltaStr] = (btn.dataset.parsonsIndent || "").split("|");
+        const pos = Number(posStr);
+        const delta = Number(deltaStr);
+        const next = ans.selected.map(
+          (s, i2) => i2 === pos ? { ...s, indent: Math.max(0, Math.min(4, s.indent + delta)) } : s
+        );
+        soundEngine.playSelect();
+        opts.onChange({ ...ans, selected: next });
+      });
+    });
+    container.querySelectorAll("[data-trace-cell]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const cur = ans?.kind === "trace_table" ? ans.cells : {};
+        const key = inp.dataset.traceCell || "";
+        opts.onChange({ kind: "trace_table", cells: { ...cur, [key]: inp.value } });
+      });
+    });
+    container.querySelectorAll("[data-classify-item]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.classifyItem);
+        soundEngine.playSelect();
+        container.__classifyActiveItem = container.__classifyActiveItem === idx ? null : idx;
+        renderQuestionInteractive(container, q, ans, glossary, opts);
+      });
+    });
+    container.querySelectorAll("[data-classify-bucket]").forEach((bEl) => {
+      bEl.addEventListener("click", (e) => {
+        if (e.target?.closest?.("[data-classify-unplace]")) return;
+        const activeItem = container.__classifyActiveItem ?? null;
+        if (activeItem === null) return;
+        const bIdx = Number(bEl.dataset.classifyBucket);
+        const cur = ans?.kind === "classify" ? ans.placements : {};
+        soundEngine.playSelect();
+        container.__classifyActiveItem = null;
+        opts.onChange({ kind: "classify", placements: { ...cur, [activeItem]: bIdx } });
+      });
+    });
+    container.querySelectorAll("[data-classify-unplace]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const idx = Number(btn.dataset.classifyUnplace);
+        const cur = ans?.kind === "classify" ? { ...ans.placements } : {};
+        delete cur[idx];
+        opts.onChange({ kind: "classify", placements: cur });
+      });
+    });
+    container.querySelectorAll("[data-cplx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [field, val] = (btn.dataset.cplx || "").split("|");
+        const cur = ans?.kind === "complexity" ? ans : { kind: "complexity", time_worst: "", space: "", time_best: "", time_avg: "" };
+        soundEngine.playSelect();
+        opts.onChange({ ...cur, [field]: val });
+      });
+    });
   }
-  function renderBookmarkAndNoteStrip(itemId, itemType, progressMap, onUpdate, rerender) {
+  function renderBookmarkAndNoteStrip(itemId, itemType, progressMap, onUpdate, rerender, speakSource) {
     const wrap = document.createElement("div");
     wrap.className = "study-item-meta-strip";
     const prog = progressMap[itemId];
     const isStarred = Boolean(prog?.bookmarked);
+    const isSuspended = Boolean(prog?.suspended);
+    const isLeech = isItemLeech(prog);
     const note = prog?.user_note || "";
     let editingNote = false;
     const paint = () => {
@@ -29941,12 +32450,18 @@ Please report this to https://github.com/markedjs/marked.`;
           ${isStarred ? "★ Starred" : "☆ Star"}
         </button>
         <button type="button" class="study-ghost-btn" data-toggle-note>
-          ${note ? "Edit personal note" : "+ Personal note"}
+          ${note ? "Edit note" : "+ Note"}
         </button>
+        ${speakSource ? `<button type="button" class="study-ghost-btn" data-speak title="Read aloud (offline TTS)">Read aloud</button>` : ""}
+        <button type="button" class="study-ghost-btn" data-bury title="Skip this item until tomorrow">Bury</button>
+        <button type="button" class="study-ghost-btn${isSuspended ? " is-starred" : ""}" data-suspend title="Exclude from reviews until unsuspended">
+          ${isSuspended ? "Unsuspend" : "Suspend"}
+        </button>
+        ${isLeech ? `<span class="study-badge is-danger" title="Missed 4+ times: consider adding a mnemonic note or editing this item">Leech</span>` : ""}
       </div>
       ${!editingNote && note ? `<div class="study-personal-note-preview">${escapeHtml(note)}</div>` : ""}
       ${editingNote ? `<div class="study-note-editor">
-              <textarea class="taro-input study-note-textarea" rows="2" placeholder="Private note visible only to you...">${escapeHtml(note)}</textarea>
+              <textarea class="taro-input study-note-textarea" rows="2" placeholder="Private note or mnemonic visible only to you...">${escapeHtml(note)}</textarea>
               <div class="study-row-end">
                 <button type="button" class="taro-btn" data-cancel-note>Cancel</button>
                 <button type="button" class="taro-btn taro-btn-primary" data-save-note>Save note</button>
@@ -29956,6 +32471,20 @@ Please report this to https://github.com/markedjs/marked.`;
       wrap.querySelector("[data-star]")?.addEventListener("click", async () => {
         const next = !Boolean(progressMap[itemId]?.bookmarked);
         await onUpdate(itemId, itemType, { bookmarked: next });
+        rerender();
+      });
+      wrap.querySelector("[data-speak]")?.addEventListener("click", () => {
+        if (speakSource) speakTextOffline(speakSource);
+      });
+      wrap.querySelector("[data-bury]")?.addEventListener("click", async () => {
+        const tomorrow = /* @__PURE__ */ new Date();
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        await onUpdate(itemId, itemType, { buried_until: getTodayLocalDateStr(tomorrow) });
+        rerender();
+      });
+      wrap.querySelector("[data-suspend]")?.addEventListener("click", async () => {
+        const next = !Boolean(progressMap[itemId]?.suspended);
+        await onUpdate(itemId, itemType, { suspended: next });
         rerender();
       });
       wrap.querySelector("[data-toggle-note]")?.addEventListener("click", () => {
@@ -30003,6 +32532,9 @@ Please report this to https://github.com/markedjs/marked.`;
       lessonNotesById,
       mod,
       profileBefore,
+      canEdit,
+      blitzSeconds,
+      learnMode,
       nextLessonHint,
       masteryChallenge,
       masteryChallengeHint,
@@ -30022,8 +32554,13 @@ Please report this to https://github.com/markedjs/marked.`;
     let isCorrect = false;
     let wasUnsure = false;
     let markedGuess = false;
+    let markedEasy = false;
+    let overriddenCorrect = false;
     let showHint = false;
     let showNotes = false;
+    let showFollowupAnswer = false;
+    let revealedSolutionSteps = 0;
+    let zenMode = false;
     let combo = 0;
     let maxCombo = 0;
     let totalXp = 0;
@@ -30034,9 +32571,107 @@ Please report this to https://github.com/markedjs/marked.`;
     let challengePassed = false;
     let progressUpdates = {};
     let missedQuestions = [];
+    const requeuedIds = /* @__PURE__ */ new Set();
+    const questionOutcomes = [];
     let lessonStats = {};
     let tierUps = [];
     let cancelCountUp = null;
+    let prevStateBeforeCheck = null;
+    let blitzLeft = typeof blitzSeconds === "number" && blitzSeconds > 0 ? blitzSeconds : 0;
+    let blitzTimerId = null;
+    let focusRunning = false;
+    let focusSec = 0;
+    let focusTimerId = null;
+    let loggedFocusMins = 0;
+    const stopTimers = () => {
+      if (blitzTimerId !== null) {
+        window.clearInterval(blitzTimerId);
+        blitzTimerId = null;
+      }
+      if (focusTimerId !== null) {
+        window.clearInterval(focusTimerId);
+        focusTimerId = null;
+      }
+      const mins = Math.floor(focusSec / 60) - loggedFocusMins;
+      if (mins > 0 && callbacks.onLogStudyMinutes) {
+        loggedFocusMins += mins;
+        void callbacks.onLogStudyMinutes(mins);
+      }
+    };
+    const toggleFocusTimer = () => {
+      if (focusRunning) {
+        focusRunning = false;
+        if (focusTimerId !== null) {
+          window.clearInterval(focusTimerId);
+          focusTimerId = null;
+        }
+        render3();
+        return;
+      }
+      focusRunning = true;
+      focusTimerId = window.setInterval(() => {
+        focusSec += 1;
+        const el = root.querySelector("[data-focus-pill]");
+        if (el) el.textContent = `⏱ ${formatSeconds(focusSec)}`;
+        if (focusSec > 0 && focusSec % 1500 === 0) {
+          soundEngine.playTierUp();
+        }
+      }, 1e3);
+      render3();
+    };
+    const finishSession = async () => {
+      if (finished) return;
+      stopTimers();
+      finished = true;
+      const answeredTotal = Math.max(1, questionOutcomes.length || activeQuestions.length);
+      const accuracy = questionOutcomes.length > 0 ? Math.round(correctCount / answeredTotal * 100) : 0;
+      const perfect = correctCount === answeredTotal && answeredTotal > 0 && missedQuestions.length === 0;
+      if (masteryChallenge) {
+        challengePassed = accuracy >= masteryChallenge.passPct && activeQuestions.length > 0;
+        if (challengePassed) {
+          const promoted = buildMasteryPromotionBatch(
+            masteryChallenge.targetLessons,
+            { ...progressMap, ...progressUpdates }
+          );
+          progressUpdates = { ...progressUpdates, ...promoted };
+          totalXp += 40;
+        }
+      }
+      await callbacks.onRecordReview({
+        progressUpdates,
+        xpEarned: totalXp,
+        answeredCount: questionOutcomes.length || activeQuestions.length,
+        correctCount,
+        sessionCompleted: true,
+        maxCombo,
+        questionOutcomes
+      });
+      const mergedAfter = { ...progressMap, ...progressUpdates };
+      tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
+      const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
+      const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
+      if (challengePassed || levelAfter > levelBefore) {
+        soundEngine.playLevelUp();
+        celebrate.levelUp();
+      } else {
+        soundEngine.playSessionComplete(perfect);
+        celebrate.session(perfect);
+      }
+      if (tierUps.length > 0) {
+        window.setTimeout(() => soundEngine.playTierUp(), 900);
+      }
+      render3();
+    };
+    if (blitzLeft > 0) {
+      blitzTimerId = window.setInterval(() => {
+        blitzLeft -= 1;
+        const el = root.querySelector("[data-blitz-timer]");
+        if (el) el.textContent = `⚡ ${formatSeconds(blitzLeft)}`;
+        if (blitzLeft <= 0) {
+          void finishSession();
+        }
+      }, 1e3);
+    }
     const startRetryMissed = () => {
       if (missedQuestions.length === 0) return;
       if (cancelCountUp) {
@@ -30071,43 +32706,7 @@ Please report this to https://github.com/markedjs/marked.`;
     };
     const advance = async () => {
       if (idx + 1 >= activeQuestions.length) {
-        finished = true;
-        const accuracy = activeQuestions.length > 0 ? Math.round(correctCount / activeQuestions.length * 100) : 0;
-        const perfect = correctCount === activeQuestions.length && activeQuestions.length > 0;
-        if (masteryChallenge) {
-          challengePassed = accuracy >= masteryChallenge.passPct && activeQuestions.length > 0;
-          if (challengePassed) {
-            const promoted = buildMasteryPromotionBatch(
-              masteryChallenge.targetLessons,
-              { ...progressMap, ...progressUpdates }
-            );
-            progressUpdates = { ...progressUpdates, ...promoted };
-            totalXp += 40;
-          }
-        }
-        await callbacks.onRecordReview({
-          progressUpdates,
-          xpEarned: totalXp,
-          answeredCount: activeQuestions.length,
-          correctCount,
-          sessionCompleted: true,
-          maxCombo
-        });
-        const mergedAfter = { ...progressMap, ...progressUpdates };
-        tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
-        const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
-        const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
-        if (challengePassed || levelAfter > levelBefore) {
-          soundEngine.playLevelUp();
-          celebrate.levelUp();
-        } else {
-          soundEngine.playSessionComplete(perfect);
-          celebrate.session(perfect);
-        }
-        if (tierUps.length > 0) {
-          window.setTimeout(() => soundEngine.playTierUp(), 900);
-        }
-        render3();
+        await finishSession();
         return;
       }
       idx += 1;
@@ -30116,15 +32715,29 @@ Please report this to https://github.com/markedjs/marked.`;
       isCorrect = false;
       wasUnsure = false;
       markedGuess = false;
+      markedEasy = false;
+      overriddenCorrect = false;
       showHint = false;
       showNotes = false;
+      showFollowupAnswer = false;
+      revealedSolutionSteps = 0;
       lastEarnedXp = 0;
       justShined = false;
+      prevStateBeforeCheck = null;
       render3();
     };
     const handleCheck = (unsure = false) => {
       const q = activeQuestions[idx];
       if (!q || checked) return;
+      prevStateBeforeCheck = {
+        prevProg: progressUpdates[q.id],
+        combo,
+        maxCombo,
+        totalXp,
+        correctCount,
+        missedLen: missedQuestions.length,
+        outcomesLen: questionOutcomes.length
+      };
       checked = true;
       wasUnsure = unsure;
       isCorrect = unsure ? false : gradeQuestion(q, currentAnswer);
@@ -30140,6 +32753,7 @@ Please report this to https://github.com/markedjs/marked.`;
           resolveQuestionMasteryOptions(q, mod)
         );
       }
+      questionOutcomes.push({ type: q.type, tags: q.tags || [], correct: isCorrect });
       const ls = lessonStats[q.lesson_id] || {
         lessonId: q.lesson_id,
         lessonTitle: q.lessonTitle,
@@ -30171,13 +32785,82 @@ Please report this to https://github.com/markedjs/marked.`;
         lastEarnedXp = 0;
         justShined = false;
         missedQuestions.push(q);
+        if (!masteryChallenge && !blitzSeconds && (learnMode || !requeuedIds.has(q.id))) {
+          requeuedIds.add(q.id);
+          activeQuestions.push(q);
+        }
         if (unsure) soundEngine.playUnsure();
         else soundEngine.playWrong();
       }
       render3();
-      if (isCorrect && lastEarnedXp > 0) {
+      if (isCorrect && lastEarnedXp > 0 && !zenMode) {
         showFloatingXp(root.querySelector("[data-xp-pill]"), lastEarnedXp);
       }
+    };
+    const handleUndoCheck = () => {
+      const q = activeQuestions[idx];
+      if (!q || !checked || !prevStateBeforeCheck) return;
+      if (prevStateBeforeCheck.prevProg === void 0) delete progressUpdates[q.id];
+      else progressUpdates[q.id] = prevStateBeforeCheck.prevProg;
+      combo = prevStateBeforeCheck.combo;
+      maxCombo = prevStateBeforeCheck.maxCombo;
+      totalXp = prevStateBeforeCheck.totalXp;
+      correctCount = prevStateBeforeCheck.correctCount;
+      missedQuestions.length = prevStateBeforeCheck.missedLen;
+      questionOutcomes.length = prevStateBeforeCheck.outcomesLen;
+      if (!isCorrect && activeQuestions.length > idx + 1 && activeQuestions[activeQuestions.length - 1]?.id === q.id) {
+        activeQuestions.pop();
+      }
+      checked = false;
+      isCorrect = false;
+      wasUnsure = false;
+      markedGuess = false;
+      markedEasy = false;
+      overriddenCorrect = false;
+      lastEarnedXp = 0;
+      prevStateBeforeCheck = null;
+      render3();
+    };
+    const handleMarkEasy = () => {
+      const q = activeQuestions[idx];
+      if (!q || !checked || !isCorrect || markedEasy) return;
+      markedEasy = true;
+      markedGuess = false;
+      if (!q.synthesized) {
+        const prev = prevStateBeforeCheck?.prevProg ?? progressMap[q.id];
+        progressUpdates[q.id] = computeSm2Next(
+          prev,
+          q.id,
+          "question",
+          4,
+          /* @__PURE__ */ new Date(),
+          resolveQuestionMasteryOptions(q, mod)
+        );
+      }
+      render3();
+    };
+    const handleOverrideCorrect = () => {
+      const q = activeQuestions[idx];
+      if (!q || !checked || isCorrect || overriddenCorrect) return;
+      overriddenCorrect = true;
+      isCorrect = true;
+      correctCount += 1;
+      combo += 1;
+      if (combo > maxCombo) maxCombo = combo;
+      if (!q.synthesized) {
+        const prev = prevStateBeforeCheck?.prevProg ?? progressMap[q.id];
+        progressUpdates[q.id] = computeSm2Next(
+          prev,
+          q.id,
+          "question",
+          3,
+          /* @__PURE__ */ new Date(),
+          resolveQuestionMasteryOptions(q, mod)
+        );
+      }
+      if (questionOutcomes.length > 0) questionOutcomes[questionOutcomes.length - 1].correct = true;
+      soundEngine.playCorrect(combo);
+      render3();
     };
     const handleMarkGuess = () => {
       const q = activeQuestions[idx];
@@ -30195,6 +32878,11 @@ Please report this to https://github.com/markedjs/marked.`;
       if (finished) return;
       const q = activeQuestions[idx];
       if (!q) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && checked) {
+        e.preventDefault();
+        handleUndoCheck();
+        return;
+      }
       if (!masteryChallenge && (e.key === "n" || e.key === "N")) {
         const notes = lessonNotesById?.[q.lesson_id];
         if (notes && (notes.summary_md?.trim() || (notes.glossary?.length ?? 0) > 0)) {
@@ -30214,12 +32902,25 @@ Please report this to https://github.com/markedjs/marked.`;
         render3();
         return;
       }
-      if (!checked && (q.type === "mcq" || q.type === "predict_output")) {
+      if (!checked && (q.type === "mcq" || q.type === "predict_output" || q.type === "code_review")) {
         const n = Number(e.key);
         const optsLen = q.payload.options.length;
         if (n >= 1 && n <= optsLen) {
           soundEngine.playSelect();
           currentAnswer = { kind: "option", index: n - 1 };
+          render3();
+        }
+      }
+      if (!checked && q.type === "multi_mcq") {
+        const n = Number(e.key);
+        const optsLen = q.payload.options.length;
+        if (n >= 1 && n <= optsLen) {
+          const cur = currentAnswer?.kind === "multi_option" ? currentAnswer.indices : [];
+          const set = new Set(cur);
+          if (set.has(n - 1)) set.delete(n - 1);
+          else set.add(n - 1);
+          soundEngine.playSelect();
+          currentAnswer = { kind: "multi_option", indices: Array.from(set).sort((a2, b) => a2 - b) };
           render3();
         }
       }
@@ -30318,26 +33019,34 @@ Please report this to https://github.com/markedjs/marked.`;
       const mistakesLeft = Math.max(0, maxMistakes - missedQuestions.length);
       const diffLabel = q.difficulty === "easy" ? "Easy" : q.difficulty === "hard" ? "Hard" : "Medium";
       const diffClass = q.difficulty === "easy" ? "is-good" : q.difficulty === "hard" ? "is-warn" : "";
+      const isRetrySlot = requeuedIds.has(q.id) && idx >= opts.questions.length;
+      const solutionSteps = Array.isArray(q.payload.solution_steps) ? q.payload.solution_steps : [];
+      const followupPrompt = q.payload.followup_prompt;
+      const followupAnswer = q.payload.followup_answer;
       root.innerHTML = `
-      <div class="study-session-shell">
+      <div class="study-session-shell${zenMode ? " is-zen" : ""}">
         <div class="study-session-topbar">
           <button type="button" class="taro-btn" data-exit>Close</button>
           <div class="study-progress-track"><div class="study-progress-fill${justShined ? " study-bar-shine" : ""}" style="width:${pct}%"></div></div>
           <div class="study-session-counters">
+            ${blitzLeft > 0 ? `<span class="study-pill is-mastery-pill" data-blitz-timer>⚡ ${formatSeconds(blitzLeft)}</span>` : ""}
             ${masteryChallenge ? `<span class="study-pill is-mastery-pill" title="Score at least ${masteryChallenge.passPct}% to master">Mastery Test · ${mistakesLeft === 0 ? "No mistakes left" : `${mistakesLeft} mistake${mistakesLeft === 1 ? "" : "s"} left`}</span>` : ""}
             ${hasNotes ? `<button type="button" class="taro-btn${showNotes ? " taro-btn-primary" : ""}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>` : ""}
+            <button type="button" class="taro-btn${focusRunning ? " taro-btn-primary" : ""}" data-focus-pill title="Toggle focus timer (logs study minutes)">${focusRunning || focusSec > 0 ? `⏱ ${formatSeconds(focusSec)}` : "⏱"}</button>
+            <button type="button" class="taro-btn${zenMode ? " taro-btn-primary" : ""}" data-toggle-zen title="Toggle distraction-free Zen mode">Zen</button>
             <span class="study-pill">${idx + 1}/${activeQuestions.length}</span>
-            ${combo >= 2 ? `<span class="study-pill is-combo">${combo}x combo</span>` : ""}
-            <span class="study-pill" data-xp-pill>+${totalXp} XP</span>
+            ${!zenMode && combo >= 2 ? `<span class="study-pill is-combo">${combo}x combo</span>` : ""}
+            ${!zenMode ? `<span class="study-pill" data-xp-pill>+${totalXp} XP</span>` : ""}
           </div>
         </div>
         ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ""}
         <div class="study-session-card taro-card">
           <div class="study-q-meta">
-            <span class="study-badge">${escapeHtml(q.type.replace("_", " "))}</span>
+            <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type.replace("_", " "))}</span>
             <span class="study-badge ${diffClass}">${diffLabel}</span>
+            ${isRetrySlot ? `<span class="study-badge is-warn">Retry</span>` : ""}
             <span class="taro-muted">${escapeHtml(q.unitTitle)} / ${escapeHtml(q.lessonTitle)}</span>
-            ${!masteryChallenge && val.label ? `<span class="study-badge is-warn">${escapeHtml(val.label)}</span>` : ""}
+            ${!masteryChallenge && !zenMode && val.label ? `<span class="study-badge is-warn">${escapeHtml(val.label)}</span>` : ""}
           </div>
           <div class="study-q-body"></div>
           ${!masteryChallenge && q.payload.hint && !checked ? `<div class="study-hint-wrap">
@@ -30346,11 +33055,28 @@ Please report this to https://github.com/markedjs/marked.`;
                 </div>` : ""}
           ${checked ? `<div class="study-feedback-box ${isCorrect ? "is-correct study-correct-pop" : "is-wrong"}">
                   <div class="study-feedback-head">
-                    <strong>${isCorrect ? markedGuess ? "Scheduled back in 6 hours" : `Correct (+${lastEarnedXp} XP)` : wasUnsure ? "Revealed (scheduled for review)" : "Not quite"}</strong>
-                    ${isCorrect && !markedGuess && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-guess>That was a guess</button>` : ""}
+                    <strong>${isCorrect ? markedGuess ? "Scheduled back in 6 hours" : markedEasy ? "Marked Too Easy (accelerated mastery)" : overriddenCorrect ? "Accepted as correct" : zenMode ? "Correct" : `Correct (+${lastEarnedXp} XP)` : wasUnsure ? "Revealed (re-queued for review)" : "Not quite"}</strong>
+                    <div class="study-btn-group">
+                      ${isCorrect && !markedEasy && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-mark-easy>Too easy</button>` : ""}
+                      ${isCorrect && !markedGuess && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-guess>That was a guess</button>` : ""}
+                      ${!isCorrect && q.type === "short_answer" && !wasUnsure ? `<button type="button" class="study-ghost-btn" data-override-ok>I was right</button>` : ""}
+                      <button type="button" class="study-ghost-btn" data-undo-check title="Undo (Ctrl+Z)">Undo</button>
+                      ${canEdit && callbacks.onQuickEditQuestion && !q.synthesized ? `<button type="button" class="study-ghost-btn" data-quick-edit>Edit</button>` : ""}
+                    </div>
                   </div>
                   ${!isCorrect ? `<div class="study-feedback-answer"><strong>Answer:</strong> ${escapeHtml(summarizeCorrectAnswer(q))}</div>` : ""}
                   <div class="study-feedback-expl">${renderRichHtml(q.payload.explanation || "", { inline: false, glossary })}</div>
+                  ${solutionSteps.length > 0 ? `<div class="study-steps-box">
+                          <div class="study-steps-head">
+                            <strong>Worked solution (${Math.min(revealedSolutionSteps, solutionSteps.length)}/${solutionSteps.length})</strong>
+                            ${revealedSolutionSteps < solutionSteps.length ? `<button type="button" class="study-ghost-btn" data-reveal-step>Reveal next step</button>` : ""}
+                          </div>
+                          ${revealedSolutionSteps > 0 ? `<ol class="study-steps-list">${solutionSteps.slice(0, revealedSolutionSteps).map((st2) => `<li>${renderRichHtml(st2, { inline: true, glossary })}</li>`).join("")}</ol>` : ""}
+                        </div>` : ""}
+                  ${isCorrect && followupPrompt ? `<div class="study-followup-box">
+                          <div><strong>Go deeper:</strong> ${renderRichHtml(followupPrompt, { inline: true, glossary })}</div>
+                          ${followupAnswer ? showFollowupAnswer ? `<div class="study-followup-ans">${renderRichHtml(followupAnswer, { inline: false, glossary })}</div>` : `<button type="button" class="study-ghost-btn" data-show-followup style="margin-top:4px">Reveal answer</button>` : ""}
+                        </div>` : ""}
                 </div>` : ""}
           <div class="study-meta-mount"></div>
           <div class="study-session-footer">
@@ -30373,10 +33099,25 @@ Please report this to https://github.com/markedjs/marked.`;
       if (!q.synthesized) {
         const metaMount = root.querySelector(".study-meta-mount");
         metaMount.appendChild(
-          renderBookmarkAndNoteStrip(q.id, "question", progressMap, callbacks.onUpdateItemMeta, render3)
+          renderBookmarkAndNoteStrip(
+            q.id,
+            "question",
+            progressMap,
+            callbacks.onUpdateItemMeta,
+            render3,
+            q.payload.prompt
+          )
         );
       }
-      root.querySelector("[data-exit]")?.addEventListener("click", () => callbacks.onClose());
+      root.querySelector("[data-exit]")?.addEventListener("click", () => {
+        stopTimers();
+        callbacks.onClose();
+      });
+      root.querySelector("[data-focus-pill]")?.addEventListener("click", toggleFocusTimer);
+      root.querySelector("[data-toggle-zen]")?.addEventListener("click", () => {
+        zenMode = !zenMode;
+        render3();
+      });
       root.querySelector("[data-toggle-notes]")?.addEventListener("click", () => {
         showNotes = !showNotes;
         render3();
@@ -30392,10 +33133,26 @@ Please report this to https://github.com/markedjs/marked.`;
       root.querySelector("[data-unsure]")?.addEventListener("click", () => handleCheck(true));
       root.querySelector("[data-check]")?.addEventListener("click", () => handleCheck(false));
       root.querySelector("[data-guess]")?.addEventListener("click", () => handleMarkGuess());
+      root.querySelector("[data-mark-easy]")?.addEventListener("click", () => handleMarkEasy());
+      root.querySelector("[data-override-ok]")?.addEventListener("click", () => handleOverrideCorrect());
+      root.querySelector("[data-undo-check]")?.addEventListener("click", () => handleUndoCheck());
+      root.querySelector("[data-quick-edit]")?.addEventListener("click", () => {
+        stopTimers();
+        callbacks.onQuickEditQuestion?.(q.unitId, q.lesson_id);
+      });
+      root.querySelector("[data-reveal-step]")?.addEventListener("click", () => {
+        revealedSolutionSteps += 1;
+        render3();
+      });
+      root.querySelector("[data-show-followup]")?.addEventListener("click", () => {
+        showFollowupAnswer = true;
+        render3();
+      });
       root.querySelector("[data-next]")?.addEventListener("click", () => void advance());
     };
     render3();
     return () => {
+      stopTimers();
       document.removeEventListener("keydown", onKeyDown);
       if (cancelCountUp) cancelCountUp();
     };
@@ -30412,6 +33169,9 @@ Please report this to https://github.com/markedjs/marked.`;
     let flipped = false;
     let showHint = false;
     let showNotes = false;
+    let typeMode = false;
+    let typedAnswer = "";
+    let zenMode = false;
     let totalXp = 0;
     let goodCount = 0;
     let combo = 0;
@@ -30423,6 +33183,7 @@ Please report this to https://github.com/markedjs/marked.`;
     let tierUps = [];
     let cancelCountUp = null;
     let swipeLocked = false;
+    let lastCardUndo = null;
     const startRetryAgain = () => {
       if (againCards.length === 0) return;
       if (cancelCountUp) {
@@ -30460,6 +33221,16 @@ Please report this to https://github.com/markedjs/marked.`;
     const rate = async (rating) => {
       const card = activeCards[idx];
       if (!card) return;
+      lastCardUndo = {
+        idx,
+        cardId: card.id,
+        prevProg: progressUpdates[card.id],
+        totalXp,
+        goodCount,
+        combo,
+        maxCombo,
+        againLen: againCards.length
+      };
       const prev = progressUpdates[card.id] ?? progressMap[card.id];
       progressUpdates[card.id] = computeSm2Next(
         prev,
@@ -30528,13 +33299,40 @@ Please report this to https://github.com/markedjs/marked.`;
       flipped = false;
       showHint = false;
       showNotes = false;
+      typedAnswer = "";
       render3();
-      showFloatingXp(root.querySelector("[data-xp-pill]"), xp);
+      if (!zenMode) showFloatingXp(root.querySelector("[data-xp-pill]"), xp);
+    };
+    const undoLastRating = () => {
+      if (!lastCardUndo || finished) return;
+      const u = lastCardUndo;
+      if (u.prevProg === void 0) delete progressUpdates[u.cardId];
+      else progressUpdates[u.cardId] = u.prevProg;
+      idx = u.idx;
+      totalXp = u.totalXp;
+      goodCount = u.goodCount;
+      combo = u.combo;
+      maxCombo = u.maxCombo;
+      againCards.length = u.againLen;
+      flipped = true;
+      lastCardUndo = null;
+      render3();
     };
     const onKeyDown = (e) => {
       const tag = e.target?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (tag === "INPUT" || tag === "TEXTAREA") {
+        if (e.key === "Enter" && !flipped) {
+          e.preventDefault();
+          doFlip();
+        }
+        return;
+      }
       if (finished || swipeLocked) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && lastCardUndo) {
+        e.preventDefault();
+        undoLastRating();
+        return;
+      }
       const card = activeCards[idx];
       if (card && (e.key === "n" || e.key === "N")) {
         const notes = lessonNotesById?.[card.lesson_id];
@@ -30627,16 +33425,24 @@ Please report this to https://github.com/markedjs/marked.`;
       const pct = Math.round((idx + (flipped ? 0.5 : 0)) / Math.max(1, activeCards.length) * 100);
       const currentNotes = lessonNotesById?.[card.lesson_id];
       const hasNotes = Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
+      const cloze = parseFlashcardCloze(card.front);
+      const frontMarkdown = cloze.hasCloze ? cloze.promptHtmlText : card.front;
+      const backMarkdown = cloze.hasCloze ? `${cloze.answerHtmlText}${card.back && card.back.trim() !== cloze.blanks.join(", ") ? `
+
+${card.back}` : ""}` : card.back;
       root.innerHTML = `
-      <div class="study-session-shell">
+      <div class="study-session-shell${zenMode ? " is-zen" : ""}">
         <div class="study-session-topbar">
           <button type="button" class="taro-btn" data-exit>Close</button>
           <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
           <div class="study-session-counters">
+            ${lastCardUndo ? `<button type="button" class="taro-btn" data-fc-undo title="Undo last rating (Ctrl+Z)">Undo</button>` : ""}
+            <button type="button" class="taro-btn${typeMode ? " taro-btn-primary" : ""}" data-fc-type-toggle title="Type your answer before flipping">Type</button>
+            <button type="button" class="taro-btn${zenMode ? " taro-btn-primary" : ""}" data-fc-zen title="Toggle Zen mode">Zen</button>
             ${hasNotes ? `<button type="button" class="taro-btn${showNotes ? " taro-btn-primary" : ""}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>` : ""}
             <span class="study-pill">${idx + 1}/${activeCards.length}</span>
-            ${combo >= 2 ? `<span class="study-pill is-combo">${combo}x</span>` : ""}
-            <span class="study-pill" data-xp-pill>+${totalXp} XP</span>
+            ${!zenMode && combo >= 2 ? `<span class="study-pill is-combo">${combo}x</span>` : ""}
+            ${!zenMode ? `<span class="study-pill" data-xp-pill>+${totalXp} XP</span>` : ""}
           </div>
         </div>
         ${showNotes ? renderNotesDrawerHtml(currentNotes, glossary) : ""}
@@ -30646,13 +33452,16 @@ Please report this to https://github.com/markedjs/marked.`;
           <div class="study-card-inner${flipped ? " is-flipped" : ""}" data-card-inner>
             <div class="study-card-face study-card-front taro-card" data-flip-surface>
               <div class="study-q-meta">
-                <span class="study-badge">Flashcard</span>
+                <span class="study-badge">${cloze.hasCloze ? "Cloze card" : "Flashcard"}</span>
                 <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
               </div>
               <div class="study-card-body-center">
                 <div class="study-card-side-label">Front</div>
-                <div class="study-prose study-card-prose">${renderRichHtml(card.front, { inline: false, glossary })}</div>
+                <div class="study-prose study-card-prose">${renderRichHtml(frontMarkdown, { inline: false, glossary })}</div>
               </div>
+              ${typeMode && !flipped ? `<div style="margin:8px 0">
+                      <input type="text" class="taro-input" placeholder="Type your recall before flipping (Enter to flip)..." value="${escapeHtml(typedAnswer)}" data-fc-typed />
+                    </div>` : ""}
               ${card.hint ? `<div class="study-hint-wrap">
                       <button type="button" class="study-ghost-btn" data-hint>${showHint ? "Hide hint" : "Show hint (H)"}</button>
                       ${showHint ? `<div class="study-hint-box">${renderRichHtml(card.hint, { inline: true, glossary })}</div>` : ""}
@@ -30667,9 +33476,10 @@ Please report this to https://github.com/markedjs/marked.`;
                 <span class="study-badge is-good">Answer</span>
                 <span class="taro-muted">${escapeHtml(card.unitTitle)} / ${escapeHtml(card.lessonTitle)}</span>
               </div>
-              <div class="study-card-front-recap taro-muted">${renderRichHtml(card.front, { inline: true, glossary })}</div>
+              <div class="study-card-front-recap taro-muted">${renderRichHtml(frontMarkdown, { inline: true, glossary })}</div>
+              ${typeMode && typedAnswer.trim() ? `<div class="study-hint-box" style="margin-bottom:8px"><strong>Your answer:</strong> ${escapeHtml(typedAnswer)}</div>` : ""}
               <div class="study-card-body-center">
-                <div class="study-prose study-card-prose">${renderRichHtml(card.back, { inline: false, glossary })}</div>
+                <div class="study-prose study-card-prose">${renderRichHtml(backMarkdown, { inline: false, glossary })}</div>
               </div>
               <div class="study-swipe-hint taro-muted">Swipe: ← Again · ↓ Hard · → Good · ↑ Easy</div>
             </div>
@@ -30686,9 +33496,28 @@ Please report this to https://github.com/markedjs/marked.`;
       </div>
     `;
       root.querySelector(".study-meta-mount")?.appendChild(
-        renderBookmarkAndNoteStrip(card.id, "flashcard", progressMap, callbacks.onUpdateItemMeta, render3)
+        renderBookmarkAndNoteStrip(
+          card.id,
+          "flashcard",
+          progressMap,
+          callbacks.onUpdateItemMeta,
+          render3,
+          flipped ? card.back : card.front
+        )
       );
       root.querySelector("[data-exit]")?.addEventListener("click", () => callbacks.onClose());
+      root.querySelector("[data-fc-undo]")?.addEventListener("click", () => undoLastRating());
+      root.querySelector("[data-fc-type-toggle]")?.addEventListener("click", () => {
+        typeMode = !typeMode;
+        render3();
+      });
+      root.querySelector("[data-fc-zen]")?.addEventListener("click", () => {
+        zenMode = !zenMode;
+        render3();
+      });
+      root.querySelector("[data-fc-typed]")?.addEventListener("input", (e) => {
+        typedAnswer = e.target.value;
+      });
       root.querySelector("[data-toggle-notes]")?.addEventListener("click", () => {
         showNotes = !showNotes;
         render3();
@@ -30836,6 +33665,7 @@ Please report this to https://github.com/markedjs/marked.`;
         );
       }
       const xpEarned = Math.max(10, graded.correct * 12 + (graded.passed ? 25 : 0));
+      const durationSec = Math.max(1, desiredMinutes * 60 - secondsLeft);
       soundEngine.playSessionComplete(graded.pct === 100);
       await callbacks.onRecordReview({
         progressUpdates,
@@ -30843,7 +33673,23 @@ Please report this to https://github.com/markedjs/marked.`;
         answeredCount: graded.total,
         correctCount: graded.correct,
         sessionCompleted: true,
-        maxCombo: graded.correct
+        maxCombo: graded.correct,
+        questionOutcomes: graded.perQuestion.map((r) => ({
+          type: r.question.type,
+          tags: r.question.tags || [],
+          correct: r.correct
+        })),
+        examRecord: {
+          id: `exam_${Date.now().toString(36)}`,
+          moduleId: mod?.id || "module",
+          moduleTitle: mod?.title || title,
+          date: (/* @__PURE__ */ new Date()).toISOString(),
+          correct: graded.correct,
+          total: graded.total,
+          pct: graded.pct,
+          passed: graded.passed,
+          durationSec
+        }
       });
       render3();
     };
@@ -31039,6 +33885,115 @@ Please report this to https://github.com/markedjs/marked.`;
     render3();
     return stopTimer;
   }
+  function renderFeynmanSession(root, opts) {
+    const { lessons, glossary, onComplete, onClose } = opts;
+    let idx = 0;
+    let draftText = "";
+    let revealed = false;
+    let checkedTerms = /* @__PURE__ */ new Set();
+    let totalCovered = 0;
+    let finished = false;
+    const render3 = () => {
+      if (finished || lessons.length === 0) {
+        root.innerHTML = `
+        <div class="study-session-shell">
+          <div class="study-complete-card taro-card animate-pop-in">
+            <div class="study-complete-kicker">Teach-Back complete</div>
+            <h2 class="study-complete-title">Feynman Session</h2>
+            <p class="taro-muted">Explaining ideas in plain words exposes subtle gaps faster than re-reading. You covered ${totalCovered} key concept${totalCovered === 1 ? "" : "s"}.</p>
+            <div class="study-row-end" style="margin-top:14px">
+              <button type="button" class="taro-btn taro-btn-primary" data-feynman-done>Back to module</button>
+            </div>
+          </div>
+        </div>
+      `;
+        root.querySelector("[data-feynman-done]")?.addEventListener("click", onClose);
+        return;
+      }
+      const entry = lessons[idx];
+      const keyTerms = (entry.lesson.glossary || []).slice(0, 8);
+      const pct = Math.round((idx + (revealed ? 0.5 : 0)) / Math.max(1, lessons.length) * 100);
+      root.innerHTML = `
+      <div class="study-session-shell">
+        <div class="study-session-topbar">
+          <button type="button" class="taro-btn" data-exit>Close</button>
+          <div class="study-progress-track"><div class="study-progress-fill" style="width:${pct}%"></div></div>
+          <span class="study-pill">Feynman · ${idx + 1}/${lessons.length}</span>
+        </div>
+        <div class="study-session-card taro-card">
+          <div class="study-q-meta">
+            <span class="study-badge is-good">Teach-Back</span>
+            <span class="taro-muted">${escapeHtml(entry.unitTitle)}</span>
+          </div>
+          <h3 style="margin:6px 0">${escapeHtml(entry.lesson.title)}</h3>
+          ${entry.lesson.subtitle ? `<p class="taro-muted" style="margin:0 0 10px">${escapeHtml(entry.lesson.subtitle)}</p>` : ""}
+          <p class="taro-muted">Pretend you are teaching this topic to a teammate in plain English. Write down the core mechanism, common pitfalls, and any key rules before comparing.</p>
+          <textarea class="taro-input study-json-area" rows="6" placeholder="Explain ${escapeHtml(entry.lesson.title)} in your own words..." data-feynman-text ${revealed ? "disabled" : ""}>${escapeHtml(draftText)}</textarea>
+          ${!revealed ? `<div class="study-row-end" style="margin-top:12px">
+                  <button type="button" class="taro-btn taro-btn-primary" data-feynman-reveal ${draftText.trim().length < 10 ? "disabled" : ""}>Compare with notes</button>
+                </div>` : `<div class="study-feynman-compare">
+                  ${keyTerms.length > 0 ? `<div class="study-feynman-checklist">
+                          <div class="study-section-label">Tick the key concepts you explained clearly (${checkedTerms.size}/${keyTerms.length})</div>
+                          ${keyTerms.map(
+        (g2, gi) => `<button type="button" class="study-opt-btn${checkedTerms.has(gi) ? " is-selected is-correct" : ""}" data-feynman-term="${gi}">
+                                <span class="study-opt-key">${checkedTerms.has(gi) ? "✓" : gi + 1}</span>
+                                <span class="study-opt-text"><strong>${escapeHtml(g2.term)}</strong>: ${escapeHtml(g2.info)}</span>
+                              </button>`
+      ).join("")}
+                        </div>` : ""}
+                  ${entry.lesson.summary_md?.trim() ? `<div class="study-feynman-notes">
+                          <div class="study-section-label">Reference Cheat Sheet</div>
+                          <div class="study-prose">${renderRichHtml(entry.lesson.summary_md, { inline: false, glossary })}</div>
+                        </div>` : ""}
+                  <div class="study-row-end" style="margin-top:12px">
+                    <button type="button" class="taro-btn taro-btn-primary" data-feynman-next>${idx + 1 >= lessons.length ? "Finish Teach-Back" : "Next topic"}</button>
+                  </div>
+                </div>`}
+        </div>
+      </div>
+    `;
+      root.querySelector("[data-exit]")?.addEventListener("click", onClose);
+      root.querySelector("[data-feynman-text]")?.addEventListener("input", (e) => {
+        draftText = e.target.value;
+        const btn = root.querySelector("[data-feynman-reveal]");
+        if (btn) btn.disabled = draftText.trim().length < 10;
+      });
+      root.querySelector("[data-feynman-reveal]")?.addEventListener("click", () => {
+        revealed = true;
+        soundEngine.playFlip();
+        render3();
+      });
+      root.querySelectorAll("[data-feynman-term]").forEach((b) => {
+        b.addEventListener("click", () => {
+          const gi = Number(b.dataset.feynmanTerm);
+          if (checkedTerms.has(gi)) checkedTerms.delete(gi);
+          else checkedTerms.add(gi);
+          soundEngine.playSelect();
+          render3();
+        });
+      });
+      root.querySelector("[data-feynman-next]")?.addEventListener("click", async () => {
+        totalCovered += Math.max(1, checkedTerms.size);
+        if (idx + 1 >= lessons.length) {
+          finished = true;
+          const xp = Math.max(15, totalCovered * 8);
+          soundEngine.playSessionComplete(true);
+          celebrate.session(true);
+          await onComplete(xp, totalCovered);
+          render3();
+          return;
+        }
+        idx += 1;
+        draftText = "";
+        revealed = false;
+        checkedTerms = /* @__PURE__ */ new Set();
+        render3();
+      });
+    };
+    render3();
+    return () => {
+    };
+  }
 
   // plugins/study/src/guideAndCram.ts
   function renderStudyGuideView(container, opts) {
@@ -31046,6 +34001,7 @@ Please report this to https://github.com/markedjs/marked.`;
     let unitFilter = opts.initialUnitId || "all";
     let lessonFilter = opts.initialLessonId || "all";
     let includeCards = true;
+    let compactPrint = false;
     let query = "";
     const getFilteredUnits = () => {
       const q = query.trim().toLowerCase();
@@ -31086,7 +34042,7 @@ Please report this to https://github.com/markedjs/marked.`;
       const prevLesson = flatIdx > 0 ? flatLessons[flatIdx - 1] : null;
       const nextLesson = flatIdx >= 0 && flatIdx + 1 < flatLessons.length ? flatLessons[flatIdx + 1] : null;
       container.innerHTML = `
-      <div class="study-guide-shell study-print-sheet">
+      <div class="study-guide-shell study-print-sheet${compactPrint ? " is-compact-sheet" : ""}">
         <div class="study-guide-controls taro-card study-no-print">
           <div class="study-guide-row">
             ${onBack ? `<button type="button" class="taro-btn" data-back>Back</button>` : ""}
@@ -31108,6 +34064,10 @@ Please report this to https://github.com/markedjs/marked.`;
             <label class="study-check-label">
               <input type="checkbox" ${includeCards ? "checked" : ""} data-toggle-cards />
               <span>Include flashcard Q&amp;A recap</span>
+            </label>
+            <label class="study-check-label">
+              <input type="checkbox" ${compactPrint ? "checked" : ""} data-toggle-compact />
+              <span>2-column A4 cram sheet</span>
             </label>
             <div class="study-btn-group">
               <button type="button" class="taro-btn" data-print-guide>Print / PDF</button>
@@ -31196,6 +34156,10 @@ Please report this to https://github.com/markedjs/marked.`;
         includeCards = e.target.checked;
         render3();
       });
+      container.querySelector("[data-toggle-compact]")?.addEventListener("change", (e) => {
+        compactPrint = e.target.checked;
+        render3();
+      });
       const buildMd = () => exportStudyGuideToMarkdown({
         mod,
         units: singleLessonObj ? void 0 : units,
@@ -31217,7 +34181,7 @@ Please report this to https://github.com/markedjs/marked.`;
     render3();
   }
   function renderCramView(container, opts) {
-    const { mod, progressMap, glossary, onToggleStar } = opts;
+    const { mod, progressMap, glossary, onToggleStar, onUnsuspend } = opts;
     let query = "";
     let filter = "all";
     let revealAll = false;
@@ -31237,6 +34201,9 @@ Please report this to https://github.com/markedjs/marked.`;
               back: fc.back,
               starred: Boolean(p?.bookmarked),
               weak: isItemMistake(p),
+              leech: isItemLeech(p),
+              suspended: Boolean(p?.suspended),
+              note: p?.user_note || "",
               mastery: p?.mastery_score ?? 0
             });
           }
@@ -31254,6 +34221,9 @@ Please report this to https://github.com/markedjs/marked.`;
               explanation: q.payload.explanation || "",
               starred: Boolean(p?.bookmarked),
               weak: isItemMistake(p),
+              leech: isItemLeech(p),
+              suspended: Boolean(p?.suspended),
+              note: p?.user_note || "",
               mastery: p?.mastery_score ?? 0
             });
           }
@@ -31281,22 +34251,26 @@ Please report this to https://github.com/markedjs/marked.`;
         if (filter === "glossary" && e.kind !== "glossary") return false;
         if (filter === "starred" && (e.kind === "glossary" || !e.starred)) return false;
         if (filter === "weak" && (e.kind === "glossary" || !e.weak)) return false;
+        if (filter === "leeches" && (e.kind === "glossary" || !e.leech)) return false;
+        if (filter === "suspended" && (e.kind === "glossary" || !e.suspended)) return false;
         if (!qLower) return true;
         if (e.kind === "flashcard") {
-          return `${e.unitTitle} ${e.lessonTitle} ${e.front} ${e.back}`.toLowerCase().includes(qLower);
+          return `${e.unitTitle} ${e.lessonTitle} ${e.front} ${e.back} ${e.note}`.toLowerCase().includes(qLower);
         }
         if (e.kind === "question") {
-          return `${e.unitTitle} ${e.lessonTitle} ${e.prompt} ${e.answer} ${e.explanation}`.toLowerCase().includes(qLower);
+          return `${e.unitTitle} ${e.lessonTitle} ${e.prompt} ${e.answer} ${e.explanation} ${e.note}`.toLowerCase().includes(qLower);
         }
         return `${e.unitTitle} ${e.lessonTitle} ${e.term} ${e.info} ${e.syntax || ""}`.toLowerCase().includes(qLower);
       });
       const pills = [
         { id: "all", label: "All" },
-        { id: "flashcards", label: "Flashcards" },
-        { id: "questions", label: "Questions" },
-        { id: "glossary", label: "Glossary" },
+        { id: "weak", label: "Mistake Notebook" },
+        { id: "leeches", label: "Leeches" },
         { id: "starred", label: "Starred" },
-        { id: "weak", label: "Weak spots" }
+        { id: "questions", label: "Questions" },
+        { id: "flashcards", label: "Flashcards" },
+        { id: "glossary", label: "Glossary" },
+        { id: "suspended", label: "Suspended" }
       ];
       container.innerHTML = `
       <div class="study-cram-shell">
@@ -31330,8 +34304,11 @@ Please report this to https://github.com/markedjs/marked.`;
                           <span class="study-badge">Flashcard</span>
                           <span class="taro-muted">${escapeHtml(e.lessonTitle)} · ${e.mastery}%</span>
                           <button type="button" class="study-ghost-btn${e.starred ? " is-starred" : ""}" data-star-id="${escapeHtml(e.id)}" data-star-type="flashcard">${e.starred ? "★" : "☆"}</button>
+                          ${e.leech ? `<span class="study-badge is-danger">Leech</span>` : ""}
+                          ${e.suspended && onUnsuspend ? `<button type="button" class="study-ghost-btn" data-unsuspend-id="${escapeHtml(e.id)}" data-unsuspend-type="flashcard">Unsuspend</button>` : ""}
                         </div>
                         <div class="study-prose">${renderRichHtml(e.front, { inline: true, glossary })}</div>
+                        ${e.note ? `<div class="study-personal-note-preview">${escapeHtml(e.note)}</div>` : ""}
                         ${isOpen ? `<div class="study-cram-answer">${renderRichHtml(e.back, { inline: false, glossary })}</div>` : `<button type="button" class="study-ghost-btn" data-reveal-id="${escapeHtml(e.id)}">Show answer</button>`}
                       </div>`;
         }
@@ -31340,8 +34317,11 @@ Please report this to https://github.com/markedjs/marked.`;
                         <span class="study-badge">${escapeHtml(e.qType.replace("_", " "))}</span>
                         <span class="taro-muted">${escapeHtml(e.lessonTitle)} · ${e.mastery}%</span>
                         <button type="button" class="study-ghost-btn${e.starred ? " is-starred" : ""}" data-star-id="${escapeHtml(e.id)}" data-star-type="question">${e.starred ? "★" : "☆"}</button>
+                        ${e.leech ? `<span class="study-badge is-danger">Leech</span>` : ""}
+                        ${e.suspended && onUnsuspend ? `<button type="button" class="study-ghost-btn" data-unsuspend-id="${escapeHtml(e.id)}" data-unsuspend-type="question">Unsuspend</button>` : ""}
                       </div>
                       <div class="study-prose">${renderRichHtml(e.prompt, { inline: true, glossary })}</div>
+                      ${e.note ? `<div class="study-personal-note-preview">${escapeHtml(e.note)}</div>` : ""}
                       ${isOpen ? `<div class="study-cram-answer">
                               <div><strong>Answer:</strong> ${escapeHtml(e.answer)}</div>
                               ${e.explanation ? `<div class="taro-muted">${renderRichHtml(e.explanation, { inline: true, glossary })}</div>` : ""}
@@ -31382,6 +34362,680 @@ Please report this to https://github.com/markedjs/marked.`;
           render3();
         });
       });
+      container.querySelectorAll("[data-unsuspend-id]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!onUnsuspend) return;
+          await onUnsuspend(btn.dataset.unsuspendId || "", btn.dataset.unsuspendType);
+          render3();
+        });
+      });
+    };
+    render3();
+  }
+
+  // plugins/study/src/codingTools.ts
+  var TYPE_SPECS = {
+    bool: { cpp: [1, 1], std140: [4, 4], std430: [4, 4] },
+    int8: { cpp: [1, 1], std140: [4, 4], std430: [4, 4] },
+    int16: { cpp: [2, 2], std140: [4, 4], std430: [4, 4] },
+    "int32 / float": { cpp: [4, 4], std140: [4, 4], std430: [4, 4] },
+    "int64 / double": { cpp: [8, 8], std140: [8, 8], std430: [8, 8] },
+    ptr64: { cpp: [8, 8], std140: [8, 8], std430: [8, 8] },
+    vec2: { cpp: [8, 8], std140: [8, 8], std430: [8, 8] },
+    vec3: { cpp: [12, 4], std140: [12, 16], std430: [12, 16] },
+    vec4: { cpp: [16, 16], std140: [16, 16], std430: [16, 16] },
+    mat3: { cpp: [36, 4], std140: [48, 16], std430: [48, 16] },
+    mat4: { cpp: [64, 16], std140: [64, 16], std430: [64, 16] }
+  };
+  function computeStructLayout(fields, rule) {
+    let offset = 0;
+    let maxAlign = 1;
+    let wastedBytes = 0;
+    const out = [];
+    for (const f of fields) {
+      const spec = TYPE_SPECS[f.type]?.[rule] || [4, 4];
+      const [size, align] = spec;
+      const rem = offset % align;
+      const paddingBefore = rem === 0 ? 0 : align - rem;
+      offset += paddingBefore;
+      wastedBytes += paddingBefore;
+      out.push({ name: f.name, type: f.type, offset, size, align, paddingBefore });
+      offset += size;
+      if (align > maxAlign) maxAlign = align;
+    }
+    const structAlign = rule === "std140" ? Math.max(16, maxAlign) : maxAlign;
+    const tailRem = offset % structAlign;
+    const trailingPadding = tailRem === 0 ? 0 : structAlign - tailRem;
+    const totalSize = offset + trailingPadding;
+    wastedBytes += trailingPadding;
+    return { fields: out, totalSize, structAlign, trailingPadding, wastedBytes };
+  }
+  function float32BitsToInfo(bits) {
+    const u = bits >>> 0;
+    const buf = new ArrayBuffer(4);
+    const view = new DataView(buf);
+    view.setUint32(0, u, false);
+    const floatVal = view.getFloat32(0, false);
+    const int32 = view.getInt32(0, false);
+    const sign = u >>> 31 & 1;
+    const expRaw = u >>> 23 & 255;
+    const mantissa = u & 8388607;
+    const expUnbiased = expRaw === 0 ? -126 : expRaw - 127;
+    let kind = "Normalised";
+    let floatStr = Object.is(floatVal, -0) ? "-0.0" : String(floatVal);
+    if (expRaw === 0 && mantissa === 0) {
+      kind = sign ? "Negative zero" : "Positive zero";
+    } else if (expRaw === 0) {
+      kind = "Subnormal";
+    } else if (expRaw === 255 && mantissa === 0) {
+      kind = sign ? "Negative infinity" : "Positive infinity";
+      floatStr = sign ? "-Infinity" : "+Infinity";
+    } else if (expRaw === 255) {
+      kind = mantissa & 4194304 ? "Quiet NaN" : "Signalling NaN";
+      floatStr = "NaN";
+    }
+    return {
+      bits: u,
+      sign,
+      expRaw,
+      expUnbiased,
+      mantissa,
+      floatVal,
+      floatStr,
+      int32,
+      uint32: u,
+      hex: "0x" + u.toString(16).toUpperCase().padStart(8, "0"),
+      kind
+    };
+  }
+  function floatToBits32(val) {
+    const buf = new ArrayBuffer(4);
+    const view = new DataView(buf);
+    view.setFloat32(0, val, false);
+    return view.getUint32(0, false);
+  }
+  var PIPELINE_STAGES = [
+    {
+      id: "ia",
+      name: "Input Assembly",
+      kind: "Fixed",
+      summary: "Fetches vertex attributes from VBOs/vertex buffers using index buffers and assembles primitives (triangles, lines, points).",
+      vulkanNote: "Configured in VkPipelineVertexInputStateCreateInfo + VkPipelineInputAssemblyStateCreateInfo; baked into the PSO.",
+      openglNote: "Configured dynamically via VAO (glVertexAttribPointer) and draw mode (GL_TRIANGLES) in glDrawElements."
+    },
+    {
+      id: "vs",
+      name: "Vertex Shader",
+      kind: "Programmable",
+      summary: "Runs once per vertex. Transforms positions from Model -> World -> View -> Clip space (gl_Position) and passes attributes onward.",
+      vulkanNote: "SPIR-V module. Clip space has Y pointing down and Z in [0, 1]. Uses gl_VertexIndex instead of gl_VertexID.",
+      openglNote: "GLSL source compiled at runtime. Clip space has Y pointing up and Z in [-1, 1]."
+    },
+    {
+      id: "clip",
+      name: "Clipping & Perspective Divide",
+      kind: "Fixed",
+      summary: "Clips primitives against the view frustum, divides xyz by w to obtain NDC, and maps NDC to viewport pixel coordinates.",
+      vulkanNote: "Depth clamp/clip behaviour is controlled in VkPipelineRasterizationStateCreateInfo; reverse-Z (near=1, far=0) gives far better float32 depth precision.",
+      openglNote: "Default glClipControl maps Z to [-1, 1]; GL 4.5+ glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE) enables Vulkan-style [0, 1] depth."
+    },
+    {
+      id: "rast",
+      name: "Rasterisation",
+      kind: "Fixed",
+      summary: "Converts triangles into pixel fragments, performs face culling (CW/CCW), and interpolates vertex outputs perspective-correctly.",
+      vulkanNote: "Flipping projection Y flips triangle winding order, so adjust frontFace (VK_FRONT_FACE_COUNTER_CLOCKWISE vs CLOCKWISE) accordingly.",
+      openglNote: "glEnable(GL_CULL_FACE) + glFrontFace(GL_CCW). Winding is in screen space."
+    },
+    {
+      id: "fs",
+      name: "Fragment / Pixel Shader",
+      kind: "Programmable",
+      summary: "Runs per covered sample/pixel. Evaluates lighting, PBR BRDFs, texture sampling (with mipmap derivatives), and outputs colour(s).",
+      vulkanNote: "Calling discard or writing gl_FragDepth disables Early-Z unless layout(early_fragment_tests) is declared.",
+      openglNote: "Outputs bind to framebuffer colour attachments via layout(location = N) out vec4."
+    },
+    {
+      id: "om",
+      name: "Depth/Stencil & Blending",
+      kind: "Fixed",
+      summary: "Performs depth/stencil tests and blends fragment colour into render targets in draw order.",
+      vulkanNote: "Explicitly synchronise attachment writes/reads with subpass dependencies or vkCmdPipelineBarrier2 (VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT).",
+      openglNote: "Driver tracks attachment hazards implicitly; configured with glEnable(GL_DEPTH_TEST) and glBlendFunc."
+    },
+    {
+      id: "cs",
+      name: "Compute Shader",
+      kind: "Programmable",
+      summary: "General-purpose GPU workgroups (local_size_x/y/z) with shared group memory for culling, particles, skinning, or post-processing.",
+      vulkanNote: "Insert a memory barrier between compute SSBO writes and vertex/fragment reads (VK_ACCESS_2_SHADER_WRITE_BIT -> SHADER_READ_BIT).",
+      openglNote: "Call glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT) after glDispatchCompute before reading the buffer."
+    }
+  ];
+  var FIELD_COLORS = ["#8A52F7", "#2E97F5", "#1FBB74", "#FFB700", "#FF4785", "#FA5130", "#5765F5"];
+  var JS_CHALLENGES = [
+    {
+      id: "clamp",
+      title: "Clamp a float to [min, max]",
+      starter: "function solve(x, lo, hi) {\n  // Return x clamped between lo and hi\n  return Math.min(hi, Math.max(lo, x));\n}",
+      tests: [
+        { label: "solve(5, 0, 10) === 5", args: [5, 0, 10], expected: 5 },
+        { label: "solve(-3, 0, 10) === 0", args: [-3, 0, 10], expected: 0 },
+        { label: "solve(42, 0, 10) === 10", args: [42, 0, 10], expected: 10 }
+      ]
+    },
+    {
+      id: "align_up",
+      title: "Align byte offset up to power-of-two alignment",
+      starter: "function solve(offset, align) {\n  // e.g. alignUp(5, 16) -> 16, alignUp(16, 16) -> 16\n  return (offset + align - 1) & ~(align - 1);\n}",
+      tests: [
+        { label: "solve(0, 16) === 0", args: [0, 16], expected: 0 },
+        { label: "solve(5, 16) === 16", args: [5, 16], expected: 16 },
+        { label: "solve(16, 16) === 16", args: [16, 16], expected: 16 },
+        { label: "solve(17, 8) === 24", args: [17, 8], expected: 24 }
+      ]
+    },
+    {
+      id: "dot3",
+      title: "3D Vector Dot Product",
+      starter: "function solve(a, b) {\n  // a and b are [x, y, z]\n  return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];\n}",
+      tests: [
+        { label: "dot([1,0,0], [0,1,0]) === 0", args: [[1, 0, 0], [0, 1, 0]], expected: 0 },
+        { label: "dot([1,2,3], [4,5,6]) === 32", args: [[1, 2, 3], [4, 5, 6]], expected: 32 },
+        { label: "dot([2,-1,0], [2,-1,0]) === 5", args: [[2, -1, 0], [2, -1, 0]], expected: 5 }
+      ]
+    }
+  ];
+  function projectCubeSvg(yawDeg, pitchDeg, fovDeg, api) {
+    const yaw = yawDeg * Math.PI / 180;
+    const pitch = pitchDeg * Math.PI / 180;
+    const fov = fovDeg * Math.PI / 180;
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    const cp = Math.cos(pitch);
+    const sp = Math.sin(pitch);
+    const f = 1 / Math.tan(fov / 2);
+    const near = 0.5;
+    const far = 20;
+    const camZ = 3.6;
+    const m22 = api === "opengl" ? -(far + near) / (far - near) : -far / (far - near);
+    const m23 = api === "opengl" ? -2 * far * near / (far - near) : -far * near / (far - near);
+    const ySign = api === "vulkan" ? -1 : 1;
+    const fmt = (n) => Math.abs(n) < 1e-4 ? "0.00" : n.toFixed(2);
+    const matrixRows = [
+      [fmt(f), "0.00", "0.00", "0.00"],
+      ["0.00", fmt(f * ySign), "0.00", "0.00"],
+      ["0.00", "0.00", fmt(m22), fmt(m23)],
+      ["0.00", "0.00", "-1.00", "0.00"]
+    ];
+    const verts2 = [
+      [-1, -1, -1],
+      [1, -1, -1],
+      [1, 1, -1],
+      [-1, 1, -1],
+      [-1, -1, 1],
+      [1, -1, 1],
+      [1, 1, 1],
+      [-1, 1, 1]
+    ];
+    const edges = [
+      [0, 1],
+      [1, 2],
+      [2, 3],
+      [3, 0],
+      [4, 5],
+      [5, 6],
+      [6, 7],
+      [7, 4],
+      [0, 4],
+      [1, 5],
+      [2, 6],
+      [3, 7]
+    ];
+    const pts = verts2.map(([x, y, z]) => {
+      const x1 = x * cy + z * sy;
+      const z1 = -x * sy + z * cy;
+      const y2 = y * cp - z1 * sp;
+      const z2 = y * sp + z1 * cp - camZ;
+      const w = Math.max(0.2, -z2);
+      const ndcX = x1 * f / w;
+      const ndcY = y2 * f * ySign / w;
+      const sx = 120 + ndcX * 72;
+      const syScreen = api === "vulkan" ? 90 + ndcY * 72 : 90 - ndcY * 72;
+      return [sx, syScreen];
+    });
+    const linesSvg = edges.map(([a2, b], idx) => {
+      const col = idx < 4 ? "#8A52F7" : idx < 8 ? "#2E97F5" : "#1FBB74";
+      return `<line x1="${pts[a2][0].toFixed(1)}" y1="${pts[a2][1].toFixed(1)}" x2="${pts[b][0].toFixed(1)}" y2="${pts[b][1].toFixed(1)}" stroke="${col}" stroke-width="2" stroke-linecap="round" />`;
+    }).join("");
+    const svg2 = `<svg viewBox="0 0 240 180" class="study-lab-svg" role="img" aria-label="3D wireframe projection preview">
+    <line x1="120" y1="10" x2="120" y2="170" stroke="var(--taro-border)" stroke-dasharray="3 3" />
+    <line x1="16" y1="90" x2="224" y2="90" stroke="var(--taro-border)" stroke-dasharray="3 3" />
+    ${linesSvg}
+    <text x="10" y="18" fill="var(--taro-muted)" font-size="10" font-family="monospace">${api === "vulkan" ? "Vulkan NDC: Z[0,1] Y-down" : "OpenGL NDC: Z[-1,1] Y-up"}</text>
+  </svg>`;
+    return { svg: svg2, matrixRows };
+  }
+  function renderCodingLabsView(container) {
+    let activeLab = "bits";
+    let bits32 = floatToBits32(3.1415927);
+    let bitA = 180;
+    let bitB = 108;
+    let bitShift = 2;
+    let layoutRule = "std140";
+    let fields = [
+      { name: "intensity", type: "int32 / float" },
+      { name: "color", type: "vec3" },
+      { name: "enabled", type: "bool" },
+      { name: "model", type: "mat4" }
+    ];
+    let newFieldName = "position";
+    let newFieldType = "vec3";
+    let yaw = 32;
+    let pitch = 22;
+    let fov = 55;
+    let gfxApi = "vulkan";
+    let selectedStageId = "vs";
+    let vecA = [1, 2, 0];
+    let vecB = [0, 1, 3];
+    let activeChallengeId = JS_CHALLENGES[0].id;
+    let jsCode = JS_CHALLENGES[0].starter;
+    let jsResults = null;
+    const render3 = () => {
+      container.innerHTML = `
+      <div class="study-labs-shell">
+        <div class="study-tabs" style="margin-bottom:12px">
+          <button type="button" class="study-tab${activeLab === "bits" ? " is-active" : ""}" data-lab="bits">Bits &amp; IEEE 754</button>
+          <button type="button" class="study-tab${activeLab === "layout" ? " is-active" : ""}" data-lab="layout">Memory &amp; std140</button>
+          <button type="button" class="study-tab${activeLab === "graphics" ? " is-active" : ""}" data-lab="graphics">3D Graphics &amp; Pipeline</button>
+          <button type="button" class="study-tab${activeLab === "js" ? " is-active" : ""}" data-lab="js">JS Code Sandbox</button>
+        </div>
+        <div data-lab-body></div>
+      </div>
+    `;
+      container.querySelectorAll("[data-lab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeLab = btn.dataset.lab;
+          render3();
+        });
+      });
+      const body = container.querySelector("[data-lab-body]");
+      if (activeLab === "bits") {
+        const info = float32BitsToInfo(bits32);
+        const bin32 = info.uint32.toString(2).padStart(32, "0");
+        const bin8 = (n) => (n & 255).toString(2).padStart(8, "0");
+        body.innerHTML = `
+        <div class="taro-card study-editor-section">
+          <div class="study-section-label">IEEE 754 Float32 &amp; Two's Complement Inspector</div>
+          <p class="taro-muted">Tap any bit below to flip it and inspect Sign (1), Exponent (8), and Mantissa (23) live.</p>
+          <div class="study-btn-group" style="margin:8px 0">
+            <button type="button" class="taro-btn" data-bit-preset="0">0.0</button>
+            <button type="button" class="taro-btn" data-bit-preset="-0">-0.0</button>
+            <button type="button" class="taro-btn" data-bit-preset="1">1.0</button>
+            <button type="button" class="taro-btn" data-bit-preset="pi">3.14159</button>
+            <button type="button" class="taro-btn" data-bit-preset="inf">+Inf</button>
+            <button type="button" class="taro-btn" data-bit-preset="nan">NaN</button>
+            <button type="button" class="taro-btn" data-bit-preset="sub">Subnormal</button>
+            <button type="button" class="taro-btn" data-bit-preset="neg1">Int -1</button>
+          </div>
+          <div class="study-bit-grid">
+            ${bin32.split("").map((b, i2) => {
+          const bitPos = 31 - i2;
+          const seg = i2 === 0 ? "is-sign" : i2 <= 8 ? "is-exp" : "is-mant";
+          return `<button type="button" class="study-bit-cell ${seg}${b === "1" ? " is-on" : ""}" data-flip-bit="${bitPos}" title="Bit ${bitPos}">${b}</button>`;
+        }).join("")}
+          </div>
+          <div class="study-bit-legend taro-muted">
+            <span><i class="study-dot is-sign"></i> Sign (${info.sign})</span>
+            <span><i class="study-dot is-exp"></i> Exponent (${info.expRaw}, unbiased ${info.expUnbiased})</span>
+            <span><i class="study-dot is-mant"></i> Mantissa (0x${info.mantissa.toString(16).toUpperCase().padStart(6, "0")})</span>
+          </div>
+          <div class="study-stat-row" style="margin-top:10px">
+            <div class="study-stat-box"><div class="study-stat-num">${escapeHtml(info.floatStr)}</div><div class="study-stat-label">Float32 (${escapeHtml(info.kind)})</div></div>
+            <div class="study-stat-box"><div class="study-stat-num">${info.int32}</div><div class="study-stat-label">Signed int32</div></div>
+            <div class="study-stat-box"><div class="study-stat-num">${info.hex}</div><div class="study-stat-label">Hex</div></div>
+          </div>
+        </div>
+
+        <div class="taro-card study-editor-section" style="margin-top:12px">
+          <div class="study-section-label">8-Bit Bitwise Operations Scratchpad</div>
+          <div class="study-form-grid">
+            <label class="study-field"><span>A (0..255)</span><input type="number" class="taro-input" min="0" max="255" value="${bitA}" data-bit-a /></label>
+            <label class="study-field"><span>B (0..255)</span><input type="number" class="taro-input" min="0" max="255" value="${bitB}" data-bit-b /></label>
+            <label class="study-field"><span>Shift n (0..7)</span><input type="number" class="taro-input" min="0" max="7" value="${bitShift}" data-bit-sh /></label>
+          </div>
+          <div class="study-bitwise-table">
+            <div><code>A       = ${bin8(bitA)}</code> (0x${(bitA & 255).toString(16).padStart(2, "0").toUpperCase()})</div>
+            <div><code>B       = ${bin8(bitB)}</code> (0x${(bitB & 255).toString(16).padStart(2, "0").toUpperCase()})</div>
+            <div><code>A &amp; B   = ${bin8(bitA & bitB)}</code> (${bitA & bitB})</div>
+            <div><code>A | B   = ${bin8(bitA | bitB)}</code> (${bitA | bitB})</div>
+            <div><code>A ^ B   = ${bin8(bitA ^ bitB)}</code> (${bitA ^ bitB})</div>
+            <div><code>~A      = ${bin8(~bitA)}</code> (${~bitA & 255})</div>
+            <div><code>A &lt;&lt; ${bitShift}  = ${bin8(bitA << bitShift)}</code> (${bitA << bitShift & 255})</div>
+            <div><code>A &gt;&gt; ${bitShift}  = ${bin8(bitA >>> bitShift)}</code> (${bitA >>> bitShift & 255})</div>
+          </div>
+        </div>
+      `;
+        body.querySelectorAll("[data-flip-bit]").forEach((b) => {
+          b.addEventListener("click", () => {
+            const pos = Number(b.dataset.flipBit);
+            bits32 = (bits32 ^ 1 << pos) >>> 0;
+            render3();
+          });
+        });
+        body.querySelectorAll("[data-bit-preset]").forEach((b) => {
+          b.addEventListener("click", () => {
+            const p = b.dataset.bitPreset;
+            if (p === "0") bits32 = 0;
+            else if (p === "-0") bits32 = 2147483648;
+            else if (p === "1") bits32 = floatToBits32(1);
+            else if (p === "pi") bits32 = floatToBits32(3.1415927);
+            else if (p === "inf") bits32 = 2139095040;
+            else if (p === "nan") bits32 = 2143289345;
+            else if (p === "sub") bits32 = 1;
+            else if (p === "neg1") bits32 = 4294967295;
+            render3();
+          });
+        });
+        body.querySelector("[data-bit-a]")?.addEventListener("input", (e) => {
+          bitA = Math.max(0, Math.min(255, Number(e.target.value) || 0));
+          render3();
+        });
+        body.querySelector("[data-bit-b]")?.addEventListener("input", (e) => {
+          bitB = Math.max(0, Math.min(255, Number(e.target.value) || 0));
+          render3();
+        });
+        body.querySelector("[data-bit-sh]")?.addEventListener("input", (e) => {
+          bitShift = Math.max(0, Math.min(7, Number(e.target.value) || 0));
+          render3();
+        });
+      } else if (activeLab === "layout") {
+        const res = computeStructLayout(fields, layoutRule);
+        const byteCells = [];
+        res.fields.forEach((f, idx) => {
+          for (let i2 = 0; i2 < f.paddingBefore; i2++) byteCells.push({ label: "pad", color: "", pad: true });
+          const col = FIELD_COLORS[idx % FIELD_COLORS.length];
+          for (let i2 = 0; i2 < f.size; i2++) byteCells.push({ label: i2 === 0 ? f.name.slice(0, 6) : "", color: col });
+        });
+        for (let i2 = 0; i2 < res.trailingPadding; i2++) byteCells.push({ label: "pad", color: "", pad: true });
+        body.innerHTML = `
+        <div class="taro-card study-editor-section">
+          <div class="study-editor-head" style="margin-bottom:8px">
+            <div class="study-section-label" style="margin:0">Struct Memory &amp; Buffer Alignment Visualiser</div>
+            <div class="study-seg-group">
+              <button type="button" class="study-seg-btn${layoutRule === "cpp" ? " is-active" : ""}" data-rule="cpp">C/C++ Natural</button>
+              <button type="button" class="study-seg-btn${layoutRule === "std140" ? " is-active" : ""}" data-rule="std140">GLSL std140</button>
+              <button type="button" class="study-seg-btn${layoutRule === "std430" ? " is-active" : ""}" data-rule="std430">Vulkan std430</button>
+            </div>
+          </div>
+          <div class="study-btn-group" style="margin-bottom:10px">
+            <button type="button" class="taro-btn" data-preset-layout="ubo">Vulkan Light UBO</button>
+            <button type="button" class="taro-btn" data-preset-layout="cpp">C++ Padding Trap</button>
+            <button type="button" class="taro-btn" data-preset-layout="ssbo">Particle SSBO</button>
+            <button type="button" class="taro-btn taro-btn-primary" data-opt-layout>Auto-optimise order</button>
+          </div>
+          <div class="study-stat-row" style="margin-bottom:10px">
+            <div class="study-stat-box"><div class="study-stat-num">${res.totalSize} B</div><div class="study-stat-label">Total size</div></div>
+            <div class="study-stat-box"><div class="study-stat-num">${res.structAlign} B</div><div class="study-stat-label">Struct alignment</div></div>
+            <div class="study-stat-box"><div class="study-stat-num">${res.wastedBytes} B</div><div class="study-stat-label">Padding (${res.totalSize ? Math.round(res.wastedBytes / res.totalSize * 100) : 0}%)</div></div>
+          </div>
+          <div class="study-byte-map" title="16 bytes per row (one vec4 / UBO slot)">
+            ${byteCells.slice(0, 256).map(
+          (c2, i2) => `<div class="study-byte-cell${c2.pad ? " is-pad" : ""}" style="${c2.color ? `background:${c2.color}22;border-color:${c2.color}` : ""}" title="Byte ${i2}${c2.pad ? " (padding)" : ""}">${escapeHtml(c2.label || String(i2))}</div>`
+        ).join("")}
+          </div>
+          <div class="study-manage-list" style="margin-top:10px">
+            ${res.fields.map(
+          (f, i2) => `<div class="study-manage-row">
+                  <span class="study-color-dot" style="background:${FIELD_COLORS[i2 % FIELD_COLORS.length]};width:10px;height:10px"></span>
+                  <strong>${escapeHtml(f.name)}</strong>
+                  <span class="study-badge">${escapeHtml(f.type)}</span>
+                  <span class="taro-muted">offset ${f.offset} · size ${f.size} · align ${f.align}${f.paddingBefore ? ` (+${f.paddingBefore}B pad before)` : ""}</span>
+                  <button type="button" class="taro-btn study-danger-btn" data-rm-field="${i2}">Remove</button>
+                </div>`
+        ).join("")}
+          </div>
+          <div class="study-manage-row" style="margin-top:10px">
+            <input type="text" class="taro-input" placeholder="Field name" value="${escapeHtml(newFieldName)}" data-new-fname />
+            <select class="taro-input" data-new-ftype>
+              ${Object.keys(TYPE_SPECS).map((t) => `<option value="${escapeHtml(t)}" ${newFieldType === t ? "selected" : ""}>${escapeHtml(t)}</option>`).join("")}
+            </select>
+            <button type="button" class="taro-btn taro-btn-primary" data-add-field>+ Add field</button>
+          </div>
+        </div>
+      `;
+        body.querySelectorAll("[data-rule]").forEach((b) => {
+          b.addEventListener("click", () => {
+            layoutRule = b.dataset.rule;
+            render3();
+          });
+        });
+        body.querySelectorAll("[data-preset-layout]").forEach((b) => {
+          b.addEventListener("click", () => {
+            const p = b.dataset.presetLayout;
+            if (p === "ubo") {
+              layoutRule = "std140";
+              fields = [
+                { name: "intensity", type: "int32 / float" },
+                { name: "color", type: "vec3" },
+                { name: "range", type: "int32 / float" }
+              ];
+            } else if (p === "cpp") {
+              layoutRule = "cpp";
+              fields = [
+                { name: "flagA", type: "bool" },
+                { name: "id", type: "int64 / double" },
+                { name: "flagB", type: "bool" },
+                { name: "count", type: "int32 / float" }
+              ];
+            } else {
+              layoutRule = "std430";
+              fields = [
+                { name: "pos", type: "vec3" },
+                { name: "life", type: "int32 / float" },
+                { name: "vel", type: "vec3" },
+                { name: "mass", type: "int32 / float" }
+              ];
+            }
+            render3();
+          });
+        });
+        body.querySelector("[data-opt-layout]")?.addEventListener("click", () => {
+          fields = [...fields].sort((a2, b) => {
+            const alA = TYPE_SPECS[a2.type]?.[layoutRule]?.[1] || 4;
+            const alB = TYPE_SPECS[b.type]?.[layoutRule]?.[1] || 4;
+            return alB - alA;
+          });
+          render3();
+        });
+        body.querySelectorAll("[data-rm-field]").forEach((b) => {
+          b.addEventListener("click", () => {
+            fields.splice(Number(b.dataset.rmField), 1);
+            render3();
+          });
+        });
+        body.querySelector("[data-new-fname]")?.addEventListener("input", (e) => {
+          newFieldName = e.target.value;
+        });
+        body.querySelector("[data-new-ftype]")?.addEventListener("change", (e) => {
+          newFieldType = e.target.value;
+        });
+        body.querySelector("[data-add-field]")?.addEventListener("click", () => {
+          fields.push({ name: newFieldName.trim() || `field_${fields.length + 1}`, type: newFieldType });
+          render3();
+        });
+      } else if (activeLab === "graphics") {
+        const { svg: svg2, matrixRows } = projectCubeSvg(yaw, pitch, fov, gfxApi);
+        const stage = PIPELINE_STAGES.find((s) => s.id === selectedStageId) || PIPELINE_STAGES[0];
+        const dot = vecA[0] * vecB[0] + vecA[1] * vecB[1] + vecA[2] * vecB[2];
+        const cross = [
+          vecA[1] * vecB[2] - vecA[2] * vecB[1],
+          vecA[2] * vecB[0] - vecA[0] * vecB[2],
+          vecA[0] * vecB[1] - vecA[1] * vecB[0]
+        ];
+        const lenA = Math.hypot(vecA[0], vecA[1], vecA[2]);
+        const lenB = Math.hypot(vecB[0], vecB[1], vecB[2]);
+        const angleDeg = lenA > 0 && lenB > 0 ? (Math.acos(Math.max(-1, Math.min(1, dot / (lenA * lenB)))) * 180 / Math.PI).toFixed(1) : "0.0";
+        body.innerHTML = `
+        <div class="taro-card study-editor-section">
+          <div class="study-editor-head" style="margin-bottom:8px">
+            <div class="study-section-label" style="margin:0">Projection &amp; Coordinate Space Lab</div>
+            <div class="study-seg-group">
+              <button type="button" class="study-seg-btn${gfxApi === "opengl" ? " is-active" : ""}" data-gfx-api="opengl">OpenGL</button>
+              <button type="button" class="study-seg-btn${gfxApi === "vulkan" ? " is-active" : ""}" data-gfx-api="vulkan">Vulkan / DX</button>
+            </div>
+          </div>
+          <div class="study-gfx-grid">
+            <div>${svg2}</div>
+            <div>
+              <label class="study-field"><span>Yaw: ${yaw}°</span><input type="range" min="-180" max="180" value="${yaw}" data-sl-yaw /></label>
+              <label class="study-field"><span>Pitch: ${pitch}°</span><input type="range" min="-85" max="85" value="${pitch}" data-sl-pitch /></label>
+              <label class="study-field"><span>FOV: ${fov}°</span><input type="range" min="25" max="110" value="${fov}" data-sl-fov /></label>
+              <div class="study-matrix-box">
+                <div class="taro-muted" style="font-size:11px;margin-bottom:4px">Perspective Matrix (row-major view)</div>
+                ${matrixRows.map((r) => `<div class="study-matrix-row">${r.map((v) => `<span>${v}</span>`).join("")}</div>`).join("")}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="taro-card study-editor-section" style="margin-top:12px">
+          <div class="study-section-label">3D Vector Maths (Dot, Cross, Angle)</div>
+          <div class="study-form-grid">
+            <div class="study-vec-row">
+              <strong>A:</strong>
+              ${[0, 1, 2].map((i2) => `<input type="number" step="0.5" class="taro-input study-vec-inp" value="${vecA[i2]}" data-va="${i2}" />`).join("")}
+            </div>
+            <div class="study-vec-row">
+              <strong>B:</strong>
+              ${[0, 1, 2].map((i2) => `<input type="number" step="0.5" class="taro-input study-vec-inp" value="${vecB[i2]}" data-vb="${i2}" />`).join("")}
+            </div>
+          </div>
+          <div class="study-bitwise-table" style="margin-top:8px">
+            <div><code>A · B = ${dot.toFixed(2)}</code> (${dot > 0 ? "same hemisphere" : dot < 0 ? "opposite hemisphere" : "perpendicular"})</div>
+            <div><code>A × B = (${cross.map((n) => n.toFixed(2)).join(", ")})</code></div>
+            <div><code>|A| = ${lenA.toFixed(3)} · |B| = ${lenB.toFixed(3)} · Angle = ${angleDeg}°</code></div>
+          </div>
+        </div>
+
+        <div class="taro-card study-editor-section" style="margin-top:12px">
+          <div class="study-section-label">Interactive GPU Graphics Pipeline Reference</div>
+          <div class="study-pipeline-strip">
+            ${PIPELINE_STAGES.map(
+          (s) => `<button type="button" class="study-stage-pill${s.id === stage.id ? " is-active" : ""}${s.kind === "Programmable" ? " is-prog" : ""}" data-stage="${s.id}">${escapeHtml(s.name)}</button>`
+        ).join("")}
+          </div>
+          <div class="study-stage-detail">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+              <strong>${escapeHtml(stage.name)}</strong>
+              <span class="study-badge ${stage.kind === "Programmable" ? "is-good" : ""}">${stage.kind}</span>
+            </div>
+            <p>${escapeHtml(stage.summary)}</p>
+            <p class="taro-muted" style="margin-top:6px"><strong>Vulkan:</strong> ${escapeHtml(stage.vulkanNote)}</p>
+            <p class="taro-muted" style="margin-top:4px"><strong>OpenGL:</strong> ${escapeHtml(stage.openglNote)}</p>
+          </div>
+        </div>
+      `;
+        body.querySelectorAll("[data-gfx-api]").forEach((b) => {
+          b.addEventListener("click", () => {
+            gfxApi = b.dataset.gfxApi === "opengl" ? "opengl" : "vulkan";
+            render3();
+          });
+        });
+        body.querySelector("[data-sl-yaw]")?.addEventListener("input", (e) => {
+          yaw = Number(e.target.value);
+          render3();
+        });
+        body.querySelector("[data-sl-pitch]")?.addEventListener("input", (e) => {
+          pitch = Number(e.target.value);
+          render3();
+        });
+        body.querySelector("[data-sl-fov]")?.addEventListener("input", (e) => {
+          fov = Number(e.target.value);
+          render3();
+        });
+        body.querySelectorAll("[data-va]").forEach((inp) => {
+          inp.addEventListener("input", () => {
+            vecA[Number(inp.dataset.va)] = Number(inp.value) || 0;
+            render3();
+          });
+        });
+        body.querySelectorAll("[data-vb]").forEach((inp) => {
+          inp.addEventListener("input", () => {
+            vecB[Number(inp.dataset.vb)] = Number(inp.value) || 0;
+            render3();
+          });
+        });
+        body.querySelectorAll("[data-stage]").forEach((b) => {
+          b.addEventListener("click", () => {
+            selectedStageId = b.dataset.stage || "vs";
+            render3();
+          });
+        });
+      } else {
+        const challenge = JS_CHALLENGES.find((c2) => c2.id === activeChallengeId) || JS_CHALLENGES[0];
+        body.innerHTML = `
+        <div class="taro-card study-editor-section">
+          <div class="study-editor-head" style="margin-bottom:8px">
+            <div class="study-section-label" style="margin:0">Offline JS Micro-Challenge Sandbox</div>
+            <select class="taro-input study-select" data-js-pick>
+              ${JS_CHALLENGES.map((c2) => `<option value="${c2.id}" ${c2.id === challenge.id ? "selected" : ""}>${escapeHtml(c2.title)}</option>`).join("")}
+            </select>
+          </div>
+          <textarea class="taro-input study-json-area" rows="8" data-js-code>${escapeHtml(jsCode)}</textarea>
+          <div class="study-row-end" style="margin-top:8px">
+            <button type="button" class="taro-btn" data-js-reset>Reset</button>
+            <button type="button" class="taro-btn taro-btn-primary" data-js-run>Run tests</button>
+          </div>
+          ${jsResults ? `<div class="study-manage-list" style="margin-top:10px">
+                  ${jsResults.map(
+          (r) => `<div class="study-manage-row">
+                        <span class="study-badge ${r.ok ? "is-good" : "is-danger"}">${r.ok ? "PASS" : "FAIL"}</span>
+                        <code>${escapeHtml(r.label)}</code>
+                        <span class="taro-muted">${escapeHtml(r.detail)}</span>
+                      </div>`
+        ).join("")}
+                </div>` : ""}
+        </div>
+      `;
+        body.querySelector("[data-js-pick]")?.addEventListener("change", (e) => {
+          activeChallengeId = e.target.value;
+          const found = JS_CHALLENGES.find((c2) => c2.id === activeChallengeId) || JS_CHALLENGES[0];
+          jsCode = found.starter;
+          jsResults = null;
+          render3();
+        });
+        body.querySelector("[data-js-code]")?.addEventListener("input", (e) => {
+          jsCode = e.target.value;
+        });
+        body.querySelector("[data-js-reset]")?.addEventListener("click", () => {
+          jsCode = challenge.starter;
+          jsResults = null;
+          render3();
+        });
+        body.querySelector("[data-js-run]")?.addEventListener("click", () => {
+          try {
+            const fn2 = new Function(`${jsCode}
+return typeof solve === 'function' ? solve : null;`)();
+            if (typeof fn2 !== "function") {
+              jsResults = [{ label: "Entry point", ok: false, detail: "Define function solve(...)." }];
+            } else {
+              jsResults = challenge.tests.map((t) => {
+                try {
+                  const got = fn2(...t.args);
+                  const ok = JSON.stringify(got) === JSON.stringify(t.expected);
+                  return { label: t.label, ok, detail: ok ? "Matched" : `Got ${JSON.stringify(got)}` };
+                } catch (err) {
+                  return { label: t.label, ok: false, detail: String(err?.message || err) };
+                }
+              });
+            }
+          } catch (err) {
+            jsResults = [{ label: "Syntax / Runtime error", ok: false, detail: String(err?.message || err) }];
+          }
+          render3();
+        });
+      }
     };
     render3();
   }
@@ -31422,6 +35076,7 @@ Please report this to https://github.com/markedjs/marked.`;
     let importMode = "merge";
     let importing = false;
     let csvText = "";
+    let mdText = "";
     let csvUnitId = mod.units[0]?.id || "__new__";
     let csvUnitTitle = mod.units[0]?.title || "Unit 1";
     let csvLessonTitle = "Quick Imported Cards";
@@ -31430,7 +35085,9 @@ Please report this to https://github.com/markedjs/marked.`;
       const validation = tab === "json" && rawJson.trim() ? parseAndValidateStudyImport(rawJson, {
         module: { slug: mod.slug, title: mod.title, code: mod.code, color: mod.color }
       }) : null;
+      const importDiff = validation?.ok && validation.bundle && importMode === "merge" && mod.units.length > 0 ? computeImportDiff(mod, validation.bundle) : null;
       const csvCards = tab === "csv" ? parseQuickCardsText(csvText) : [];
+      const mdGen = tab === "md" && mdText.trim() ? generateCardsFromMarkdown(mdText) : null;
       const isLargeLoadedFile = Boolean(loadedFileMeta && rawJson.length > 25e4);
       container.innerHTML = `
       <div class="study-editor-shell">
@@ -31440,19 +35097,22 @@ Please report this to https://github.com/markedjs/marked.`;
         </div>
 
         <div class="taro-card study-editor-section">
-          <div class="study-section-label">Export this module</div>
-          <p class="taro-muted">Download or copy this module in Taro Study JSON format to back up, share, or refine with an AI assistant.</p>
+          <div class="study-section-label">Export &amp; AI Authoring Prompts</div>
+          <p class="taro-muted">Download or copy this module in Taro Study JSON format, or copy a specialised AI prompt tailored to your subject.</p>
           <div class="study-btn-group">
             <button type="button" class="taro-btn taro-btn-primary" data-download-json>Download JSON</button>
             <button type="button" class="taro-btn" data-copy-json>Copy JSON</button>
-            <button type="button" class="taro-btn" data-copy-prompt>Copy AI Authoring Prompt</button>
-            <button type="button" class="taro-btn" data-copy-weak-prompt>Copy Weak Areas Prompt</button>
+            <button type="button" class="taro-btn" data-copy-prompt>AI Prompt (General)</button>
+            <button type="button" class="taro-btn" data-copy-coding-prompt>AI Prompt (Coding / CS)</button>
+            <button type="button" class="taro-btn" data-copy-graphics-prompt>AI Prompt (Graphics / Vulkan / GL)</button>
+            <button type="button" class="taro-btn" data-copy-weak-prompt>Weak Areas Prompt</button>
           </div>
         </div>
 
         ${canEdit ? `<div class="taro-card study-editor-section">
                 <div class="study-tabs" style="margin-bottom:10px">
                   <button type="button" class="study-tab${tab === "json" ? " is-active" : ""}" data-io-tab="json">JSON Module Import</button>
+                  <button type="button" class="study-tab${tab === "md" ? " is-active" : ""}" data-io-tab="md">Markdown Notes -&gt; Cards</button>
                   <button type="button" class="study-tab${tab === "csv" ? " is-active" : ""}" data-io-tab="csv">CSV / Tab Quick Cards</button>
                 </div>
 
@@ -31465,7 +35125,8 @@ Please report this to https://github.com/markedjs/marked.`;
                         </label>
                       </div>
                       <div class="study-btn-group" style="margin-bottom:10px">
-                        <button type="button" class="taro-btn" data-load-sample>Load sample module JSON</button>
+                        <button type="button" class="taro-btn" data-load-coding-sample>Load C++ &amp; Graphics starter</button>
+                        <button type="button" class="taro-btn" data-load-sample>Load general sample</button>
                         <select class="taro-input study-select" data-import-mode>
                           <option value="merge" ${importMode === "merge" ? "selected" : ""}>Merge into module (keeps progress on matching slugs)</option>
                           <option value="replace" ${importMode === "replace" ? "selected" : ""}>Replace all units &amp; lessons</option>
@@ -31477,6 +35138,7 @@ Please report this to https://github.com/markedjs/marked.`;
 
                       ${validation ? validation.ok ? `<div class="study-valid-box">
                                 <strong>Valid JSON:</strong> ${escapeHtml(validation.stats.moduleTitle)} · ${validation.stats.units} unit(s), ${validation.stats.lessons} lesson(s), ${validation.stats.flashcards} flashcard(s), ${validation.stats.questions} question(s).
+                                ${importDiff ? `<div style="margin-top:4px;font-size:12px"><strong>Merge diff:</strong> +${importDiff.newUnits} new / ${importDiff.updatedUnits} updated units · +${importDiff.newLessons} new / ${importDiff.updatedLessons} updated lessons · +${importDiff.newFlashcards} new cards · +${importDiff.newQuestions} new questions.</div>` : ""}
                                 ${validation.warnings.length > 0 ? `<ul class="study-warn-list">${validation.warnings.slice(0, 8).map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : ""}
                               </div>` : `<div class="study-error-box">
                                 <strong>Fix these issues before importing:</strong>
@@ -31488,7 +35150,25 @@ Please report this to https://github.com/markedjs/marked.`;
                         <button type="button" class="taro-btn taro-btn-primary" data-apply-import ${validation?.ok && !importing ? "" : "disabled"}>
                           ${importing ? "Importing..." : importMode === "replace" ? "Replace module contents" : "Merge into module"}
                         </button>
-                      </div>` : `<p class="taro-muted">Paste one flashcard per line separated by a <strong>Tab</strong> (from Quizlet, Anki, or Excel), <code> :: </code>, or a <strong>Comma</strong>.</p>
+                      </div>` : tab === "md" ? `<p class="taro-muted">Paste Markdown notes (e.g. from a Taro Note). Supports <code>- **Term**: definition</code>, <code>## Headings</code>, and Anki-style <code>{{c1::cloze}}</code> statements.</p>
+                        <div class="study-form-grid" style="margin-bottom:10px">
+                          <label class="study-field">
+                            <span>Target unit</span>
+                            <select class="taro-input study-select" data-csv-unit>
+                              ${mod.units.map((u) => `<option value="${escapeHtml(u.id)}" ${csvUnitId === u.id ? "selected" : ""}>${escapeHtml(u.title)}</option>`).join("")}
+                              <option value="__new__" ${csvUnitId === "__new__" ? "selected" : ""}>+ Create new unit...</option>
+                            </select>
+                          </label>
+                          <label class="study-field">
+                            <span>Lesson title</span>
+                            <input type="text" class="taro-input" value="${escapeHtml(csvLessonTitle)}" data-csv-lesson-title />
+                          </label>
+                        </div>
+                        <textarea class="taro-input study-json-area" rows="10" placeholder="- **RAII**: Bind resource cleanup to object lifetime.&#10;In std140, vec3 aligns to {{c1::16 bytes}}." data-md-input>${escapeHtml(mdText)}</textarea>
+                        ${mdGen && (mdGen.flashcards.length > 0 || mdGen.clozeQuestions.length > 0) ? `<div class="study-valid-box" style="margin-top:10px"><strong>Generated:</strong> ${mdGen.flashcards.length} flashcard(s) and ${mdGen.clozeQuestions.length} cloze question(s).</div>` : ""}
+                        <div class="study-row-end" style="margin-top:12px">
+                          <button type="button" class="taro-btn taro-btn-primary" data-apply-md ${mdGen && (mdGen.flashcards.length > 0 || mdGen.clozeQuestions.length > 0) ? "" : "disabled"}>Import generated items</button>
+                        </div>` : `<p class="taro-muted">Paste one flashcard per line separated by a <strong>Tab</strong> (from Quizlet, Anki, or Excel), <code> :: </code>, or a <strong>Comma</strong>.</p>
                       <div class="study-form-grid" style="margin-bottom:10px">
                         <label class="study-field">
                           <span>Target unit</span>
@@ -31517,7 +35197,8 @@ Please report this to https://github.com/markedjs/marked.`;
       container.querySelector("[data-close]")?.addEventListener("click", onClose);
       container.querySelectorAll("[data-io-tab]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          tab = btn.dataset.ioTab === "csv" ? "csv" : "json";
+          const nextTab = btn.dataset.ioTab;
+          tab = nextTab === "csv" ? "csv" : nextTab === "md" ? "md" : "json";
           render3();
         });
       });
@@ -31533,6 +35214,14 @@ Please report this to https://github.com/markedjs/marked.`;
         const res = await taro.ui.copyText(AI_AUTHORING_PROMPT);
         await taro.ui.toast(res.ok ? "Copied AI Authoring Prompt" : "Could not copy prompt", res.ok ? "success" : "error");
       });
+      container.querySelector("[data-copy-coding-prompt]")?.addEventListener("click", async () => {
+        const res = await taro.ui.copyText(CODING_AI_AUTHORING_PROMPT);
+        await taro.ui.toast(res.ok ? "Copied Coding / CS Authoring Prompt" : "Could not copy prompt", res.ok ? "success" : "error");
+      });
+      container.querySelector("[data-copy-graphics-prompt]")?.addEventListener("click", async () => {
+        const res = await taro.ui.copyText(GRAPHICS_AI_AUTHORING_PROMPT);
+        await taro.ui.toast(res.ok ? "Copied Graphics Programming Prompt" : "Could not copy prompt", res.ok ? "success" : "error");
+      });
       container.querySelector("[data-copy-weak-prompt]")?.addEventListener("click", async () => {
         const { prompt, count } = buildWeakAreasPrompt(mod, progressMap);
         const res = await taro.ui.copyText(prompt);
@@ -31540,6 +35229,12 @@ Please report this to https://github.com/markedjs/marked.`;
           res.ok ? `Copied Weak Areas Prompt (${count} item${count === 1 ? "" : "s"})` : "Could not copy prompt",
           res.ok ? "success" : "error"
         );
+      });
+      container.querySelector("[data-load-coding-sample]")?.addEventListener("click", () => {
+        const sample = createCodingSampleBundle();
+        loadedFileMeta = null;
+        rawJson = JSON.stringify({ schema_version: 1, module: { ...sample.module, units: sample.units } }, null, 2);
+        render3();
       });
       container.querySelector("[data-load-sample]")?.addEventListener("click", () => {
         const sample = createSampleBundle();
@@ -31639,6 +35334,79 @@ Please report this to https://github.com/markedjs/marked.`;
           }
         }, 220);
       });
+      container.querySelector("[data-md-input]")?.addEventListener("input", (e) => {
+        mdText = e.target.value;
+        if (inputDebounce !== null) window.clearTimeout(inputDebounce);
+        inputDebounce = window.setTimeout(() => {
+          inputDebounce = null;
+          render3();
+          const ta = container.querySelector("[data-md-input]");
+          if (ta) {
+            ta.focus();
+            ta.setSelectionRange(ta.value.length, ta.value.length);
+          }
+        }, 240);
+      });
+      container.querySelector("[data-apply-md]")?.addEventListener("click", async () => {
+        const gen = generateCardsFromMarkdown(mdText);
+        if (gen.flashcards.length === 0 && gen.clozeQuestions.length === 0) return;
+        const lessonId = makeId("les");
+        const lessonTitle = csvLessonTitle.trim() || "Notes Import";
+        const newLesson = {
+          id: lessonId,
+          unit_id: "",
+          slug: slugify(lessonTitle, "notes-import"),
+          title: lessonTitle,
+          summary_md: mdText.trim(),
+          position: 0,
+          flashcards: gen.flashcards.map((c2, i2) => ({
+            id: makeId("fc"),
+            lesson_id: lessonId,
+            slug: `md-card-${i2 + 1}`,
+            front: c2.front,
+            back: c2.back,
+            tags: [],
+            position: i2
+          })),
+          questions: gen.clozeQuestions.map((cq, i2) => ({
+            id: makeId("q"),
+            lesson_id: lessonId,
+            slug: `md-cloze-${i2 + 1}`,
+            type: "cloze",
+            difficulty: "medium",
+            tags: [],
+            position: i2,
+            payload: cq
+          }))
+        };
+        let nextUnits;
+        if (csvUnitId === "__new__" || !mod.units.some((u) => u.id === csvUnitId)) {
+          const unitId = makeId("unit");
+          const uTitle = csvUnitTitle.trim() || `Unit ${mod.units.length + 1}`;
+          newLesson.unit_id = unitId;
+          nextUnits = [
+            ...mod.units,
+            {
+              id: unitId,
+              slug: slugify(uTitle, `unit-${mod.units.length + 1}`),
+              title: uTitle,
+              color: STUDY_COLOR_PALETTE[mod.units.length % STUDY_COLOR_PALETTE.length],
+              position: mod.units.length,
+              lessons: [newLesson]
+            }
+          ];
+        } else {
+          nextUnits = mod.units.map((u) => {
+            if (u.id !== csvUnitId) return u;
+            newLesson.unit_id = u.id;
+            newLesson.position = u.lessons.length;
+            return { ...u, lessons: [...u.lessons, newLesson] };
+          });
+        }
+        await onSaveModule({ ...mod, units: nextUnits });
+        await taro.ui.toast(`Imported ${gen.flashcards.length} card(s) and ${gen.clozeQuestions.length} cloze question(s)`, "success");
+        onClose();
+      });
       container.querySelector("[data-apply-csv]")?.addEventListener("click", async () => {
         const cards = parseQuickCardsText(csvText);
         if (cards.length === 0) return;
@@ -31703,6 +35471,8 @@ Please report this to https://github.com/markedjs/marked.`;
     let masteryReps = resolvedMastery.repsToMaster ? String(resolvedMastery.repsToMaster) : "";
     let allowMasteryChallenge = resolvedMastery.allowMasteryChallenge;
     let challengePassPct = resolvedMastery.challengePassPct;
+    let examDate = mod.exam_date || "";
+    let targetMasteryPct = mod.target_mastery_pct || 90;
     let units = mod.units.map((u) => ({ ...u, lessons: [...u.lessons] }));
     const render3 = () => {
       container.innerHTML = `
@@ -31770,6 +35540,16 @@ Please report this to https://github.com/markedjs/marked.`;
             <label class="study-field">
               <span>Mastery Test pass score (%)</span>
               <input type="number" class="taro-input" min="60" max="100" value="${challengePassPct}" data-challenge-pass ${allowMasteryChallenge ? "" : "disabled"} />
+            </label>
+          </div>
+          <div class="study-form-grid" style="margin-top:10px">
+            <label class="study-field">
+              <span>Target exam date (optional)</span>
+              <input type="date" class="taro-input" value="${escapeHtml(examDate)}" data-exam-date />
+            </label>
+            <label class="study-field">
+              <span>Exam readiness goal (%)</span>
+              <input type="number" class="taro-input" min="60" max="100" value="${targetMasteryPct}" data-target-mastery />
             </label>
           </div>
         </div>
@@ -31861,6 +35641,13 @@ Please report this to https://github.com/markedjs/marked.`;
       container.querySelector("[data-challenge-pass]")?.addEventListener("input", (e) => {
         const n = Number(e.target.value);
         if (Number.isFinite(n)) challengePassPct = Math.max(60, Math.min(100, Math.round(n)));
+      });
+      container.querySelector("[data-exam-date]")?.addEventListener("input", (e) => {
+        examDate = e.target.value.trim();
+      });
+      container.querySelector("[data-target-mastery]")?.addEventListener("input", (e) => {
+        const n = Number(e.target.value);
+        if (Number.isFinite(n)) targetMasteryPct = Math.max(60, Math.min(100, Math.round(n)));
       });
       container.querySelector("[data-add-unit]")?.addEventListener("click", () => {
         const n = units.length + 1;
@@ -31990,6 +35777,8 @@ Please report this to https://github.com/markedjs/marked.`;
           description: description.trim() || void 0,
           color,
           mastery: nextMastery,
+          exam_date: /^\d{4}-\d{2}-\d{2}$/.test(examDate) ? examDate : void 0,
+          target_mastery_pct: Math.max(60, Math.min(100, Math.round(targetMasteryPct || 90))),
           units: units.map((u, i2) => ({
             ...u,
             title: u.title.trim() || `Unit ${i2 + 1}`,
@@ -32022,8 +35811,12 @@ Please report this to https://github.com/markedjs/marked.`;
     }
     let draft = JSON.parse(JSON.stringify(srcLesson));
     draft.glossary = draft.glossary || [];
+    draft.linked_items = draft.linked_items || [];
+    let workspaceItems = [];
     let tab = "notes";
     let previewNotes = false;
+    let bulkQuestionsMode = false;
+    let previewQuestion = false;
     let editingQIdx = null;
     let qDraftType = "mcq";
     let qDraftDifficulty = "medium";
@@ -32031,10 +35824,18 @@ Please report this to https://github.com/markedjs/marked.`;
     let qDraftPrompt = "";
     let qDraftExplanation = "";
     let qDraftHint = "";
+    let qDraftSolutionSteps = "";
+    let qDraftFollowupPrompt = "";
+    let qDraftFollowupAnswer = "";
     let qDraftCode = "";
     let qDraftCodeLang = "";
     let qDraftOptionsText = "Option A\nOption B\nOption C\nOption D";
     let qDraftCorrectIdx = 0;
+    let qDraftCorrectIndices = "1, 2";
+    let qDraftShortAnswers = "std::move\nmove";
+    let qDraftNumericExpected = "16";
+    let qDraftNumericTol = "0";
+    let qDraftNumericUnit = "bytes";
     let qDraftBool = true;
     let qDraftTemplate = "{{0}} is paired with {{1}}.";
     let qDraftBlanks = "Term A\nTerm B";
@@ -32042,8 +35843,20 @@ Please report this to https://github.com/markedjs/marked.`;
     let qDraftPairs = "Term A | Definition A\nTerm B | Definition B";
     let qDraftSteps = "Step 1\nStep 2\nStep 3";
     let qDraftBugLine = 1;
+    let qDraftFixedLine = "";
     let qDraftReasons = "";
     let qDraftReasonIdx = 0;
+    let qDraftParsonsLines = "int sum(int a, int b) {\n  return a + b;\n}";
+    let qDraftParsonsDistractors = "";
+    let qDraftBuckets = "Well-defined\nUndefined Behaviour";
+    let qDraftClassifyItems = "Unsigned overflow | 1\nNull dereference | 2";
+    let qDraftTimeWorst = "O(log n)";
+    let qDraftSpace = "O(1)";
+    void taro.workspace.listItems().then((items) => {
+      workspaceItems = items.filter((i2) => i2.id !== mod.id);
+      render3();
+    }).catch(() => {
+    });
     const loadQuestionIntoForm = (q) => {
       if (!q) {
         editingQIdx = -1;
@@ -32075,10 +35888,18 @@ Please report this to https://github.com/markedjs/marked.`;
       qDraftPrompt = p.prompt || "";
       qDraftExplanation = p.explanation || "";
       qDraftHint = p.hint || "";
-      qDraftCode = p.code || "";
+      qDraftSolutionSteps = Array.isArray(p.solution_steps) ? p.solution_steps.join("\n") : "";
+      qDraftFollowupPrompt = p.followup_prompt || "";
+      qDraftFollowupAnswer = p.followup_answer || "";
+      qDraftCode = p.code || p.diff || "";
       qDraftCodeLang = p.code_lang || "";
       if (Array.isArray(p.options)) qDraftOptionsText = p.options.join("\n");
       if (typeof p.correct_index === "number") qDraftCorrectIdx = p.correct_index;
+      if (Array.isArray(p.correct_indices)) qDraftCorrectIndices = p.correct_indices.map((i2) => i2 + 1).join(", ");
+      if (Array.isArray(p.answers)) qDraftShortAnswers = p.answers.join("\n");
+      if (typeof p.expected === "number") qDraftNumericExpected = String(p.expected);
+      if (typeof p.tolerance === "number") qDraftNumericTol = String(p.tolerance);
+      if (typeof p.unit === "string") qDraftNumericUnit = p.unit;
       if (typeof p.correct === "boolean") qDraftBool = p.correct;
       if (typeof p.template === "string") qDraftTemplate = p.template;
       if (Array.isArray(p.blanks)) qDraftBlanks = p.blanks.join("\n");
@@ -32086,24 +35907,118 @@ Please report this to https://github.com/markedjs/marked.`;
       if (Array.isArray(p.pairs)) qDraftPairs = p.pairs.map((pr) => `${pr.left} | ${pr.right}`).join("\n");
       if (Array.isArray(p.steps)) qDraftSteps = p.steps.join("\n");
       if (typeof p.buggy_line === "number") qDraftBugLine = p.buggy_line;
+      if (typeof p.fixed_line === "string") qDraftFixedLine = p.fixed_line;
       if (Array.isArray(p.reasons)) qDraftReasons = p.reasons.join("\n");
       if (typeof p.correct_reason_index === "number") qDraftReasonIdx = p.correct_reason_index;
+      if (Array.isArray(p.lines)) qDraftParsonsLines = p.lines.map((l) => `${"  ".repeat(l.indent || 0)}${l.text}`).join("\n");
+      if (Array.isArray(p.distractors)) qDraftParsonsDistractors = p.distractors.join("\n");
+      if (Array.isArray(p.buckets)) qDraftBuckets = p.buckets.join("\n");
+      if (Array.isArray(p.items)) qDraftClassifyItems = p.items.map((it2) => `${it2.text} | ${(it2.bucket || 0) + 1}`).join("\n");
+      if (typeof p.time_worst === "string") qDraftTimeWorst = p.time_worst;
+      if (typeof p.space === "string") qDraftSpace = p.space;
     };
     const buildQuestionFromForm = () => {
       const prompt = qDraftPrompt.trim();
       const explanation = qDraftExplanation.trim() || "Review the lesson notes for details.";
       const hint = qDraftHint.trim() || void 0;
+      const solution_steps = qDraftSolutionSteps.split("\n").map((s) => s.trim()).filter(Boolean);
+      const extras = {
+        ...solution_steps.length > 0 ? { solution_steps } : {},
+        ...qDraftFollowupPrompt.trim() ? { followup_prompt: qDraftFollowupPrompt.trim() } : {},
+        ...qDraftFollowupAnswer.trim() ? { followup_answer: qDraftFollowupAnswer.trim() } : {}
+      };
       if (!prompt) return { ok: false, error: "Prompt is required." };
-      if (qDraftType === "mcq" || qDraftType === "predict_output") {
+      if (qDraftType === "mcq" || qDraftType === "predict_output" || qDraftType === "code_review") {
         const options = qDraftOptionsText.split("\n").map((s) => s.trim()).filter(Boolean);
         if (options.length < 2) return { ok: false, error: "Add at least 2 options (one per line)." };
         const ci = Math.max(0, Math.min(options.length - 1, qDraftCorrectIdx));
-        if (qDraftType === "predict_output" && !qDraftCode.trim()) {
-          return { ok: false, error: "Predict Output questions need a code snippet." };
+        if ((qDraftType === "predict_output" || qDraftType === "code_review") && !qDraftCode.trim()) {
+          return { ok: false, error: `${QUESTION_TYPE_LABELS[qDraftType]} needs a code/diff snippet.` };
+        }
+        if (qDraftType === "code_review") {
+          return {
+            ok: true,
+            payload: { prompt, diff: qDraftCode, code_lang: qDraftCodeLang.trim() || void 0, options, correct_index: ci, hint, explanation, ...extras }
+          };
         }
         return {
           ok: true,
-          payload: qDraftType === "predict_output" ? { prompt, code: qDraftCode, code_lang: qDraftCodeLang.trim() || void 0, options, correct_index: ci, hint, explanation } : { prompt, code: qDraftCode.trim() ? qDraftCode : void 0, code_lang: qDraftCodeLang.trim() || void 0, options, correct_index: ci, hint, explanation }
+          payload: qDraftType === "predict_output" ? { prompt, code: qDraftCode, code_lang: qDraftCodeLang.trim() || void 0, options, correct_index: ci, hint, explanation, ...extras } : { prompt, code: qDraftCode.trim() ? qDraftCode : void 0, code_lang: qDraftCodeLang.trim() || void 0, options, correct_index: ci, hint, explanation, ...extras }
+        };
+      }
+      if (qDraftType === "multi_mcq") {
+        const options = qDraftOptionsText.split("\n").map((s) => s.trim()).filter(Boolean);
+        if (options.length < 2) return { ok: false, error: "Add at least 2 options." };
+        const indices = Array.from(
+          new Set(
+            qDraftCorrectIndices.split(/[,\s]+/).map((s) => Number(s.trim()) - 1).filter((n) => Number.isInteger(n) && n >= 0 && n < options.length)
+          )
+        ).sort((a2, b) => a2 - b);
+        if (indices.length === 0) return { ok: false, error: 'Specify at least 1 correct option number (e.g. "1, 3").' };
+        return {
+          ok: true,
+          payload: { prompt, code: qDraftCode.trim() || void 0, code_lang: qDraftCodeLang.trim() || void 0, options, correct_indices: indices, hint, explanation, ...extras }
+        };
+      }
+      if (qDraftType === "short_answer") {
+        const answers = qDraftShortAnswers.split("\n").map((s) => s.trim()).filter(Boolean);
+        if (answers.length === 0) return { ok: false, error: "Add at least 1 accepted answer." };
+        return {
+          ok: true,
+          payload: { prompt, code: qDraftCode.trim() || void 0, code_lang: qDraftCodeLang.trim() || void 0, answers, hint, explanation, ...extras }
+        };
+      }
+      if (qDraftType === "numeric") {
+        const expected = Number(qDraftNumericExpected);
+        if (!Number.isFinite(expected)) return { ok: false, error: "Expected value must be a valid number." };
+        const tol = Number(qDraftNumericTol);
+        return {
+          ok: true,
+          payload: {
+            prompt,
+            code: qDraftCode.trim() || void 0,
+            code_lang: qDraftCodeLang.trim() || void 0,
+            expected,
+            tolerance: Number.isFinite(tol) && tol > 0 ? tol : void 0,
+            unit: qDraftNumericUnit.trim() || void 0,
+            hint,
+            explanation,
+            ...extras
+          }
+        };
+      }
+      if (qDraftType === "parsons") {
+        const lines2 = qDraftParsonsLines.split("\n").filter((l) => l.trim().length > 0).map((l) => ({ text: l.trim(), indent: Math.min(4, Math.floor((l.match(/^(\s*)/)?.[1].length || 0) / 2)) }));
+        if (lines2.length < 2) return { ok: false, error: "Add at least 2 code lines (use 2 spaces per indent level)." };
+        const distractors = qDraftParsonsDistractors.split("\n").map((s) => s.trim()).filter(Boolean);
+        return {
+          ok: true,
+          payload: { prompt, code_lang: qDraftCodeLang.trim() || void 0, lines: lines2, distractors: distractors.length > 0 ? distractors : void 0, hint, explanation, ...extras }
+        };
+      }
+      if (qDraftType === "classify") {
+        const buckets = qDraftBuckets.split("\n").map((s) => s.trim()).filter(Boolean);
+        const items = qDraftClassifyItems.split("\n").map((line) => line.split("|")).filter((parts) => parts.length >= 2).map(([t, b]) => ({ text: t.trim(), bucket: Math.max(0, Math.min(buckets.length - 1, Number(b.trim()) - 1)) })).filter((it2) => it2.text && Number.isInteger(it2.bucket));
+        if (buckets.length < 2 || items.length < 2) return { ok: false, error: 'Add at least 2 buckets and 2 items formatted as "Item | BucketNumber".' };
+        return {
+          ok: true,
+          payload: { prompt, code_lang: qDraftCodeLang.trim() || void 0, buckets, items, hint, explanation, ...extras }
+        };
+      }
+      if (qDraftType === "complexity") {
+        if (!qDraftTimeWorst.trim() || !qDraftSpace.trim()) return { ok: false, error: "Set both worst-case time and space complexity." };
+        return {
+          ok: true,
+          payload: {
+            prompt,
+            code: qDraftCode.trim() || void 0,
+            code_lang: qDraftCodeLang.trim() || void 0,
+            time_worst: qDraftTimeWorst.trim(),
+            space: qDraftSpace.trim(),
+            hint,
+            explanation,
+            ...extras
+          }
         };
       }
       if (qDraftType === "true_false") {
@@ -32209,6 +36124,18 @@ Please report this to https://github.com/markedjs/marked.`;
       ).join("")}
             </select>
           </label>
+          ${workspaceItems.length > 0 ? `<div class="study-field" style="margin-top:8px">
+                  <span>Linked workspace items (Notes, Drive PDFs, Boards)</span>
+                  <div class="study-linked-row">
+                    ${(draft.linked_items || []).map(
+        (li, liIdx) => `<span class="study-pill">${escapeHtml(li.title)} <button type="button" class="study-ghost-btn" data-rm-link="${liIdx}">×</button></span>`
+      ).join("")}
+                  </div>
+                  <select class="taro-input" data-add-link style="margin-top:4px">
+                    <option value="">+ Link a Note, Drive, or Board...</option>
+                    ${workspaceItems.filter((wi) => !(draft.linked_items || []).some((li) => li.itemId === wi.id)).map((wi) => `<option value="${escapeHtml(wi.id)}">${escapeHtml(wi.title)} (${escapeHtml(wi.kind)})</option>`).join("")}
+                  </select>
+                </div>` : ""}
         </div>
 
         <div class="study-tabs">
@@ -32339,18 +36266,32 @@ Please report this to https://github.com/markedjs/marked.`;
         if (editingQIdx !== null) {
           const types = [
             { id: "mcq", label: "Multiple Choice" },
+            { id: "multi_mcq", label: "Multi-Select (All that apply)" },
             { id: "true_false", label: "True / False" },
             { id: "cloze", label: "Cloze (Fill in the blank)" },
+            { id: "short_answer", label: "Short Answer (Typed)" },
+            { id: "numeric", label: "Numeric (With tolerance & unit)" },
             { id: "match_pairs", label: "Match Pairs" },
             { id: "order_steps", label: "Order Steps" },
-            { id: "predict_output", label: "Predict Output" },
-            { id: "spot_bug", label: "Spot the Bug" }
+            { id: "predict_output", label: "Predict Output (Code)" },
+            { id: "spot_bug", label: "Spot the Bug (Code)" },
+            { id: "parsons", label: "Parsons Code (Order + Indent)" },
+            { id: "classify", label: "Classify into Buckets" },
+            { id: "code_review", label: "Code Review (Git Diff)" },
+            { id: "complexity", label: "Big-O Complexity" }
           ];
           body.innerHTML = `
           <div class="study-editor-head" style="margin-bottom:8px">
             <strong>${editingQIdx === -1 ? "New question" : `Edit question #${editingQIdx + 1}`}</strong>
-            <button type="button" class="taro-btn" data-q-cancel>Back to list</button>
+            <div class="study-btn-group">
+              <button type="button" class="taro-btn" data-q-preview>${previewQuestion ? "Hide preview" : "Preview"}</button>
+              <button type="button" class="taro-btn" data-q-cancel>Back to list</button>
+            </div>
           </div>
+          ${previewQuestion ? `<div class="study-valid-box" style="margin-bottom:10px">
+                  <div class="study-section-label">Live Prompt Preview</div>
+                  <div class="study-prose">${renderRichHtml(qDraftPrompt, { inline: false, glossary: draft.glossary || [] })}</div>
+                </div>` : ""}
           <div class="study-form-grid">
             <label class="study-field">
               <span>Question type</span>
@@ -32380,19 +36321,41 @@ Please report this to https://github.com/markedjs/marked.`;
             <span>Prompt</span>
             <textarea class="taro-input" rows="2" data-q-prompt>${escapeHtml(qDraftPrompt)}</textarea>
           </label>
-          ${qDraftType === "mcq" || qDraftType === "predict_output" || qDraftType === "true_false" || qDraftType === "spot_bug" ? `<div class="study-form-grid" style="margin-top:8px">
+          ${qDraftType === "mcq" || qDraftType === "multi_mcq" || qDraftType === "predict_output" || qDraftType === "true_false" || qDraftType === "spot_bug" || qDraftType === "short_answer" || qDraftType === "numeric" || qDraftType === "code_review" || qDraftType === "complexity" ? `<div class="study-form-grid" style="margin-top:8px">
                   <label class="study-field">
-                    <span>Code snippet ${qDraftType === "predict_output" || qDraftType === "spot_bug" ? "(required)" : "(optional)"}</span>
+                    <span>${qDraftType === "code_review" ? "Git diff (+ / - lines, required)" : `Code snippet ${qDraftType === "predict_output" || qDraftType === "spot_bug" ? "(required)" : "(optional)"}`}</span>
                     <textarea class="taro-input study-json-area" rows="4" data-q-code>${escapeHtml(qDraftCode)}</textarea>
                   </label>
                   <label class="study-field">
-                    <span>Code language (e.g. cpp, python, js)</span>
+                    <span>Code language (e.g. cpp, csharp, glsl, rust)</span>
                     <input type="text" class="taro-input" value="${escapeHtml(qDraftCodeLang)}" data-q-lang />
                   </label>
                 </div>` : ""}
-          ${qDraftType === "mcq" || qDraftType === "predict_output" ? `<div class="study-form-grid" style="margin-top:8px">
+          ${qDraftType === "mcq" || qDraftType === "predict_output" || qDraftType === "code_review" ? `<div class="study-form-grid" style="margin-top:8px">
                   <label class="study-field"><span>Options (one per line)</span><textarea class="taro-input" rows="4" data-q-opts>${escapeHtml(qDraftOptionsText)}</textarea></label>
                   <label class="study-field"><span>Correct option number (1-based)</span><input type="number" class="taro-input" min="1" value="${qDraftCorrectIdx + 1}" data-q-cidx /></label>
+                </div>` : ""}
+          ${qDraftType === "multi_mcq" ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Options (one per line)</span><textarea class="taro-input" rows="4" data-q-opts>${escapeHtml(qDraftOptionsText)}</textarea></label>
+                  <label class="study-field"><span>Correct option numbers (e.g. 1, 3)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftCorrectIndices)}" data-q-cindices /></label>
+                </div>` : ""}
+          ${qDraftType === "short_answer" ? `<label class="study-field" style="margin-top:8px"><span>Accepted answers (one per line)</span><textarea class="taro-input" rows="3" data-q-short-ans>${escapeHtml(qDraftShortAnswers)}</textarea></label>` : ""}
+          ${qDraftType === "numeric" ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Expected number</span><input type="text" class="taro-input" value="${escapeHtml(qDraftNumericExpected)}" data-q-num-exp /></label>
+                  <label class="study-field"><span>Tolerance (±, 0 for exact)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftNumericTol)}" data-q-num-tol /></label>
+                  <label class="study-field"><span>Unit (optional, e.g. bytes, ms)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftNumericUnit)}" data-q-num-unit /></label>
+                </div>` : ""}
+          ${qDraftType === "parsons" ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Code lines in order (2 spaces = 1 indent)</span><textarea class="taro-input study-json-area" rows="5" data-q-parsons>${escapeHtml(qDraftParsonsLines)}</textarea></label>
+                  <label class="study-field"><span>Optional distractor lines (one per line)</span><textarea class="taro-input study-json-area" rows="5" data-q-parsons-dist>${escapeHtml(qDraftParsonsDistractors)}</textarea></label>
+                </div>` : ""}
+          ${qDraftType === "classify" ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Buckets (one per line)</span><textarea class="taro-input" rows="3" data-q-buckets>${escapeHtml(qDraftBuckets)}</textarea></label>
+                  <label class="study-field"><span>Items ("Item text | BucketNumber", 1-based)</span><textarea class="taro-input" rows="4" data-q-citems>${escapeHtml(qDraftClassifyItems)}</textarea></label>
+                </div>` : ""}
+          ${qDraftType === "complexity" ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Worst-case time (e.g. O(n log n))</span><input type="text" class="taro-input" value="${escapeHtml(qDraftTimeWorst)}" data-q-tworst /></label>
+                  <label class="study-field"><span>Auxiliary space (e.g. O(1))</span><input type="text" class="taro-input" value="${escapeHtml(qDraftSpace)}" data-q-space /></label>
                 </div>` : ""}
           ${qDraftType === "true_false" ? `<label class="study-field" style="margin-top:8px">
                   <span>Correct answer</span>
@@ -32417,11 +36380,16 @@ Please report this to https://github.com/markedjs/marked.`;
             <label class="study-field"><span>Explanation</span><textarea class="taro-input" rows="2" data-q-expl>${escapeHtml(qDraftExplanation)}</textarea></label>
             <label class="study-field"><span>Hint (optional)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftHint)}" data-q-hint /></label>
           </div>
+          <label class="study-field" style="margin-top:8px"><span>Worked solution steps (optional, one per line)</span><textarea class="taro-input" rows="2" data-q-sol-steps>${escapeHtml(qDraftSolutionSteps)}</textarea></label>
           <div class="study-row-end" style="margin-top:12px">
             <button type="button" class="taro-btn" data-q-cancel-2>Cancel</button>
             <button type="button" class="taro-btn taro-btn-primary" data-q-save>Save question</button>
           </div>
         `;
+          body.querySelector("[data-q-preview]")?.addEventListener("click", () => {
+            previewQuestion = !previewQuestion;
+            render3();
+          });
           body.querySelector("[data-q-cancel]")?.addEventListener("click", () => {
             editingQIdx = null;
             render3();
@@ -32488,6 +36456,42 @@ Please report this to https://github.com/markedjs/marked.`;
           body.querySelector("[data-q-hint]")?.addEventListener("input", (e) => {
             qDraftHint = e.target.value;
           });
+          body.querySelector("[data-q-sol-steps]")?.addEventListener("input", (e) => {
+            qDraftSolutionSteps = e.target.value;
+          });
+          body.querySelector("[data-q-cindices]")?.addEventListener("input", (e) => {
+            qDraftCorrectIndices = e.target.value;
+          });
+          body.querySelector("[data-q-short-ans]")?.addEventListener("input", (e) => {
+            qDraftShortAnswers = e.target.value;
+          });
+          body.querySelector("[data-q-num-exp]")?.addEventListener("input", (e) => {
+            qDraftNumericExpected = e.target.value;
+          });
+          body.querySelector("[data-q-num-tol]")?.addEventListener("input", (e) => {
+            qDraftNumericTol = e.target.value;
+          });
+          body.querySelector("[data-q-num-unit]")?.addEventListener("input", (e) => {
+            qDraftNumericUnit = e.target.value;
+          });
+          body.querySelector("[data-q-parsons]")?.addEventListener("input", (e) => {
+            qDraftParsonsLines = e.target.value;
+          });
+          body.querySelector("[data-q-parsons-dist]")?.addEventListener("input", (e) => {
+            qDraftParsonsDistractors = e.target.value;
+          });
+          body.querySelector("[data-q-buckets]")?.addEventListener("input", (e) => {
+            qDraftBuckets = e.target.value;
+          });
+          body.querySelector("[data-q-citems]")?.addEventListener("input", (e) => {
+            qDraftClassifyItems = e.target.value;
+          });
+          body.querySelector("[data-q-tworst]")?.addEventListener("input", (e) => {
+            qDraftTimeWorst = e.target.value;
+          });
+          body.querySelector("[data-q-space]")?.addEventListener("input", (e) => {
+            qDraftSpace = e.target.value;
+          });
           body.querySelector("[data-q-save]")?.addEventListener("click", async () => {
             const built = buildQuestionFromForm();
             if (!built.ok) {
@@ -32523,21 +36527,54 @@ Please report this to https://github.com/markedjs/marked.`;
         } else {
           body.innerHTML = `
           <div class="study-editor-head" style="margin-bottom:8px">
-            <span class="taro-muted">All 7 interactive question types supported.</span>
-            <button type="button" class="taro-btn" data-add-q>+ Add question</button>
+            <span class="taro-muted">All 15 interactive question types supported.</span>
+            <div class="study-btn-group">
+              <button type="button" class="taro-btn${bulkQuestionsMode ? " taro-btn-primary" : ""}" data-toggle-bulk-q>${bulkQuestionsMode ? "Standard list" : "Bulk difficulty & mastery"}</button>
+              <button type="button" class="taro-btn" data-add-q>+ Add question</button>
+            </div>
           </div>
           <div class="study-manage-list">
             ${draft.questions.map(
-            (q, i2) => `<div class="study-manage-row">
-                  <span class="study-badge">${escapeHtml(q.type.replace("_", " "))}</span>
-                  <span class="study-badge ${q.difficulty === "easy" ? "is-good" : q.difficulty === "hard" ? "is-warn" : ""}">${escapeHtml(q.difficulty)}${q.mastery_reps ? ` · ${q.mastery_reps}x` : ""}</span>
-                  <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 100))}</span>
-                  <button type="button" class="taro-btn" data-q-edit="${i2}">Edit</button>
-                  <button type="button" class="taro-btn study-danger-btn" data-q-del="${i2}">Remove</button>
-                </div>`
+            (q, i2) => bulkQuestionsMode ? `<div class="study-manage-row">
+                        <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type)}</span>
+                        <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 75))}</span>
+                        <select class="taro-input study-move-unit-select" data-bulk-diff="${i2}">
+                          <option value="easy" ${q.difficulty === "easy" ? "selected" : ""}>Easy</option>
+                          <option value="medium" ${q.difficulty === "medium" ? "selected" : ""}>Medium</option>
+                          <option value="hard" ${q.difficulty === "hard" ? "selected" : ""}>Hard</option>
+                        </select>
+                        <select class="taro-input study-move-unit-select" data-bulk-mreps="${i2}">
+                          <option value="" ${!q.mastery_reps ? "selected" : ""}>Auto reps</option>
+                          ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${q.mastery_reps === n ? "selected" : ""}>${n}x</option>`).join("")}
+                        </select>
+                      </div>` : `<div class="study-manage-row">
+                        <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type.replace("_", " "))}</span>
+                        <span class="study-badge ${q.difficulty === "easy" ? "is-good" : q.difficulty === "hard" ? "is-warn" : ""}">${escapeHtml(q.difficulty)}${q.mastery_reps ? ` · ${q.mastery_reps}x` : ""}</span>
+                        <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 100))}</span>
+                        <button type="button" class="taro-btn" data-q-edit="${i2}">Edit</button>
+                        <button type="button" class="taro-btn study-danger-btn" data-q-del="${i2}">Remove</button>
+                      </div>`
           ).join("")}
           </div>
         `;
+          body.querySelector("[data-toggle-bulk-q]")?.addEventListener("click", () => {
+            bulkQuestionsMode = !bulkQuestionsMode;
+            render3();
+          });
+          body.querySelectorAll("[data-bulk-diff]").forEach((sel) => {
+            sel.addEventListener("change", () => {
+              const idx = Number(sel.dataset.bulkDiff);
+              if (draft.questions[idx]) draft.questions[idx].difficulty = sel.value;
+            });
+          });
+          body.querySelectorAll("[data-bulk-mreps]").forEach((sel) => {
+            sel.addEventListener("change", () => {
+              const idx = Number(sel.dataset.bulkMreps);
+              if (draft.questions[idx]) {
+                draft.questions[idx].mastery_reps = sel.value ? Number(sel.value) : void 0;
+              }
+            });
+          });
           body.querySelector("[data-add-q]")?.addEventListener("click", () => {
             loadQuestionIntoForm(null);
             render3();
@@ -32573,6 +36610,20 @@ Please report this to https://github.com/markedjs/marked.`;
       container.querySelector("[data-les-mastery-reps]")?.addEventListener("change", (e) => {
         const val = e.target.value;
         draft.mastery_reps = val ? Math.max(1, Math.min(6, Math.round(Number(val)))) : void 0;
+      });
+      container.querySelector("[data-add-link]")?.addEventListener("change", (e) => {
+        const id = e.target.value;
+        const found = workspaceItems.find((w) => w.id === id);
+        if (found) {
+          draft.linked_items = [...draft.linked_items || [], { itemId: found.id, title: found.title, kind: found.kind }];
+          render3();
+        }
+      });
+      container.querySelectorAll("[data-rm-link]").forEach((b) => {
+        b.addEventListener("click", () => {
+          draft.linked_items = (draft.linked_items || []).filter((_2, i2) => i2 !== Number(b.dataset.rmLink));
+          render3();
+        });
       });
       container.querySelectorAll("[data-ed-tab]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -32610,13 +36661,17 @@ Please report this to https://github.com/markedjs/marked.`;
     let soundOn = true;
     let launcherUnitIds = /* @__PURE__ */ new Set();
     let pickUnitsOpen = false;
+    let filtersDrawerOpen = false;
     let launcherTag = "";
+    let launcherDifficulty = "";
+    let launcherQType = "";
     let launcherOrder = "smart";
     let launcherLimit = 12;
     let mod = parseModuleFromDocData(itemId, null, itemTitle);
     let progressMap = {};
     let profile = defaultStudyProfile(dailyGoal);
     let activityMap = {};
+    let analytics = defaultStudyAnalytics();
     let workspaceModules = [];
     let activeTab = "path";
     let subView = { kind: "main" };
@@ -32654,11 +36709,12 @@ Please report this to https://github.com/markedjs/marked.`;
     };
     const loadAll = async () => {
       await syncSettings();
-      const [itemInfo, rawData, prog, userState] = await Promise.all([
+      const [itemInfo, rawData, prog, userState, loadedAnalytics] = await Promise.all([
         taro.workspace.getItem(itemId).catch(() => null),
         taro.item.getData().catch(() => ({})),
         loadModuleProgress(taro, itemId),
-        loadUserStudyState(taro, dailyGoal)
+        loadUserStudyState(taro, dailyGoal),
+        loadStudyAnalytics(taro)
       ]);
       if (itemInfo?.title) itemTitle = itemInfo.title;
       docKeys = Object.keys(rawData || {});
@@ -32666,6 +36722,7 @@ Please report this to https://github.com/markedjs/marked.`;
       progressMap = prog;
       profile = userState.profile;
       activityMap = userState.activityMap;
+      analytics = loadedAnalytics;
     };
     const saveModule = async (next) => {
       mod = next;
@@ -32682,6 +36739,15 @@ Please report this to https://github.com/markedjs/marked.`;
       progressMap = res.progressMap;
       profile = res.profile;
       activityMap = res.activityMap;
+      if (opts.questionOutcomes && opts.questionOutcomes.length > 0 || opts.examRecord) {
+        analytics = await recordStudyAnalyticsBatch(taro, {
+          questionOutcomes: opts.questionOutcomes,
+          examRecord: opts.examRecord
+        });
+      }
+    };
+    const handleLogStudyMinutes = async (minutes) => {
+      activityMap = await logStudyMinutes(taro, minutes, dailyGoal);
     };
     const closeSubView = () => {
       if (cleanupSubView) {
@@ -32884,7 +36950,7 @@ Please report this to https://github.com/markedjs/marked.`;
             <div class="study-stat-box"><div class="study-stat-num">${recap.xp}</div><div class="study-stat-label">XP (${recap.xp >= recap.prevXp ? "+" : ""}${recap.xp - recap.prevXp} vs prior)</div></div>
             <div class="study-stat-box"><div class="study-stat-num">${recap.reviewed}</div><div class="study-stat-label">Items reviewed</div></div>
             <div class="study-stat-box"><div class="study-stat-num">${recap.activeDays}/7</div><div class="study-stat-label">Active days</div></div>
-            <div class="study-stat-box"><div class="study-stat-num">${recap.nowStrong}</div><div class="study-stat-label">Now strong (70%+)</div></div>
+            <div class="study-stat-box"><div class="study-stat-num">${today.study_minutes || 0}m</div><div class="study-stat-label">Focus today</div></div>
           </div>
           <div class="study-section-label" style="margin-top:14px">12-Week Activity Heatmap</div>
           <div class="study-heatmap">
@@ -32893,6 +36959,70 @@ Please report this to https://github.com/markedjs/marked.`;
       ).join("")}
           </div>
         </div>
+
+        ${(() => {
+        const examPlan = computeExamPlan(mod, progressMap);
+        if (!examPlan) return "";
+        return `<div class="taro-card study-overview-card">
+            <div class="study-editor-head" style="margin-bottom:8px">
+              <div class="study-section-label" style="margin:0">Exam Readiness · ${escapeHtml(examPlan.examDate)}</div>
+              <span class="study-badge is-${examPlan.tone}">${escapeHtml(examPlan.statusLabel)}</span>
+            </div>
+            <div class="study-stat-row">
+              <div class="study-stat-box"><div class="study-stat-num">${examPlan.daysLeft >= 0 ? `${examPlan.daysLeft}d` : "Past"}</div><div class="study-stat-label">Days left</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${examPlan.readinessPct}%</div><div class="study-stat-label">Readiness (goal ${examPlan.targetPct}%)</div></div>
+              <div class="study-stat-box"><div class="study-stat-num">${examPlan.recommendedDailyItems}</div><div class="study-stat-label">Recommended items/day</div></div>
+            </div>
+            ${examPlan.recommendedDailyItems > 0 ? `<div class="study-btn-group" style="margin-top:10px">
+                    <button type="button" class="taro-btn taro-btn-primary" data-start-exam-plan="${examPlan.recommendedDailyItems}">Start Today's Plan (${Math.min(25, examPlan.recommendedDailyItems)} items)</button>
+                  </div>` : ""}
+          </div>`;
+      })()}
+
+        ${(() => {
+        const typeRows = Object.entries(analytics.byType).filter(([, s]) => s.answered > 0).map(([t, s]) => ({
+          label: QUESTION_TYPE_LABELS[t] || t,
+          answered: s.answered,
+          pct: Math.round(s.correct / s.answered * 100)
+        })).sort((a2, b) => a2.pct - b.pct);
+        const tagRows = Object.entries(analytics.byTag).filter(([, s]) => s.answered >= 2).map(([tag, s]) => ({
+          tag,
+          answered: s.answered,
+          pct: Math.round(s.correct / s.answered * 100)
+        })).sort((a2, b) => a2.pct - b.pct).slice(0, 8);
+        if (typeRows.length === 0 && tagRows.length === 0 && analytics.examHistory.length === 0) return "";
+        return `<div class="taro-card study-overview-card">
+            <div class="study-section-label">Accuracy Breakdown (Weakest First)</div>
+            ${typeRows.length > 0 ? `<div class="study-breakdown-box">
+                    ${typeRows.map((r) => {
+          const col = r.pct >= 80 ? "#1FBB74" : r.pct >= 55 ? "#FFB700" : "#FA5130";
+          return `<div class="study-breakdown-row">
+                          <div class="study-breakdown-info">
+                            <div class="study-breakdown-title">${escapeHtml(r.label)} <span class="taro-muted">(${r.answered} answered)</span></div>
+                            <div class="study-progress-track"><div class="study-progress-fill" style="width:${r.pct}%;background:${col}"></div></div>
+                          </div>
+                          <span class="study-breakdown-pct" style="color:${col}">${r.pct}%</span>
+                        </div>`;
+        }).join("")}
+                  </div>` : ""}
+            ${tagRows.length > 0 ? `<div class="study-section-label" style="margin-top:12px">By Tag</div>
+                  <div class="study-pill-row">
+                    ${tagRows.map(
+          (r) => `<span class="study-badge ${r.pct >= 80 ? "is-good" : r.pct >= 55 ? "is-warn" : "is-danger"}">#${escapeHtml(r.tag)} · ${r.pct}%</span>`
+        ).join("")}
+                  </div>` : ""}
+            ${analytics.examHistory.length > 0 ? `<div class="study-section-label" style="margin-top:12px">Recent Mock Exams (${analytics.examHistory.length})</div>
+                  <div class="study-manage-list">
+                    ${analytics.examHistory.slice(0, 6).map(
+          (ex) => `<div class="study-manage-row">
+                          <span class="study-badge ${ex.passed ? "is-good" : "is-danger"}">${ex.pct}%</span>
+                          <span>${escapeHtml(ex.moduleTitle)}</span>
+                          <span class="taro-muted">${ex.correct}/${ex.total} · ${escapeHtml(ex.date.slice(0, 10))}</span>
+                        </div>`
+        ).join("")}
+                  </div>` : ""}
+          </div>`;
+      })()}
 
         <div class="taro-card study-overview-card">
           <div class="study-editor-head" style="margin-bottom:8px">
@@ -32984,6 +37114,11 @@ Please report this to https://github.com/markedjs/marked.`;
           render3();
         });
       });
+      mount.querySelector("[data-start-exam-plan]")?.addEventListener("click", (e) => {
+        const lim = Math.min(25, Number(e.currentTarget.dataset.startExamPlan) || 15);
+        subView = { kind: "quest", title: `${mod.title}: Today's Exam Plan`, filter: "all", order: "smart", limit: lim };
+        render3();
+      });
       mount.querySelector("[data-new-ws-mod]")?.addEventListener("click", async () => {
         const created = await taro.workspace.createItem({
           kind: STUDY_ITEM_KIND,
@@ -33011,10 +37146,17 @@ Please report this to https://github.com/markedjs/marked.`;
           <div class="study-path-card-titles">
             <div class="study-path-card-badges">
               <span class="study-tier-pill is-${lStats.tier}">${TIER_LABELS[lStats.tier]} · ${lStats.masteryPct}%</span>
-              ${lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-ready-badge">Ready to review</span>` : ""}
+              ${lStats.needsRefresh ? `<span class="study-badge is-warn">Needs refresh</span>` : ""}
+              ${lStats.retentionPct > 0 && lStats.startedItems > 0 ? `<span class="study-badge">${lStats.retentionPct}% retention</span>` : ""}
+              ${!lStats.needsRefresh && lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-ready-badge">Ready to review</span>` : ""}
             </div>
             <h4 class="study-path-card-title">${escapeHtml(lesson.title)}</h4>
             ${lesson.subtitle ? `<p class="study-path-card-sub taro-muted">${escapeHtml(lesson.subtitle)}</p>` : ""}
+            ${lesson.linked_items && lesson.linked_items.length > 0 ? `<div class="study-linked-row">
+                    ${lesson.linked_items.map(
+        (li) => `<button type="button" class="study-filter-pill" data-open-linked="${escapeHtml(li.itemId)}" title="Open linked ${escapeHtml(li.kind)}">${escapeHtml(li.title)}</button>`
+      ).join("")}
+                  </div>` : ""}
           </div>
           ${canEdit ? `<button type="button" class="study-icon-btn" data-les-edit="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}" title="Inspect or edit cards and questions">Edit</button>` : ""}
         </div>
@@ -33067,13 +37209,20 @@ Please report this to https://github.com/markedjs/marked.`;
           <p class="taro-muted">Import AI-generated JSON from your lecture notes, try the built-in sample module, or add your first unit manually.</p>
           <div class="study-btn-group">
             ${canEdit ? `<button type="button" class="taro-btn taro-btn-primary" data-empty-import>Import JSON</button>` : ""}
-            ${canEdit ? `<button type="button" class="taro-btn" data-empty-sample>Load sample module</button>` : ""}
+            ${canEdit ? `<button type="button" class="taro-btn" data-empty-coding-sample>Load C++ &amp; Graphics starter</button>` : ""}
+            ${canEdit ? `<button type="button" class="taro-btn" data-empty-sample>Load general sample</button>` : ""}
             ${canEdit ? `<button type="button" class="taro-btn" data-empty-add-unit>+ Add unit</button>` : ""}
           </div>
         </div>
       `;
         mount.querySelector("[data-empty-import]")?.addEventListener("click", () => {
           subView = { kind: "import_export" };
+          render3();
+        });
+        mount.querySelector("[data-empty-coding-sample]")?.addEventListener("click", async () => {
+          const merged = mergeImportBundleIntoModule(mod, createCodingSampleBundle(), "replace");
+          await saveModule(merged);
+          await taro.ui.toast("Loaded C++ & Graphics starter module", "success");
           render3();
         });
         mount.querySelector("[data-empty-sample]")?.addEventListener("click", async () => {
@@ -33115,6 +37264,10 @@ Please report this to https://github.com/markedjs/marked.`;
         );
         return { unit: u, lessons: matchedLessons };
       }).filter((x) => !dirFilterLower || x.lessons.length > 0 || x.unit.title.toLowerCase().includes(dirFilterLower));
+      const availableTypes = Array.from(new Set(questions.map((q) => q.type)));
+      if (launcherQType && !availableTypes.includes(launcherQType)) launcherQType = "";
+      const activeFilterCount = (launcherTag ? 1 : 0) + (launcherDifficulty ? 1 : 0) + (launcherQType ? 1 : 0) + (selectedUnitList.length > 0 ? 1 : 0);
+      const nextRecommended = findNextSuggestedLesson();
       mount.innerHTML = `
       <div class="study-launcher taro-card">
         <div class="study-launcher-top">
@@ -33122,12 +37275,9 @@ Please report this to https://github.com/markedjs/marked.`;
             <button type="button" class="study-seg-btn${launcherOrder === "smart" && !pickUnitsOpen ? " is-active" : ""}" data-launcher-order-btn="smart">Due &amp; weak</button>
             <button type="button" class="study-seg-btn${launcherOrder === "random" && !pickUnitsOpen ? " is-active" : ""}" data-launcher-order-btn="random">Random</button>
             ${mod.units.length > 1 ? `<button type="button" class="study-seg-btn${pickUnitsOpen || selectedUnitList.length > 0 ? " is-active" : ""}" data-toggle-pick-units>Pick units${selectedUnitList.length > 0 ? ` (${selectedUnitList.length})` : ""}</button>` : ""}
+            <button type="button" class="study-seg-btn${filtersDrawerOpen || activeFilterCount > 0 ? " is-active" : ""}" data-toggle-filters>Filters${activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</button>
           </div>
           <div class="study-launcher-right-controls">
-            ${availableTags.length > 0 ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by tag" data-launcher-tag>
-                    <option value="">All tags</option>
-                    ${availableTags.map((t) => `<option value="${escapeHtml(t)}" ${launcherTag === t ? "selected" : ""}>#${escapeHtml(t)}</option>`).join("")}
-                  </select>` : ""}
             <div class="study-length-pills" role="group" aria-label="Session length">
               <span class="taro-muted" style="font-size:11px;font-weight:600">Length</span>
               ${[8, 12, 20, 0].map(
@@ -33136,6 +37286,24 @@ Please report this to https://github.com/markedjs/marked.`;
             </div>
           </div>
         </div>
+        ${filtersDrawerOpen ? `<div class="study-launcher-filters">
+                <select class="taro-input study-select study-limit-select" aria-label="Filter by difficulty" data-launcher-diff>
+                  <option value="">All difficulties</option>
+                  <option value="easy" ${launcherDifficulty === "easy" ? "selected" : ""}>Easy</option>
+                  <option value="medium" ${launcherDifficulty === "medium" ? "selected" : ""}>Medium</option>
+                  <option value="hard" ${launcherDifficulty === "hard" ? "selected" : ""}>Hard</option>
+                </select>
+                ${availableTypes.length > 1 ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by question type" data-launcher-qtype>
+                        <option value="">All question types</option>
+                        ${availableTypes.map(
+        (t) => `<option value="${t}" ${launcherQType === t ? "selected" : ""}>${escapeHtml(QUESTION_TYPE_LABELS[t] || t)}</option>`
+      ).join("")}
+                      </select>` : ""}
+                ${availableTags.length > 0 ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by tag" data-launcher-tag>
+                        <option value="">All tags</option>
+                        ${availableTags.map((t) => `<option value="${escapeHtml(t)}" ${launcherTag === t ? "selected" : ""}>#${escapeHtml(t)}</option>`).join("")}
+                      </select>` : ""}
+              </div>` : ""}
         ${mod.units.length > 1 && pickUnitsOpen ? `<div class="study-launcher-units">
                 <button type="button" class="study-filter-pill${selectedUnitList.length === 0 ? " is-active" : ""}" data-unit-chip="all">All units</button>
                 ${mod.units.map((u, uIdx) => {
@@ -33149,8 +37317,12 @@ Please report this to https://github.com/markedjs/marked.`;
               </div>` : ""}
         <div class="study-btn-group">
           <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-quest="all" ${questions.length === 0 ? "disabled" : ""}>Smart Quest</button>
+          <button type="button" class="taro-btn study-btn-pop" data-launch-learn ${questions.length === 0 ? "disabled" : ""} title="Drill items in small batches until mastered">Learn</button>
           <button type="button" class="taro-btn study-btn-pop" data-launch-cards="all" ${flashcards.length === 0 ? "disabled" : ""}>Flashcards</button>
           <button type="button" class="taro-btn study-btn-pop" data-launch-exam ${questions.length === 0 ? "disabled" : ""}>Mock Exam</button>
+          <button type="button" class="taro-btn study-btn-pop" data-launch-blitz ${questions.length === 0 ? "disabled" : ""} title="90-second rapid-fire drill">Blitz 90s</button>
+          ${mod.units.length > 1 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-interleaved ${questions.length === 0 ? "disabled" : ""} title="Alternate across different units each question">Mix &amp; Switch</button>` : ""}
+          <button type="button" class="taro-btn study-btn-pop" data-launch-feynman title="Explain topics in your own words, then check against notes">Feynman</button>
           ${dueQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="due">Review Due</button>` : ""}
           ${weakQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="weak">Weak Spots</button>` : ""}
           ${starredQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="starred">Starred</button>` : ""}
@@ -33261,22 +37433,24 @@ Please report this to https://github.com/markedjs/marked.`;
           const dashOffset = circ * (1 - lStats.masteryPct / 100);
           const offsetPx = getNodeOffsetPx(lIdx);
           const started = lStats.tier !== "unstarted";
+          const isNextRec = nextRecommended?.lesson.id === lesson.id;
           return `<div class="study-path-step" id="study-lesson-${escapeHtml(lesson.id)}">
                                 <div class="study-node-wrap" style="--node-offset:${offsetPx}px">
-                                  <button type="button" class="study-node-btn${isOpen ? " is-open" : ""}" data-select-node="${escapeHtml(lesson.id)}">
+                                  ${isNextRec ? `<span class="study-next-pill">${started ? "Continue" : "Start here"}</span>` : ""}
+                                  <button type="button" class="study-node-btn${isOpen ? " is-open" : ""}${lStats.needsRefresh ? " is-cracked" : ""}" data-select-node="${escapeHtml(lesson.id)}">
                                     <span class="study-node-ring-box">
                                       <svg class="study-node-svg" viewBox="0 0 84 84">
                                         <circle cx="42" cy="42" r="36" fill="none" stroke="var(--taro-border)" stroke-width="5.5" opacity="0.55" />
-                                        <circle cx="42" cy="42" r="36" fill="none" stroke="${ringColor}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}" />
+                                        <circle cx="42" cy="42" r="36" fill="none" stroke="${lStats.needsRefresh ? "#FFB700" : ringColor}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${lStats.needsRefresh ? "10 6" : circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}" />
                                       </svg>
                                       <span class="study-node-core${started ? " is-started" : ""}" style="${started ? `background:${escapeHtml(uColor)};color:#fff` : ""}">
                                         ${tierIconSvg(lStats.tier)}
                                       </span>
-                                      ${lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-node-due-dot" title="Ready to review"></span>` : ""}
+                                      ${lStats.dueItems > 0 && lStats.startedItems > 0 ? `<span class="study-node-due-dot" title="${lStats.needsRefresh ? "Needs refresh" : "Ready to review"}"></span>` : ""}
                                     </span>
                                     <span class="study-node-label">${escapeHtml(lesson.title)}</span>
                                     <span class="study-node-sub">
-                                      <span class="study-tier-mini is-${lStats.tier}">${TIER_LABELS[lStats.tier]}</span>
+                                      <span class="study-tier-mini is-${lStats.tier}">${lStats.needsRefresh ? "Refresh" : TIER_LABELS[lStats.tier]}</span>
                                       ${lStats.masteryPct > 0 ? `<span>${lStats.masteryPct}%</span>` : ""}
                                     </span>
                                   </button>
@@ -33284,6 +37458,13 @@ Please report this to https://github.com/markedjs/marked.`;
                                 ${isOpen ? renderLessonPathCardHtml(unit.id, uColor, lesson, glossary) : ""}
                               </div>`;
         }).join("")}
+                          ${uStats.totalItems >= 3 ? `<div class="study-path-step">
+                                  <div class="study-node-wrap" style="--node-offset:0px">
+                                    <button type="button" class="study-checkpoint-btn" data-unit-boss="${escapeHtml(unit.id)}" title="Test the hardest questions across ${escapeHtml(unit.title)}">
+                                      <span>Unit ${uIdx + 1} Checkpoint</span>
+                                    </button>
+                                  </div>
+                                </div>` : ""}
                         </div>` : `<div class="study-lessons-grid">
                           ${unit.lessons.map((lesson) => {
           const lStats = getLessonMastery(lesson, progressMap);
@@ -33328,9 +37509,27 @@ Please report this to https://github.com/markedjs/marked.`;
         pickUnitsOpen = !pickUnitsOpen;
         render3();
       });
+      mount.querySelector("[data-toggle-filters]")?.addEventListener("click", () => {
+        filtersDrawerOpen = !filtersDrawerOpen;
+        render3();
+      });
+      mount.querySelector("[data-launcher-diff]")?.addEventListener("change", (e) => {
+        launcherDifficulty = e.target.value;
+        render3();
+      });
+      mount.querySelector("[data-launcher-qtype]")?.addEventListener("change", (e) => {
+        launcherQType = e.target.value;
+        render3();
+      });
       mount.querySelector("[data-launcher-tag]")?.addEventListener("change", (e) => {
         launcherTag = e.target.value;
         render3();
+      });
+      mount.querySelectorAll("[data-open-linked]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const linkedId = btn.dataset.openLinked;
+          if (linkedId) void taro.ui.openItem(linkedId);
+        });
       });
       mount.querySelectorAll("[data-launcher-len]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -33475,9 +37674,77 @@ Please report this to https://github.com/markedjs/marked.`;
             title: `${scopeLabel()}: ${label}`,
             unitIds: selectedUnitList.length > 0 ? selectedUnitList : void 0,
             tag: launcherTag || void 0,
+            difficulty: launcherDifficulty || void 0,
+            qType: launcherQType || void 0,
             order: launcherOrder,
             filter: f,
             limit: launcherLimit
+          };
+          render3();
+        });
+      });
+      mount.querySelector("[data-launch-learn]")?.addEventListener("click", () => {
+        subView = {
+          kind: "quest",
+          title: `${scopeLabel()}: Learn Mode`,
+          unitIds: selectedUnitList.length > 0 ? selectedUnitList : void 0,
+          tag: launcherTag || void 0,
+          difficulty: launcherDifficulty || void 0,
+          qType: launcherQType || void 0,
+          order: "smart",
+          filter: "all",
+          limit: 5,
+          learnMode: true
+        };
+        render3();
+      });
+      mount.querySelector("[data-launch-blitz]")?.addEventListener("click", () => {
+        subView = {
+          kind: "quest",
+          title: `${scopeLabel()}: Speed Blitz (90s)`,
+          unitIds: selectedUnitList.length > 0 ? selectedUnitList : void 0,
+          tag: launcherTag || void 0,
+          difficulty: launcherDifficulty || void 0,
+          qType: launcherQType || void 0,
+          order: "random",
+          filter: "all",
+          limit: 30,
+          blitzSeconds: 90
+        };
+        render3();
+      });
+      mount.querySelector("[data-launch-interleaved]")?.addEventListener("click", () => {
+        subView = {
+          kind: "quest",
+          title: `${scopeLabel()}: Mix & Switch`,
+          unitIds: selectedUnitList.length > 0 ? selectedUnitList : void 0,
+          tag: launcherTag || void 0,
+          difficulty: launcherDifficulty || void 0,
+          qType: launcherQType || void 0,
+          order: "interleaved",
+          filter: "all",
+          limit: launcherLimit || 15
+        };
+        render3();
+      });
+      mount.querySelector("[data-launch-feynman]")?.addEventListener("click", () => {
+        subView = {
+          kind: "feynman",
+          unitIds: selectedUnitList.length > 0 ? selectedUnitList : void 0
+        };
+        render3();
+      });
+      mount.querySelectorAll("[data-unit-boss]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const u = mod.units.find((x) => x.id === btn.dataset.unitBoss);
+          if (!u) return;
+          subView = {
+            kind: "quest",
+            title: `${u.title} · Checkpoint`,
+            unitId: u.id,
+            filter: "all",
+            limit: 12,
+            masteryChallenge: resolveMasteryConfig(mod.mastery).allowMasteryChallenge
           };
           render3();
         });
@@ -33745,6 +38012,42 @@ Please report this to https://github.com/markedjs/marked.`;
         });
         return;
       }
+      if (subView.kind === "feynman") {
+        const sv = subView;
+        const unitSet = sv.unitIds && sv.unitIds.length > 0 ? new Set(sv.unitIds) : null;
+        const lessonsList = [];
+        for (const u of mod.units) {
+          if (sv.unitId && u.id !== sv.unitId) continue;
+          if (unitSet && !unitSet.has(u.id)) continue;
+          for (const l of u.lessons) {
+            if (sv.lessonId && l.id !== sv.lessonId) continue;
+            if (l.summary_md?.trim() || l.glossary && l.glossary.length > 0) {
+              lessonsList.push({ unitTitle: u.title, lesson: l });
+            }
+          }
+        }
+        if (lessonsList.length === 0) {
+          void taro.ui.toast("Add lesson notes or glossary terms first to use Feynman mode", "info");
+          closeSubView();
+          return;
+        }
+        cleanupSubView = renderFeynmanSession(root, {
+          lessons: lessonsList.slice(0, 6),
+          glossary,
+          onComplete: async (xpEarned, count) => {
+            await recordReview({
+              progressUpdates: {},
+              xpEarned,
+              answeredCount: count,
+              correctCount: count,
+              sessionCompleted: true,
+              maxCombo: count
+            });
+          },
+          onClose: closeSubView
+        });
+        return;
+      }
       if (subView.kind === "quest") {
         const sv = subView;
         const { questions } = collectModuleItems(mod, {
@@ -33755,10 +38058,12 @@ Please report this to https://github.com/markedjs/marked.`;
           synthesizeIfEmpty: true
         });
         let pool = questions;
+        if (sv.difficulty) pool = pool.filter((q) => q.difficulty === sv.difficulty);
+        if (sv.qType) pool = pool.filter((q) => q.type === sv.qType);
         if (sv.filter === "due") pool = pool.filter((q) => !q.synthesized && isItemDue(progressMap[q.id]));
         else if (sv.filter === "weak") pool = pool.filter((q) => !q.synthesized && isItemMistake(progressMap[q.id]));
         else if (sv.filter === "starred") pool = pool.filter((q) => !q.synthesized && Boolean(progressMap[q.id]?.bookmarked));
-        const ordered = prioritizeItems(pool, progressMap, sv.order || "smart");
+        const ordered = sv.order === "interleaved" ? interleaveByUnit(prioritizeItems(pool, progressMap, "smart")) : prioritizeItems(pool, progressMap, sv.order || "smart");
         const queue = sv.limit === 0 ? ordered : ordered.slice(0, sv.limit ?? 15);
         if (queue.length === 0) {
           void taro.ui.toast("No matching questions for this session", "info");
@@ -33790,6 +38095,9 @@ Please report this to https://github.com/markedjs/marked.`;
           lessonNotesById: collectLessonNotesMap(mod),
           mod,
           profileBefore: { ...profile },
+          canEdit,
+          blitzSeconds: sv.blitzSeconds,
+          learnMode: sv.learnMode,
           masteryChallenge: masteryChallengeOpt,
           masteryChallengeHint: canOfferChallengeHint && currentLesson && sv.unitId ? {
             label: `Mastery Test (${masteryCfg.challengePassPct}%+ to crown)`,
@@ -33822,6 +38130,11 @@ Please report this to https://github.com/markedjs/marked.`;
           callbacks: {
             onRecordReview: recordReview,
             onUpdateItemMeta: updateItemMeta,
+            onLogStudyMinutes: handleLogStudyMinutes,
+            onQuickEditQuestion: canEdit ? (uId, lId) => {
+              subView = { kind: "edit_lesson", unitId: uId, lessonId: lId };
+              render3();
+            } : void 0,
             onClose: closeSubView
           }
         });
@@ -34008,8 +38321,9 @@ Please report this to https://github.com/markedjs/marked.`;
         <nav class="study-tabs study-no-print" role="tablist">
           <button type="button" class="study-tab${activeTab === "path" ? " is-active" : ""}" data-tab="path">Path</button>
           <button type="button" class="study-tab${activeTab === "guide" ? " is-active" : ""}" data-tab="guide">Study Guide</button>
-          <button type="button" class="study-tab${activeTab === "cram" ? " is-active" : ""}" data-tab="cram">Cram &amp; Search</button>
-          <button type="button" class="study-tab${activeTab === "overview" ? " is-active" : ""}" data-tab="overview">Overview &amp; Due</button>
+          <button type="button" class="study-tab${activeTab === "cram" ? " is-active" : ""}" data-tab="cram">Cram &amp; Mistakes</button>
+          <button type="button" class="study-tab${activeTab === "labs" ? " is-active" : ""}" data-tab="labs">Coding Labs</button>
+          <button type="button" class="study-tab${activeTab === "overview" ? " is-active" : ""}" data-tab="overview">Overview &amp; Stats</button>
         </nav>
 
         <main class="study-main" data-main-mount></main>
@@ -34053,8 +38367,14 @@ Please report this to https://github.com/markedjs/marked.`;
           onToggleStar: async (targetId, targetType) => {
             const next = !Boolean(progressMap[targetId]?.bookmarked);
             await updateItemMeta(targetId, targetType, { bookmarked: next });
+          },
+          onUnsuspend: async (targetId, targetType) => {
+            await updateItemMeta(targetId, targetType, { suspended: false, buried_until: null });
+            await taro.ui.toast("Item restored to active reviews", "success");
           }
         });
+      } else if (activeTab === "labs") {
+        renderCodingLabsView(mount);
       } else if (activeTab === "overview") {
         renderOverviewTab(mount);
       }
@@ -34092,10 +38412,18 @@ Please report this to https://github.com/markedjs/marked.`;
       ]);
       const dailyGoal = Number(userCfg.daily_xp_goal) || 50;
       const defaultModuleId = typeof wsCfg.default_module === "string" ? wsCfg.default_module : "";
-      const [{ profile }, modules] = await Promise.all([
+      const [{ profile, activityMap }, modules] = await Promise.all([
         loadUserStudyState(taro, dailyGoal),
         listWorkspaceStudyModules(taro)
       ]);
+      const todayAct = getTodayActivity(activityMap);
+      const todayStr = getTodayLocalDateStr();
+      const daysUntil = (examDate) => {
+        if (!examDate || !/^\d{4}-\d{2}-\d{2}$/.test(examDate)) return null;
+        const [y, m, d] = examDate.split("-").map(Number);
+        const [ty, tm, td] = todayStr.split("-").map(Number);
+        return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(ty, tm - 1, td)) / 864e5);
+      };
       const sorted = [...modules].sort((a2, b) => {
         if (a2.itemId === defaultModuleId) return -1;
         if (b.itemId === defaultModuleId) return 1;
@@ -34110,6 +38438,7 @@ Please report this to https://github.com/markedjs/marked.`;
           <div class="study-widget-stats">
             <span class="study-pill is-accent">${profile.streak_count}d streak</span>
             <span class="study-pill">${profile.xp_today}/${profile.daily_xp_goal} XP today</span>
+            ${todayAct.study_minutes ? `<span class="study-pill">${todayAct.study_minutes}m focus</span>` : ""}
             <span class="study-pill">${level.title}</span>
           </div>
           ${taro.context.canEdit ? `<button type="button" class="taro-btn" data-new-mod>+ New module</button>` : ""}
@@ -34122,17 +38451,20 @@ Please report this to https://github.com/markedjs/marked.`;
         </div>
         ${sorted.length > 0 ? `<div class="study-widget-list">
                 ${sorted.slice(0, 5).map(
-        (m) => `<button type="button" class="study-widget-row" data-open-mod="${escapeHtml(m.itemId)}">
+        (m) => {
+          const dLeft = daysUntil(m.examDate);
+          return `<button type="button" class="study-widget-row" data-open-mod="${escapeHtml(m.itemId)}">
                       <span class="study-color-dot" style="background:${escapeHtml(m.color)}"></span>
                       <span class="study-widget-row-main">
                         <span class="study-widget-row-title">${m.code ? `<strong>${escapeHtml(m.code)}</strong> · ` : ""}${escapeHtml(m.title)}</span>
-                        <span class="study-widget-row-meta taro-muted">${m.masteryPct}% mastered · ${m.lessons} lesson${m.lessons === 1 ? "" : "s"}</span>
+                        <span class="study-widget-row-meta taro-muted">${m.masteryPct}% mastered · ${m.lessons} lesson${m.lessons === 1 ? "" : "s"}${dLeft !== null && dLeft >= 0 ? ` · Exam in ${dLeft}d` : ""}</span>
                         <span class="study-progress-track study-widget-row-bar"><span class="study-progress-fill" style="width:${m.masteryPct}%;background:${escapeHtml(m.color)}"></span></span>
                       </span>
-                      <span class="study-badge ${m.dueItems > 0 ? "is-warn" : "is-good"}">
-                        ${m.dueItems > 0 ? "Ready" : "Done"}
+                      <span class="study-badge ${m.needsRefreshCount ? "is-warn" : m.dueItems > 0 ? "is-warn" : "is-good"}">
+                        ${m.needsRefreshCount ? "Refresh" : m.dueItems > 0 ? "Ready" : "Done"}
                       </span>
-                    </button>`
+                    </button>`;
+        }
       ).join("")}
               </div>` : ""}
       </div>

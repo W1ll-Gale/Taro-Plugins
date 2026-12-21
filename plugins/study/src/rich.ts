@@ -4,6 +4,9 @@ import katex from 'katex';
 import hljs from 'highlight.js/lib/core';
 import langC from 'highlight.js/lib/languages/c';
 import langCpp from 'highlight.js/lib/languages/cpp';
+import langCsharp from 'highlight.js/lib/languages/csharp';
+import langRust from 'highlight.js/lib/languages/rust';
+import langJava from 'highlight.js/lib/languages/java';
 import langX86Asm from 'highlight.js/lib/languages/x86asm';
 import langPython from 'highlight.js/lib/languages/python';
 import langJs from 'highlight.js/lib/languages/javascript';
@@ -22,6 +25,14 @@ import { renderMermaidSvg } from './mermaid';
 hljs.registerLanguage('c', langC);
 hljs.registerLanguage('cpp', langCpp);
 hljs.registerLanguage('c++', langCpp);
+hljs.registerLanguage('csharp', langCsharp);
+hljs.registerLanguage('cs', langCsharp);
+hljs.registerLanguage('c#', langCsharp);
+hljs.registerLanguage('rust', langRust);
+hljs.registerLanguage('rs', langRust);
+hljs.registerLanguage('java', langJava);
+hljs.registerLanguage('hlsl', langGlsl);
+hljs.registerLanguage('wgsl', langRust);
 hljs.registerLanguage('x86asm', langX86Asm);
 hljs.registerLanguage('asm', langX86Asm);
 hljs.registerLanguage('python', langPython);
@@ -184,6 +195,148 @@ function renderLatex(expr: string, displayMode: boolean): string {
   }
 }
 
+function parseHighlightLines(spec: string): Set<number> {
+  const out = new Set<number>();
+  if (!spec) return out;
+  for (const part of spec.split(',')) {
+    const t = part.trim();
+    const range = t.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (range) {
+      const a = Number(range[1]);
+      const b = Number(range[2]);
+      for (let i = Math.min(a, b); i <= Math.max(a, b); i++) out.add(i);
+    } else if (/^\d+$/.test(t)) {
+      out.add(Number(t));
+    }
+  }
+  return out;
+}
+
+function renderCodeBlockHtml(code: string, lang: string, highlightSet?: Set<number>): string {
+  const lines = code.split('\n');
+  const showLines = lines.length >= 2 || (highlightSet && highlightSet.size > 0);
+  const label = lang ? `<span class="study-code-lang-pill">${escapeHtml(lang)}</span>` : '<span></span>';
+  const copyBtn = `<button type="button" class="study-code-copy-btn" data-copy-code="1" title="Copy code">Copy</button>`;
+
+  if (!showLines) {
+    const highlighted = highlightCode(code, lang);
+    return `<div class="study-code-block"><div class="study-code-head">${label}${copyBtn}</div><pre><code class="hljs">${highlighted}</code></pre></div>`;
+  }
+
+  const rowsHtml = lines
+    .map((line, i) => {
+      const ln = i + 1;
+      const isHi = highlightSet?.has(ln);
+      const hiHtml = highlightCode(line, lang) || ' ';
+      return `<div class="study-code-line${isHi ? ' is-highlighted' : ''}"><span class="study-code-ln">${ln}</span><span class="study-code-src">${hiHtml}</span></div>`;
+    })
+    .join('');
+
+  return `<div class="study-code-block has-lines"><div class="study-code-head">${label}${copyBtn}</div><pre><code class="hljs">${rowsHtml}</code></pre></div>`;
+}
+
+function renderTabbedCodeBlock(body: string): string {
+  const sections: Array<{ label: string; lang: string; code: string }> = [];
+  const rawParts = body.split(/^---\s+(.+)$/m);
+  for (let i = 1; i < rawParts.length; i += 2) {
+    const header = rawParts[i].trim();
+    const content = (rawParts[i + 1] || '').replace(/^\n+|\n+$/g, '');
+    const langMatch = header.match(/\[([a-zA-Z0-9_+#-]+)\]$/);
+    const label = langMatch ? header.slice(0, langMatch.index).trim() : header;
+    const guessedLang = langMatch
+      ? langMatch[1].toLowerCase()
+      : /vulkan|opengl|glsl|hlsl/i.test(label)
+        ? 'cpp'
+        : /c#|csharp/i.test(label)
+          ? 'csharp'
+          : /rust/i.test(label)
+            ? 'rust'
+            : /python/i.test(label)
+              ? 'python'
+              : /js|ts/i.test(label)
+                ? 'ts'
+                : 'cpp';
+    sections.push({ label, lang: guessedLang, code: content });
+  }
+  if (sections.length === 0) return renderCodeBlockHtml(body, '');
+
+  const tabsHtml = sections
+    .map(
+      (sec, idx) =>
+        `<button type="button" class="study-code-tab-btn${idx === 0 ? ' is-active' : ''}" data-code-tab="${idx}">${escapeHtml(sec.label)}</button>`
+    )
+    .join('');
+  const panelsHtml = sections
+    .map(
+      (sec, idx) =>
+        `<div class="study-code-tab-panel${idx === 0 ? ' is-active' : ''}" data-code-panel="${idx}">${renderCodeBlockHtml(sec.code, sec.lang)}</div>`
+    )
+    .join('');
+  return `<div class="study-code-tabs"><div class="study-code-tab-bar">${tabsHtml}</div>${panelsHtml}</div>`;
+}
+
+interface StepperFrame {
+  line: number;
+  note: string;
+  vars?: Record<string, string>;
+  stdout?: string;
+}
+
+interface StepperSpec {
+  lang?: string;
+  code: string;
+  steps: StepperFrame[];
+}
+
+function renderStepperFrameHtml(spec: StepperSpec, stepIdx: number): string {
+  const idx = Math.max(0, Math.min(spec.steps.length - 1, stepIdx));
+  const frame = spec.steps[idx];
+  const lines = spec.code.split('\n');
+  const codeHtml = lines
+    .map((line, i) => {
+      const ln = i + 1;
+      const active = frame.line === ln;
+      return `<div class="study-code-line${active ? ' is-step-active' : ''}"><span class="study-code-ln">${active ? '▶' : ln}</span><span class="study-code-src">${highlightCode(line, spec.lang) || ' '}</span></div>`;
+    })
+    .join('');
+  const varsEntries = Object.entries(frame.vars || {});
+  const varsHtml =
+    varsEntries.length > 0
+      ? `<div class="study-stepper-vars">${varsEntries
+          .map(([k, v]) => `<span class="study-stepper-var"><code>${escapeHtml(k)}</code> = <strong>${escapeHtml(v)}</strong></span>`)
+          .join('')}</div>`
+      : '';
+  const outHtml = frame.stdout
+    ? `<div class="study-stepper-out"><strong>stdout:</strong> <code>${escapeHtml(frame.stdout)}</code></div>`
+    : '';
+  return `
+    <div class="study-stepper-head">
+      <span class="study-badge">Step ${idx + 1} / ${spec.steps.length}</span>
+      <div class="study-btn-group">
+        <button type="button" class="taro-btn" data-stepper-dir="-1" ${idx === 0 ? 'disabled' : ''}>← Prev</button>
+        <button type="button" class="taro-btn taro-btn-primary" data-stepper-dir="1" ${idx >= spec.steps.length - 1 ? 'disabled' : ''}>Next →</button>
+      </div>
+    </div>
+    <div class="study-code-block has-lines"><pre><code class="hljs">${codeHtml}</code></pre></div>
+    <div class="study-stepper-note">${escapeHtml(frame.note)}</div>
+    ${varsHtml}
+    ${outHtml}
+  `;
+}
+
+function renderStepperBlock(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as StepperSpec;
+    if (!parsed || typeof parsed.code !== 'string' || !Array.isArray(parsed.steps) || parsed.steps.length === 0) {
+      return renderCodeBlockHtml(body, 'json');
+    }
+    const encoded = escapeHtml(JSON.stringify(parsed));
+    return `<div class="study-stepper-box" data-stepper-idx="0" data-stepper-data="${encoded}">${renderStepperFrameHtml(parsed, 0)}</div>`;
+  } catch {
+    return renderCodeBlockHtml(body, 'json');
+  }
+}
+
 /**
  * Extracts fenced code blocks, inline code, LaTeX math, and inline `[[term|info|syntax]]`
  * tooltips into safe placeholders before running `marked`, then restores them.
@@ -199,8 +352,8 @@ function preprocessContent(raw: string): { text: string; tokens: Map<string, str
 
   let s = String(raw || '').replace(/\r\n/g, '\n');
 
-  // 1. Protect fenced code blocks so $math$ and [[tooltips]] inside code aren't touched
-  s = s.replace(/```([a-zA-Z0-9_+#-]*)\n([\s\S]*?)```/g, (_, langRaw: string, body: string) => {
+  // 1. Protect fenced code blocks (supports `cpp {2,4-6}`, `mermaid`, `tabs`, `stepper`)
+  s = s.replace(/```([a-zA-Z0-9_+#-]*)(?:[ \t]*\{([0-9,\s-]+)\})?[ \t]*\n([\s\S]*?)```/g, (_, langRaw: string, hiSpec: string, body: string) => {
     const lang = (langRaw || '').trim().toLowerCase();
     const trimmedBody = body.replace(/\n$/, '');
     if (lang === 'mermaid') {
@@ -210,15 +363,16 @@ function preprocessContent(raw: string): { text: string; tokens: Map<string, str
           `<div class="study-mermaid" role="button" tabindex="0" title="Click to zoom diagram">${svg}</div>`
         );
       }
-      return hold(
-        `<div class="study-code-block"><div class="study-code-lang">mermaid</div><pre><code>${escapeHtml(trimmedBody)}</code></pre></div>`
-      );
+      return hold(renderCodeBlockHtml(trimmedBody, 'mermaid'));
     }
-    const highlighted = highlightCode(trimmedBody, lang);
-    const label = lang ? `<div class="study-code-lang">${escapeHtml(lang)}</div>` : '';
-    return hold(
-      `<div class="study-code-block">${label}<pre><code class="hljs">${highlighted}</code></pre></div>`
-    );
+    if (lang === 'tabs') {
+      return hold(renderTabbedCodeBlock(trimmedBody));
+    }
+    if (lang === 'stepper') {
+      return hold(renderStepperBlock(trimmedBody));
+    }
+    const hiSet = hiSpec ? parseHighlightLines(hiSpec) : undefined;
+    return hold(renderCodeBlockHtml(trimmedBody, lang, hiSet));
   });
 
   // 2. Protect inline `code` spans before math & [[tooltip]] substitution
@@ -298,7 +452,7 @@ function annotateGlossaryTerms(sanitizedHtml: string, glossary: StudyGlossaryTer
   while ((cur = walker.nextNode())) {
     const parent = cur.parentElement;
     if (!parent) continue;
-    if (parent.closest('.study-tip-term, .study-mermaid, svg, math, .study-math-inline, .study-math-block, a, pre, script, style')) {
+    if (parent.closest('.study-tip-term, .study-mermaid, .study-code-ln, .study-code-head, svg, math, .study-math-inline, .study-math-block, a, script, style, button')) {
       continue;
     }
     if (!cur.nodeValue || !cur.nodeValue.trim()) continue;
@@ -356,7 +510,21 @@ function annotateGlossaryTerms(sanitizedHtml: string, glossary: StudyGlossaryTer
 
 const PURIFY_CONFIG = {
   USE_PROFILES: { html: true, mathMl: true, svg: true },
-  ADD_ATTR: ['data-tip-term', 'data-tip-info', 'data-tip-syntax', 'tabindex', 'role', 'marker-end', 'marker-start'],
+  ADD_ATTR: [
+    'data-tip-term',
+    'data-tip-info',
+    'data-tip-syntax',
+    'data-code-tab',
+    'data-code-panel',
+    'data-copy-code',
+    'data-stepper-dir',
+    'data-stepper-idx',
+    'data-stepper-data',
+    'tabindex',
+    'role',
+    'marker-end',
+    'marker-start',
+  ],
   FORBID_TAGS: ['style', 'script', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'select'],
   FORBID_ATTR: ['style', 'onerror', 'onload', 'onclick'],
 };
@@ -502,7 +670,64 @@ export function ensureTooltipListeners() {
   popoverBound = true;
 
   document.addEventListener('click', (e) => {
-    const mermaidEl = (e.target as HTMLElement | null)?.closest?.('.study-mermaid') as HTMLElement | null;
+    const el = e.target as HTMLElement | null;
+
+    // 1. Tabbed code comparisons
+    const codeTabBtn = el?.closest?.('[data-code-tab]') as HTMLElement | null;
+    if (codeTabBtn) {
+      const wrap = codeTabBtn.closest('.study-code-tabs');
+      const idx = codeTabBtn.getAttribute('data-code-tab');
+      if (wrap && idx !== null) {
+        wrap.querySelectorAll('[data-code-tab]').forEach((b) => {
+          b.classList.toggle('is-active', b.getAttribute('data-code-tab') === idx);
+        });
+        wrap.querySelectorAll('[data-code-panel]').forEach((p) => {
+          p.classList.toggle('is-active', p.getAttribute('data-code-panel') === idx);
+        });
+      }
+      return;
+    }
+
+    // 2. Interactive code stepper
+    const stepBtn = el?.closest?.('[data-stepper-dir]') as HTMLButtonElement | null;
+    if (stepBtn && !stepBtn.disabled) {
+      const box = stepBtn.closest('.study-stepper-box') as HTMLElement | null;
+      if (box) {
+        const raw = box.getAttribute('data-stepper-data');
+        const curIdx = Number(box.getAttribute('data-stepper-idx') || '0');
+        const delta = Number(stepBtn.getAttribute('data-stepper-dir') || '0');
+        if (raw) {
+          try {
+            const spec = JSON.parse(raw) as StepperSpec;
+            const nextIdx = Math.max(0, Math.min(spec.steps.length - 1, curIdx + delta));
+            box.setAttribute('data-stepper-idx', String(nextIdx));
+            box.innerHTML = renderStepperFrameHtml(spec, nextIdx);
+          } catch {}
+        }
+      }
+      return;
+    }
+
+    // 3. Copy code button
+    const copyBtn = el?.closest?.('[data-copy-code]') as HTMLButtonElement | null;
+    if (copyBtn) {
+      const block = copyBtn.closest('.study-code-block');
+      const srcLines = block?.querySelectorAll('.study-code-src');
+      const text =
+        srcLines && srcLines.length > 0
+          ? Array.from(srcLines).map((n) => n.textContent || '').join('\n')
+          : block?.querySelector('code')?.textContent || '';
+      if (text && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(text).catch(() => {});
+      }
+      copyBtn.textContent = 'Copied';
+      window.setTimeout(() => {
+        copyBtn.textContent = 'Copy';
+      }, 1200);
+      return;
+    }
+
+    const mermaidEl = el?.closest?.('.study-mermaid') as HTMLElement | null;
     if (mermaidEl && !mermaidEl.closest('.study-zoom-overlay')) {
       e.stopPropagation();
       showMermaidZoom(mermaidEl);

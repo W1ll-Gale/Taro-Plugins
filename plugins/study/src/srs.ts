@@ -155,11 +155,45 @@ export function createEmptyProgress(
     repetitions: 0,
     lapses: 0,
     mastery_score: 0,
+    stability_days: 0,
+    difficulty_d: 5,
     times_seen: 0,
     times_correct: 0,
     last_reviewed_at: null,
     next_review_at: null,
+    suspended: false,
+    buried_until: null,
   };
+}
+
+/**
+ * FSRS-lite forgetting curve: R(t, S) = (1 + t / (9 * S))^-1.
+ * Returns predicted retention percentage (0..100).
+ */
+export function predictItemRetention(
+  progress: StudyProgress | undefined,
+  nowMs = Date.now()
+): number {
+  if (!progress || progress.times_seen === 0 || !progress.last_reviewed_at) return 0;
+  const elapsedDays = Math.max(0, (nowMs - new Date(progress.last_reviewed_at).getTime()) / 86_400_000);
+  const stability = Math.max(0.4, progress.stability_days || progress.interval_days || 1);
+  const r = Math.pow(1 + elapsedDays / (9 * stability), -1);
+  return Math.max(0, Math.min(100, Math.round(r * 100)));
+}
+
+export function isItemSuspendedOrBuried(
+  progress: StudyProgress | undefined,
+  todayStr = getTodayLocalDateStr()
+): boolean {
+  if (!progress) return false;
+  if (progress.suspended) return true;
+  if (progress.buried_until && progress.buried_until > todayStr) return true;
+  return false;
+}
+
+export function isItemLeech(progress: StudyProgress | undefined): boolean {
+  if (!progress || progress.times_seen === 0) return false;
+  return progress.lapses >= 4 && progress.mastery_score < 70;
 }
 
 /**
@@ -182,6 +216,8 @@ export function computeSm2Next(
   let reps = prev.repetitions || 0;
   let interval = prev.interval_days || 0;
   let lapses = prev.lapses || 0;
+  let stability = prev.stability_days || interval || 0;
+  let difficultyD = typeof prev.difficulty_d === 'number' ? prev.difficulty_d : 5;
 
   const q = rating === 1 ? 1 : rating === 2 ? 3 : rating === 3 ? 4 : 5;
 
@@ -189,15 +225,25 @@ export function computeSm2Next(
     reps = 0;
     lapses += 1;
     interval = 0;
-    ease = Math.max(MIN_EASE, ease - 0.2);
+    ease = Math.max(MIN_EASE, ease - 0.15);
+    difficultyD = Math.min(10, Math.round((difficultyD + 0.8) * 10) / 10);
+    stability = Math.max(0.5, Math.round(Math.max(0.5, stability * 0.45) * 10) / 10);
   } else {
+    const dDelta = rating === 2 ? 0.35 : rating === 4 ? -0.6 : -0.15;
+    difficultyD = Math.max(1, Math.min(10, Math.round((difficultyD + dDelta) * 10) / 10));
     if (reps === 0) {
       interval = rating === 2 ? 0.5 : rating === 3 ? 1 : 3;
+      stability = interval;
     } else if (reps === 1) {
       interval = rating === 2 ? 2 : rating === 3 ? 4 : 6;
+      stability = interval;
     } else {
-      const mult = rating === 2 ? 1.2 : rating === 4 ? ease * 1.3 : ease;
-      interval = Math.min(MAX_INTERVAL_DAYS, Math.max(1, Math.round(interval * mult * 10) / 10));
+      // FSRS-lite stability growth avoids SM-2 ease hell
+      const difficultyFactor = Math.max(1.15, (11 - difficultyD) * 0.28 + 1.0);
+      const ratingFactor = rating === 2 ? 0.8 : rating === 4 ? 1.35 : 1.0;
+      const growth = Math.max(1.2, difficultyFactor * ratingFactor);
+      stability = Math.min(MAX_INTERVAL_DAYS, Math.max(1, Math.round(Math.max(stability, interval) * growth * 10) / 10));
+      interval = stability;
     }
     reps += 1;
     ease = Math.max(
@@ -234,12 +280,16 @@ export function computeSm2Next(
     repetitions: reps,
     lapses,
     mastery_score: Math.max(0, Math.min(100, Math.round(mastery))),
+    stability_days: stability,
+    difficulty_d: difficultyD,
     times_seen: timesSeen,
     times_correct: timesCorrect,
     last_reviewed_at: nowIso,
     next_review_at: new Date(nextMs).toISOString(),
     bookmarked: prev.bookmarked ?? false,
     user_note: prev.user_note ?? null,
+    suspended: prev.suspended ?? false,
+    buried_until: null,
   };
 }
 
@@ -264,12 +314,16 @@ export function computeMasteredProgress(
     repetitions: Math.max(3, (prev.repetitions || 0) + 1),
     lapses: prev.lapses || 0,
     mastery_score: 100,
+    stability_days: Math.max(10, prev.stability_days || 10),
+    difficulty_d: Math.min(4.5, typeof prev.difficulty_d === 'number' ? prev.difficulty_d : 4.5),
     times_seen: Math.max(1, prev.times_seen || 0),
     times_correct: Math.max(1, prev.times_correct || 0),
     last_reviewed_at: nowIso,
     next_review_at: new Date(nextMs).toISOString(),
     bookmarked: prev.bookmarked ?? false,
     user_note: prev.user_note ?? null,
+    suspended: prev.suspended ?? false,
+    buried_until: null,
   };
 }
 
@@ -339,12 +393,15 @@ export function formatIntervalPreview(
 }
 
 export function isItemDue(progress: StudyProgress | undefined, nowMs = Date.now()): boolean {
+  if (progress && isItemSuspendedOrBuried(progress, getTodayLocalDateStr(new Date(nowMs)))) {
+    return false;
+  }
   if (!progress || !progress.next_review_at) return true;
   return new Date(progress.next_review_at).getTime() <= nowMs;
 }
 
 export function isItemMistake(progress: StudyProgress | undefined): boolean {
-  if (!progress || progress.times_seen === 0) return false;
+  if (!progress || progress.times_seen === 0 || progress.suspended) return false;
   return progress.lapses > 0 && progress.mastery_score < 70;
 }
 
@@ -381,6 +438,8 @@ export interface MasteryStats {
   startedItems: number;
   dueItems: number;
   masteryPct: number;
+  retentionPct: number;
+  needsRefresh: boolean;
   tier: MasteryTier;
 }
 
@@ -393,21 +452,38 @@ export function getLessonMastery(
   const qIds = lesson.questions.map((q) => q.id);
   const totalItems = fcIds.length + qIds.length;
   if (totalItems === 0) {
-    return { totalItems: 0, startedItems: 0, dueItems: 0, masteryPct: 0, tier: 'unstarted' };
+    return {
+      totalItems: 0,
+      startedItems: 0,
+      dueItems: 0,
+      masteryPct: 0,
+      retentionPct: 0,
+      needsRefresh: false,
+      tier: 'unstarted',
+    };
   }
 
   let fcSum = 0;
   let qSum = 0;
   let started = 0;
   let due = 0;
+  let retentionSum = 0;
+  let overdueRefreshCount = 0;
+  const twoDaysMs = 2 * 86_400_000;
 
   for (const id of fcIds) {
     const p = progressMap[id];
     if (p && p.times_seen > 0) {
       started += 1;
       fcSum += p.mastery_score;
-      if (isItemDue(p, nowMs)) due += 1;
-    } else {
+      retentionSum += predictItemRetention(p, nowMs);
+      if (isItemDue(p, nowMs)) {
+        due += 1;
+        if (p.next_review_at && nowMs - new Date(p.next_review_at).getTime() >= twoDaysMs) {
+          overdueRefreshCount += 1;
+        }
+      }
+    } else if (!p?.suspended) {
       due += 1;
     }
   }
@@ -416,8 +492,14 @@ export function getLessonMastery(
     if (p && p.times_seen > 0) {
       started += 1;
       qSum += p.mastery_score;
-      if (isItemDue(p, nowMs)) due += 1;
-    } else {
+      retentionSum += predictItemRetention(p, nowMs);
+      if (isItemDue(p, nowMs)) {
+        due += 1;
+        if (p.next_review_at && nowMs - new Date(p.next_review_at).getTime() >= twoDaysMs) {
+          overdueRefreshCount += 1;
+        }
+      }
+    } else if (!p?.suspended) {
       due += 1;
     }
   }
@@ -433,13 +515,18 @@ export function getLessonMastery(
       : qIds.length > 0
         ? qPct
         : fcPct;
+  const retentionPct = started > 0 ? Math.round(retentionSum / started) : 0;
+  const tier = getMasteryTier(masteryPct, started);
+  const needsRefresh = tier === 'crowned' && (retentionPct < 75 || overdueRefreshCount > 0);
 
   return {
     totalItems,
     startedItems: started,
     dueItems: due,
     masteryPct,
-    tier: getMasteryTier(masteryPct, started),
+    retentionPct,
+    needsRefresh,
+    tier,
   };
 }
 
@@ -452,19 +539,26 @@ export function getUnitMastery(
   let startedItems = 0;
   let dueItems = 0;
   let weightedSum = 0;
+  let retentionWeighted = 0;
+  let needsRefresh = false;
   for (const lesson of unit.lessons || []) {
     const s = getLessonMastery(lesson, progressMap, nowMs);
     totalItems += s.totalItems;
     startedItems += s.startedItems;
     dueItems += s.dueItems;
     weightedSum += s.masteryPct * s.totalItems;
+    retentionWeighted += s.retentionPct * s.startedItems;
+    if (s.needsRefresh) needsRefresh = true;
   }
   const masteryPct = totalItems > 0 ? Math.round(weightedSum / totalItems) : 0;
+  const retentionPct = startedItems > 0 ? Math.round(retentionWeighted / startedItems) : 0;
   return {
     totalItems,
     startedItems,
     dueItems,
     masteryPct,
+    retentionPct,
+    needsRefresh,
     tier: getMasteryTier(masteryPct, startedItems),
   };
 }
@@ -478,21 +572,150 @@ export function getModuleMastery(
   let startedItems = 0;
   let dueItems = 0;
   let weightedSum = 0;
+  let retentionWeighted = 0;
+  let needsRefresh = false;
   for (const unit of mod.units || []) {
     const s = getUnitMastery(unit, progressMap, nowMs);
     totalItems += s.totalItems;
     startedItems += s.startedItems;
     dueItems += s.dueItems;
     weightedSum += s.masteryPct * s.totalItems;
+    retentionWeighted += s.retentionPct * s.startedItems;
+    if (s.needsRefresh) needsRefresh = true;
   }
   const masteryPct = totalItems > 0 ? Math.round(weightedSum / totalItems) : 0;
+  const retentionPct = startedItems > 0 ? Math.round(retentionWeighted / startedItems) : 0;
   return {
     totalItems,
     startedItems,
     dueItems,
     masteryPct,
+    retentionPct,
+    needsRefresh,
     tier: getMasteryTier(masteryPct, startedItems),
   };
+}
+
+export interface ExamReadinessPlan {
+  examDate: string;
+  daysLeft: number;
+  targetPct: number;
+  currentPct: number;
+  readinessPct: number;
+  unmasteredItems: number;
+  recommendedDailyItems: number;
+  statusLabel: string;
+  tone: 'good' | 'warn' | 'danger';
+}
+
+export function computeExamPlan(
+  mod: StudyModule,
+  progressMap: Record<string, StudyProgress>,
+  now = new Date()
+): ExamReadinessPlan | null {
+  if (!mod.exam_date || !/^\d{4}-\d{2}-\d{2}$/.test(mod.exam_date)) return null;
+  const [y, m, d] = mod.exam_date.split('-').map(Number);
+  const examUtc = Date.UTC(y, m - 1, d);
+  const todayStr = getTodayLocalDateStr(now);
+  const [ty, tm, td] = todayStr.split('-').map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const daysLeft = Math.round((examUtc - todayUtc) / 86_400_000);
+  const targetPct = Math.max(60, Math.min(100, mod.target_mastery_pct || 90));
+  const stats = getModuleMastery(mod, progressMap, now.getTime());
+
+  let unmasteredItems = 0;
+  for (const u of mod.units || []) {
+    for (const l of u.lessons || []) {
+      const items = l.questions.length > 0 ? l.questions : l.flashcards;
+      for (const it of items) {
+        const p = progressMap[it.id];
+        if (p?.suspended) continue;
+        if (!p || p.mastery_score < targetPct) unmasteredItems += 1;
+      }
+    }
+  }
+
+  const effectiveDays = Math.max(1, daysLeft);
+  const recommendedDailyItems = unmasteredItems > 0 ? Math.max(5, Math.ceil((unmasteredItems * 1.5) / effectiveDays)) : 0;
+  const readinessPct = Math.min(100, Math.round((stats.masteryPct / Math.max(1, targetPct)) * 100));
+
+  let statusLabel = 'On track';
+  let tone: 'good' | 'warn' | 'danger' = 'good';
+  if (daysLeft < 0) {
+    statusLabel = 'Exam date passed';
+    tone = 'warn';
+  } else if (readinessPct >= 100) {
+    statusLabel = 'Exam ready';
+    tone = 'good';
+  } else if (daysLeft <= 3 && readinessPct < 80) {
+    statusLabel = 'Crunch time';
+    tone = 'danger';
+  } else if (recommendedDailyItems > 30) {
+    statusLabel = 'Pick up the pace';
+    tone = 'warn';
+  }
+
+  return {
+    examDate: mod.exam_date,
+    daysLeft,
+    targetPct,
+    currentPct: stats.masteryPct,
+    readinessPct,
+    unmasteredItems,
+    recommendedDailyItems,
+    statusLabel,
+    tone,
+  };
+}
+
+/**
+ * Interleaves items across different units so consecutive questions switch context.
+ */
+export function interleaveByUnit<T extends { unitId: string }>(items: T[]): T[] {
+  const buckets = new Map<string, T[]>();
+  for (const item of items) {
+    const arr = buckets.get(item.unitId) || [];
+    arr.push(item);
+    buckets.set(item.unitId, arr);
+  }
+  const queues = Array.from(buckets.values());
+  const out: T[] = [];
+  let added = true;
+  while (added) {
+    added = false;
+    for (const q of queues) {
+      const next = q.shift();
+      if (next) {
+        out.push(next);
+        added = true;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Parses Anki-style cloze deletions `{{c1::answer}}` or `{{c1::answer::hint}}`.
+ */
+export function parseFlashcardCloze(text: string): {
+  hasCloze: boolean;
+  promptHtmlText: string;
+  answerHtmlText: string;
+  blanks: string[];
+} {
+  const re = /\{\{c\d+::([^}:]+)(?:::([^}]+))?\}\}/g;
+  const blanks: string[] = [];
+  if (!re.test(text)) {
+    return { hasCloze: false, promptHtmlText: text, answerHtmlText: text, blanks: [] };
+  }
+  re.lastIndex = 0;
+  const promptHtmlText = text.replace(re, (_, ans: string, hint?: string) => {
+    blanks.push(ans.trim());
+    return hint ? `[... ${hint.trim()} ...]` : '[......]';
+  });
+  re.lastIndex = 0;
+  const answerHtmlText = text.replace(re, (_, ans: string) => `**${ans.trim()}**`);
+  return { hasCloze: true, promptHtmlText, answerHtmlText, blanks };
 }
 
 export function synthesizeQuestionsFromFlashcards(lesson: StudyLesson): StudyQuestion[] {
@@ -572,7 +795,8 @@ export function prioritizeItems<T extends { id: string }>(
   mode: 'smart' | 'random',
   nowMs = Date.now()
 ): T[] {
-  const copy = [...items];
+  const todayStr = getTodayLocalDateStr(new Date(nowMs));
+  const copy = items.filter((item) => !isItemSuspendedOrBuried(progressMap[item.id], todayStr));
   if (mode === 'random') {
     for (let i = copy.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));

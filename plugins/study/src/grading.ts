@@ -1,21 +1,72 @@
 import type {
+  ClassifyPayload,
   ClozePayload,
+  CodeReviewPayload,
+  ComplexityPayload,
   EnrichedQuestion,
   MatchPairsPayload,
   McqPayload,
+  MultiMcqPayload,
+  NumericPayload,
   OrderStepsPayload,
+  ParsonsPayload,
   PredictOutputPayload,
+  QuestionType,
+  ShortAnswerPayload,
   SpotBugPayload,
+  TraceTablePayload,
   TrueFalsePayload,
 } from './types';
 
+export const STANDARD_BIG_O_CHOICES = [
+  'O(1)',
+  'O(log n)',
+  'O(n)',
+  'O(n log n)',
+  'O(n^2)',
+  'O(n^3)',
+  'O(2^n)',
+  'O(n!)',
+  'O(V + E)',
+  'O(E log V)',
+];
+
+export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
+  mcq: 'Multiple Choice',
+  multi_mcq: 'Multi-Select',
+  true_false: 'True / False',
+  cloze: 'Cloze',
+  short_answer: 'Short Answer',
+  numeric: 'Numeric',
+  match_pairs: 'Match Pairs',
+  order_steps: 'Order Steps',
+  predict_output: 'Predict Output',
+  spot_bug: 'Spot the Bug',
+  parsons: 'Parsons Code',
+  trace_table: 'Trace Table',
+  classify: 'Classify',
+  code_review: 'Code Review',
+  complexity: 'Big-O Complexity',
+};
+
 export type ExamAnswer =
   | { kind: 'option'; index: number }
+  | { kind: 'multi_option'; indices: number[] }
   | { kind: 'bool'; value: boolean }
   | { kind: 'cloze'; slots: Array<number | null>; bank: string[] }
+  | { kind: 'short_answer'; text: string }
+  | { kind: 'numeric'; raw: string }
   | { kind: 'match'; mapping: Record<number, number>; rightOrder: Array<{ origIdx: number; text: string }> }
   | { kind: 'order'; selected: number[]; pool: Array<{ origIdx: number; text: string }> }
-  | { kind: 'spot_bug'; line: number | null; reason: number | null };
+  | { kind: 'spot_bug'; line: number | null; lines?: number[]; reason: number | null }
+  | {
+      kind: 'parsons';
+      selected: Array<{ poolIdx: number; indent: number }>;
+      pool: Array<{ text: string; isDistractor?: boolean }>;
+    }
+  | { kind: 'trace_table'; cells: Record<string, string> }
+  | { kind: 'classify'; placements: Record<number, number> }
+  | { kind: 'complexity'; time_worst: string; space: string; time_best?: string; time_avg?: string };
 
 export function shuffle<T>(arr: T[]): T[] {
   const copy = [...arr];
@@ -33,9 +84,27 @@ export function formatSeconds(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
 }
 
+function normStr(s: string, opts?: { caseSensitive?: boolean; ignoreWhitespace?: boolean }): string {
+  let out = String(s ?? '').trim();
+  if (opts?.ignoreWhitespace) out = out.replace(/\s+/g, '');
+  else out = out.replace(/\s+/g, ' ');
+  if (!opts?.caseSensitive) out = out.toLowerCase();
+  return out;
+}
+
+export function getExpectedBuggyLines(p: SpotBugPayload): number[] {
+  if (Array.isArray(p.buggy_lines) && p.buggy_lines.length > 0) {
+    return Array.from(new Set(p.buggy_lines)).sort((a, b) => a - b);
+  }
+  return [p.buggy_line];
+}
+
 export function isAnswerComplete(q: EnrichedQuestion, ans: ExamAnswer | undefined): boolean {
   if (!ans) return false;
   if (ans.kind === 'option' || ans.kind === 'bool') return true;
+  if (ans.kind === 'multi_option') return ans.indices.length > 0;
+  if (ans.kind === 'short_answer') return ans.text.trim().length > 0;
+  if (ans.kind === 'numeric') return ans.raw.trim().length > 0 && Number.isFinite(Number(ans.raw.trim()));
   if (ans.kind === 'cloze') return ans.slots.length > 0 && ans.slots.every((s) => s !== null);
   if (ans.kind === 'match') {
     const p = q.payload as MatchPairsPayload;
@@ -47,20 +116,90 @@ export function isAnswerComplete(q: EnrichedQuestion, ans: ExamAnswer | undefine
   }
   if (ans.kind === 'spot_bug') {
     const p = q.payload as SpotBugPayload;
+    const expected = getExpectedBuggyLines(p);
     const needsReason =
       Array.isArray(p.reasons) && p.reasons.length >= 2 && typeof p.correct_reason_index === 'number';
-    return ans.line !== null && (!needsReason || ans.reason !== null);
+    const picked = expected.length > 1 ? ans.lines || [] : ans.line !== null ? [ans.line] : [];
+    return picked.length >= expected.length && (!needsReason || ans.reason !== null);
+  }
+  if (ans.kind === 'parsons') {
+    const p = q.payload as ParsonsPayload;
+    return ans.selected.length === p.lines.length;
+  }
+  if (ans.kind === 'trace_table') {
+    const p = q.payload as TraceTablePayload;
+    for (let r = 0; r < p.rows.length; r++) {
+      const given = new Set(p.rows[r].given || []);
+      for (const col of p.columns) {
+        if (given.has(col)) continue;
+        const k = `${r}|${col}`;
+        if (!(ans.cells[k] || '').trim()) return false;
+      }
+    }
+    return true;
+  }
+  if (ans.kind === 'classify') {
+    const p = q.payload as ClassifyPayload;
+    return Object.keys(ans.placements).length === p.items.length;
+  }
+  if (ans.kind === 'complexity') {
+    const p = q.payload as ComplexityPayload;
+    if (!ans.time_worst || !ans.space) return false;
+    if (p.time_best && !ans.time_best) return false;
+    if (p.time_avg && !ans.time_avg) return false;
+    return true;
   }
   return false;
 }
 
 export function gradeQuestion(q: EnrichedQuestion, ans: ExamAnswer | undefined): boolean {
   if (!ans) return false;
-  if (q.type === 'mcq' || q.type === 'predict_output') {
-    return ans.kind === 'option' && ans.index === (q.payload as McqPayload | PredictOutputPayload).correct_index;
+  if (q.type === 'mcq' || q.type === 'predict_output' || q.type === 'code_review') {
+    return (
+      ans.kind === 'option' &&
+      ans.index === (q.payload as McqPayload | PredictOutputPayload | CodeReviewPayload).correct_index
+    );
+  }
+  if (q.type === 'multi_mcq') {
+    if (ans.kind !== 'multi_option') return false;
+    const p = q.payload as MultiMcqPayload;
+    const expected = Array.from(new Set(p.correct_indices)).sort((a, b) => a - b);
+    const got = Array.from(new Set(ans.indices)).sort((a, b) => a - b);
+    return expected.length === got.length && expected.every((v, i) => got[i] === v);
   }
   if (q.type === 'true_false') {
     return ans.kind === 'bool' && ans.value === (q.payload as TrueFalsePayload).correct;
+  }
+  if (q.type === 'short_answer') {
+    if (ans.kind !== 'short_answer') return false;
+    const p = q.payload as ShortAnswerPayload;
+    const got = normStr(ans.text, {
+      caseSensitive: p.case_sensitive,
+      ignoreWhitespace: p.ignore_whitespace,
+    });
+    if (!got) return false;
+    return p.answers.some(
+      (a) =>
+        normStr(a, {
+          caseSensitive: p.case_sensitive,
+          ignoreWhitespace: p.ignore_whitespace,
+        }) === got
+    );
+  }
+  if (q.type === 'numeric') {
+    if (ans.kind !== 'numeric') return false;
+    const p = q.payload as NumericPayload;
+    const val = Number(ans.raw.trim());
+    if (!Number.isFinite(val)) return false;
+    const diff = Math.abs(val - p.expected);
+    if (typeof p.tolerance === 'number' && Number.isFinite(p.tolerance)) {
+      return diff <= Math.abs(p.tolerance) + 1e-9;
+    }
+    if (typeof p.tolerance_pct === 'number' && Number.isFinite(p.tolerance_pct)) {
+      const bound = Math.abs(p.expected) * (Math.abs(p.tolerance_pct) / 100);
+      return diff <= Math.max(bound, 1e-9);
+    }
+    return diff <= 1e-6;
   }
   if (q.type === 'cloze') {
     if (ans.kind !== 'cloze') return false;
@@ -91,30 +230,113 @@ export function gradeQuestion(q: EnrichedQuestion, ans: ExamAnswer | undefined):
   if (q.type === 'spot_bug') {
     if (ans.kind !== 'spot_bug') return false;
     const p = q.payload as SpotBugPayload;
+    const expected = getExpectedBuggyLines(p);
+    const picked =
+      expected.length > 1
+        ? Array.from(new Set(ans.lines || [])).sort((a, b) => a - b)
+        : ans.line !== null
+          ? [ans.line]
+          : [];
+    const linesMatch =
+      picked.length === expected.length && expected.every((ln, idx) => picked[idx] === ln);
     const needsReason =
       Array.isArray(p.reasons) && p.reasons.length >= 2 && typeof p.correct_reason_index === 'number';
-    return ans.line === p.buggy_line && (!needsReason || ans.reason === p.correct_reason_index);
+    return linesMatch && (!needsReason || ans.reason === p.correct_reason_index);
+  }
+  if (q.type === 'parsons') {
+    if (ans.kind !== 'parsons') return false;
+    const p = q.payload as ParsonsPayload;
+    if (ans.selected.length !== p.lines.length) return false;
+    return p.lines.every((exp, pos) => {
+      const sel = ans.selected[pos];
+      const lineObj = ans.pool[sel.poolIdx];
+      return Boolean(lineObj) && lineObj.text === exp.text && sel.indent === exp.indent;
+    });
+  }
+  if (q.type === 'trace_table') {
+    if (ans.kind !== 'trace_table') return false;
+    const p = q.payload as TraceTablePayload;
+    for (let r = 0; r < p.rows.length; r++) {
+      const given = new Set(p.rows[r].given || []);
+      for (const col of p.columns) {
+        if (given.has(col)) continue;
+        const expected = normStr(p.rows[r].cells[col] ?? '');
+        const got = normStr(ans.cells[`${r}|${col}`] ?? '');
+        if (got !== expected) return false;
+      }
+    }
+    return true;
+  }
+  if (q.type === 'classify') {
+    if (ans.kind !== 'classify') return false;
+    const p = q.payload as ClassifyPayload;
+    return p.items.every((it, idx) => ans.placements[idx] === it.bucket);
+  }
+  if (q.type === 'complexity') {
+    if (ans.kind !== 'complexity') return false;
+    const p = q.payload as ComplexityPayload;
+    const eq = (a?: string, b?: string) => normStr(a || '', { ignoreWhitespace: true }) === normStr(b || '', { ignoreWhitespace: true });
+    if (!eq(ans.time_worst, p.time_worst)) return false;
+    if (!eq(ans.space, p.space)) return false;
+    if (p.time_best && !eq(ans.time_best, p.time_best)) return false;
+    if (p.time_avg && !eq(ans.time_avg, p.time_avg)) return false;
+    return true;
   }
   return false;
 }
 
 export function summarizeCorrectAnswer(q: EnrichedQuestion): string {
-  if (q.type === 'mcq' || q.type === 'predict_output') {
-    const p = q.payload as McqPayload | PredictOutputPayload;
+  if (q.type === 'mcq' || q.type === 'predict_output' || q.type === 'code_review') {
+    const p = q.payload as McqPayload | PredictOutputPayload | CodeReviewPayload;
     return p.options[p.correct_index] || '';
   }
+  if (q.type === 'multi_mcq') {
+    const p = q.payload as MultiMcqPayload;
+    return p.correct_indices.map((i) => p.options[i]).filter(Boolean).join('; ');
+  }
   if (q.type === 'true_false') return (q.payload as TrueFalsePayload).correct ? 'True' : 'False';
+  if (q.type === 'short_answer') return (q.payload as ShortAnswerPayload).answers[0] || '';
+  if (q.type === 'numeric') {
+    const p = q.payload as NumericPayload;
+    return `${p.expected}${p.unit ? ` ${p.unit}` : ''}`;
+  }
   if (q.type === 'cloze') return (q.payload as ClozePayload).blanks.join(', ');
   if (q.type === 'order_steps') return (q.payload as OrderStepsPayload).steps.join(' -> ');
   if (q.type === 'match_pairs') {
     return (q.payload as MatchPairsPayload).pairs.map((p) => `${p.left} = ${p.right}`).join('; ');
   }
-  const p = q.payload as SpotBugPayload;
-  const reason =
-    p.reasons && typeof p.correct_reason_index === 'number'
-      ? ` (${p.reasons[p.correct_reason_index]})`
-      : '';
-  return `Line ${p.buggy_line}${reason}`;
+  if (q.type === 'spot_bug') {
+    const p = q.payload as SpotBugPayload;
+    const lines = getExpectedBuggyLines(p);
+    const reason =
+      p.reasons && typeof p.correct_reason_index === 'number'
+        ? ` (${p.reasons[p.correct_reason_index]})`
+        : '';
+    const fix = p.fixed_line ? ` | Fix: ${p.fixed_line}` : '';
+    return `Line${lines.length > 1 ? 's' : ''} ${lines.join(', ')}${reason}${fix}`;
+  }
+  if (q.type === 'parsons') {
+    const p = q.payload as ParsonsPayload;
+    return p.lines.map((l) => `${'  '.repeat(l.indent)}${l.text}`).join(' ; ');
+  }
+  if (q.type === 'trace_table') {
+    const p = q.payload as TraceTablePayload;
+    return p.rows
+      .map((r) => `${r.label}: ${p.columns.map((c) => `${c}=${r.cells[c] ?? ''}`).join(', ')}`)
+      .join(' | ');
+  }
+  if (q.type === 'classify') {
+    const p = q.payload as ClassifyPayload;
+    return p.items.map((it) => `${it.text} -> ${p.buckets[it.bucket] || ''}`).join('; ');
+  }
+  if (q.type === 'complexity') {
+    const p = q.payload as ComplexityPayload;
+    const parts = [`Time (worst): ${p.time_worst}`, `Space: ${p.space}`];
+    if (p.time_best) parts.unshift(`Best: ${p.time_best}`);
+    if (p.time_avg) parts.splice(p.time_best ? 1 : 0, 0, `Avg: ${p.time_avg}`);
+    return parts.join(' · ');
+  }
+  return '';
 }
 
 export interface UnitBreakdownRow {

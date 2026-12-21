@@ -15,12 +15,18 @@ import type {
 } from './types';
 import {
   AI_AUTHORING_PROMPT,
+  CODING_AI_AUTHORING_PROMPT,
+  computeImportDiff,
+  createCodingSampleBundle,
   createSampleBundle,
   exportModuleToJson,
+  generateCardsFromMarkdown,
+  GRAPHICS_AI_AUTHORING_PROMPT,
   parseAndValidateStudyImport,
   slugify,
   STUDY_COLOR_PALETTE,
 } from './importer';
+import { QUESTION_TYPE_LABELS } from './grading';
 import { escapeHtml, renderRichHtml } from './rich';
 import { buildWeakAreasPrompt, resolveMasteryConfig } from './srs';
 import { downloadOrCopyFile, makeId, mergeImportBundleIntoModule } from './store';
@@ -74,12 +80,13 @@ export function renderImportExportView(
   }
 ) {
   const { taro, mod, progressMap, canEdit, onSaveModule, onClose } = opts;
-  let tab: 'json' | 'csv' = 'json';
+  let tab: 'json' | 'csv' | 'md' = 'json';
   let rawJson = '';
   let loadedFileMeta: { name: string; bytes: number } | null = null;
   let importMode: 'merge' | 'replace' = 'merge';
   let importing = false;
   let csvText = '';
+  let mdText = '';
   let csvUnitId = mod.units[0]?.id || '__new__';
   let csvUnitTitle = mod.units[0]?.title || 'Unit 1';
   let csvLessonTitle = 'Quick Imported Cards';
@@ -92,7 +99,12 @@ export function renderImportExportView(
             module: { slug: mod.slug, title: mod.title, code: mod.code, color: mod.color },
           })
         : null;
+    const importDiff =
+      validation?.ok && validation.bundle && importMode === 'merge' && mod.units.length > 0
+        ? computeImportDiff(mod, validation.bundle)
+        : null;
     const csvCards = tab === 'csv' ? parseQuickCardsText(csvText) : [];
+    const mdGen = tab === 'md' && mdText.trim() ? generateCardsFromMarkdown(mdText) : null;
     const isLargeLoadedFile = Boolean(loadedFileMeta && rawJson.length > 250_000);
 
     container.innerHTML = `
@@ -103,13 +115,15 @@ export function renderImportExportView(
         </div>
 
         <div class="taro-card study-editor-section">
-          <div class="study-section-label">Export this module</div>
-          <p class="taro-muted">Download or copy this module in Taro Study JSON format to back up, share, or refine with an AI assistant.</p>
+          <div class="study-section-label">Export &amp; AI Authoring Prompts</div>
+          <p class="taro-muted">Download or copy this module in Taro Study JSON format, or copy a specialised AI prompt tailored to your subject.</p>
           <div class="study-btn-group">
             <button type="button" class="taro-btn taro-btn-primary" data-download-json>Download JSON</button>
             <button type="button" class="taro-btn" data-copy-json>Copy JSON</button>
-            <button type="button" class="taro-btn" data-copy-prompt>Copy AI Authoring Prompt</button>
-            <button type="button" class="taro-btn" data-copy-weak-prompt>Copy Weak Areas Prompt</button>
+            <button type="button" class="taro-btn" data-copy-prompt>AI Prompt (General)</button>
+            <button type="button" class="taro-btn" data-copy-coding-prompt>AI Prompt (Coding / CS)</button>
+            <button type="button" class="taro-btn" data-copy-graphics-prompt>AI Prompt (Graphics / Vulkan / GL)</button>
+            <button type="button" class="taro-btn" data-copy-weak-prompt>Weak Areas Prompt</button>
           </div>
         </div>
 
@@ -118,6 +132,7 @@ export function renderImportExportView(
             ? `<div class="taro-card study-editor-section">
                 <div class="study-tabs" style="margin-bottom:10px">
                   <button type="button" class="study-tab${tab === 'json' ? ' is-active' : ''}" data-io-tab="json">JSON Module Import</button>
+                  <button type="button" class="study-tab${tab === 'md' ? ' is-active' : ''}" data-io-tab="md">Markdown Notes -&gt; Cards</button>
                   <button type="button" class="study-tab${tab === 'csv' ? ' is-active' : ''}" data-io-tab="csv">CSV / Tab Quick Cards</button>
                 </div>
 
@@ -132,7 +147,8 @@ export function renderImportExportView(
                         </label>
                       </div>
                       <div class="study-btn-group" style="margin-bottom:10px">
-                        <button type="button" class="taro-btn" data-load-sample>Load sample module JSON</button>
+                        <button type="button" class="taro-btn" data-load-coding-sample>Load C++ &amp; Graphics starter</button>
+                        <button type="button" class="taro-btn" data-load-sample>Load general sample</button>
                         <select class="taro-input study-select" data-import-mode>
                           <option value="merge" ${importMode === 'merge' ? 'selected' : ''}>Merge into module (keeps progress on matching slugs)</option>
                           <option value="replace" ${importMode === 'replace' ? 'selected' : ''}>Replace all units &amp; lessons</option>
@@ -152,6 +168,11 @@ export function renderImportExportView(
                             ? `<div class="study-valid-box">
                                 <strong>Valid JSON:</strong> ${escapeHtml(validation.stats.moduleTitle)} · ${validation.stats.units} unit(s), ${validation.stats.lessons} lesson(s), ${validation.stats.flashcards} flashcard(s), ${validation.stats.questions} question(s).
                                 ${
+                                  importDiff
+                                    ? `<div style="margin-top:4px;font-size:12px"><strong>Merge diff:</strong> +${importDiff.newUnits} new / ${importDiff.updatedUnits} updated units · +${importDiff.newLessons} new / ${importDiff.updatedLessons} updated lessons · +${importDiff.newFlashcards} new cards · +${importDiff.newQuestions} new questions.</div>`
+                                    : ''
+                                }
+                                ${
                                   validation.warnings.length > 0
                                     ? `<ul class="study-warn-list">${validation.warnings.slice(0, 8).map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul>`
                                     : ''
@@ -170,7 +191,31 @@ export function renderImportExportView(
                           ${importing ? 'Importing...' : importMode === 'replace' ? 'Replace module contents' : 'Merge into module'}
                         </button>
                       </div>`
-                    : `<p class="taro-muted">Paste one flashcard per line separated by a <strong>Tab</strong> (from Quizlet, Anki, or Excel), <code> :: </code>, or a <strong>Comma</strong>.</p>
+                    : tab === 'md'
+                      ? `<p class="taro-muted">Paste Markdown notes (e.g. from a Taro Note). Supports <code>- **Term**: definition</code>, <code>## Headings</code>, and Anki-style <code>{{c1::cloze}}</code> statements.</p>
+                        <div class="study-form-grid" style="margin-bottom:10px">
+                          <label class="study-field">
+                            <span>Target unit</span>
+                            <select class="taro-input study-select" data-csv-unit>
+                              ${mod.units.map((u) => `<option value="${escapeHtml(u.id)}" ${csvUnitId === u.id ? 'selected' : ''}>${escapeHtml(u.title)}</option>`).join('')}
+                              <option value="__new__" ${csvUnitId === '__new__' ? 'selected' : ''}>+ Create new unit...</option>
+                            </select>
+                          </label>
+                          <label class="study-field">
+                            <span>Lesson title</span>
+                            <input type="text" class="taro-input" value="${escapeHtml(csvLessonTitle)}" data-csv-lesson-title />
+                          </label>
+                        </div>
+                        <textarea class="taro-input study-json-area" rows="10" placeholder="- **RAII**: Bind resource cleanup to object lifetime.&#10;In std140, vec3 aligns to {{c1::16 bytes}}." data-md-input>${escapeHtml(mdText)}</textarea>
+                        ${
+                          mdGen && (mdGen.flashcards.length > 0 || mdGen.clozeQuestions.length > 0)
+                            ? `<div class="study-valid-box" style="margin-top:10px"><strong>Generated:</strong> ${mdGen.flashcards.length} flashcard(s) and ${mdGen.clozeQuestions.length} cloze question(s).</div>`
+                            : ''
+                        }
+                        <div class="study-row-end" style="margin-top:12px">
+                          <button type="button" class="taro-btn taro-btn-primary" data-apply-md ${mdGen && (mdGen.flashcards.length > 0 || mdGen.clozeQuestions.length > 0) ? '' : 'disabled'}>Import generated items</button>
+                        </div>`
+                      : `<p class="taro-muted">Paste one flashcard per line separated by a <strong>Tab</strong> (from Quizlet, Anki, or Excel), <code> :: </code>, or a <strong>Comma</strong>.</p>
                       <div class="study-form-grid" style="margin-bottom:10px">
                         <label class="study-field">
                           <span>Target unit</span>
@@ -211,7 +256,8 @@ export function renderImportExportView(
     container.querySelector('[data-close]')?.addEventListener('click', onClose);
     container.querySelectorAll<HTMLButtonElement>('[data-io-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        tab = btn.dataset.ioTab === 'csv' ? 'csv' : 'json';
+        const nextTab = btn.dataset.ioTab;
+        tab = nextTab === 'csv' ? 'csv' : nextTab === 'md' ? 'md' : 'json';
         render();
       });
     });
@@ -227,6 +273,14 @@ export function renderImportExportView(
       const res = await taro.ui.copyText(AI_AUTHORING_PROMPT);
       await taro.ui.toast(res.ok ? 'Copied AI Authoring Prompt' : 'Could not copy prompt', res.ok ? 'success' : 'error');
     });
+    container.querySelector('[data-copy-coding-prompt]')?.addEventListener('click', async () => {
+      const res = await taro.ui.copyText(CODING_AI_AUTHORING_PROMPT);
+      await taro.ui.toast(res.ok ? 'Copied Coding / CS Authoring Prompt' : 'Could not copy prompt', res.ok ? 'success' : 'error');
+    });
+    container.querySelector('[data-copy-graphics-prompt]')?.addEventListener('click', async () => {
+      const res = await taro.ui.copyText(GRAPHICS_AI_AUTHORING_PROMPT);
+      await taro.ui.toast(res.ok ? 'Copied Graphics Programming Prompt' : 'Could not copy prompt', res.ok ? 'success' : 'error');
+    });
     container.querySelector('[data-copy-weak-prompt]')?.addEventListener('click', async () => {
       const { prompt, count } = buildWeakAreasPrompt(mod, progressMap);
       const res = await taro.ui.copyText(prompt);
@@ -234,6 +288,12 @@ export function renderImportExportView(
         res.ok ? `Copied Weak Areas Prompt (${count} item${count === 1 ? '' : 's'})` : 'Could not copy prompt',
         res.ok ? 'success' : 'error'
       );
+    });
+    container.querySelector('[data-load-coding-sample]')?.addEventListener('click', () => {
+      const sample = createCodingSampleBundle();
+      loadedFileMeta = null;
+      rawJson = JSON.stringify({ schema_version: 1, module: { ...sample.module, units: sample.units } }, null, 2);
+      render();
     });
     container.querySelector('[data-load-sample]')?.addEventListener('click', () => {
       const sample = createSampleBundle();
@@ -335,6 +395,79 @@ export function renderImportExportView(
         }
       }, 220);
     });
+    container.querySelector<HTMLTextAreaElement>('[data-md-input]')?.addEventListener('input', (e) => {
+      mdText = (e.target as HTMLTextAreaElement).value;
+      if (inputDebounce !== null) window.clearTimeout(inputDebounce);
+      inputDebounce = window.setTimeout(() => {
+        inputDebounce = null;
+        render();
+        const ta = container.querySelector<HTMLTextAreaElement>('[data-md-input]');
+        if (ta) {
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        }
+      }, 240);
+    });
+    container.querySelector('[data-apply-md]')?.addEventListener('click', async () => {
+      const gen = generateCardsFromMarkdown(mdText);
+      if (gen.flashcards.length === 0 && gen.clozeQuestions.length === 0) return;
+      const lessonId = makeId('les');
+      const lessonTitle = csvLessonTitle.trim() || 'Notes Import';
+      const newLesson: StudyLesson = {
+        id: lessonId,
+        unit_id: '',
+        slug: slugify(lessonTitle, 'notes-import'),
+        title: lessonTitle,
+        summary_md: mdText.trim(),
+        position: 0,
+        flashcards: gen.flashcards.map((c, i) => ({
+          id: makeId('fc'),
+          lesson_id: lessonId,
+          slug: `md-card-${i + 1}`,
+          front: c.front,
+          back: c.back,
+          tags: [],
+          position: i,
+        })),
+        questions: gen.clozeQuestions.map((cq, i) => ({
+          id: makeId('q'),
+          lesson_id: lessonId,
+          slug: `md-cloze-${i + 1}`,
+          type: 'cloze',
+          difficulty: 'medium',
+          tags: [],
+          position: i,
+          payload: cq,
+        })),
+      };
+      let nextUnits: StudyUnit[];
+      if (csvUnitId === '__new__' || !mod.units.some((u) => u.id === csvUnitId)) {
+        const unitId = makeId('unit');
+        const uTitle = csvUnitTitle.trim() || `Unit ${mod.units.length + 1}`;
+        newLesson.unit_id = unitId;
+        nextUnits = [
+          ...mod.units,
+          {
+            id: unitId,
+            slug: slugify(uTitle, `unit-${mod.units.length + 1}`),
+            title: uTitle,
+            color: STUDY_COLOR_PALETTE[mod.units.length % STUDY_COLOR_PALETTE.length],
+            position: mod.units.length,
+            lessons: [newLesson],
+          },
+        ];
+      } else {
+        nextUnits = mod.units.map((u) => {
+          if (u.id !== csvUnitId) return u;
+          newLesson.unit_id = u.id;
+          newLesson.position = u.lessons.length;
+          return { ...u, lessons: [...u.lessons, newLesson] };
+        });
+      }
+      await onSaveModule({ ...mod, units: nextUnits });
+      await taro.ui.toast(`Imported ${gen.flashcards.length} card(s) and ${gen.clozeQuestions.length} cloze question(s)`, 'success');
+      onClose();
+    });
     container.querySelector('[data-apply-csv]')?.addEventListener('click', async () => {
       const cards = parseQuickCardsText(csvText);
       if (cards.length === 0) return;
@@ -413,6 +546,8 @@ export function renderModuleSettingsView(
   let masteryReps: string = resolvedMastery.repsToMaster ? String(resolvedMastery.repsToMaster) : '';
   let allowMasteryChallenge = resolvedMastery.allowMasteryChallenge;
   let challengePassPct = resolvedMastery.challengePassPct;
+  let examDate = mod.exam_date || '';
+  let targetMasteryPct = mod.target_mastery_pct || 90;
   let units: StudyUnit[] = mod.units.map((u) => ({ ...u, lessons: [...u.lessons] }));
 
   const render = () => {
@@ -485,6 +620,16 @@ export function renderModuleSettingsView(
             <label class="study-field">
               <span>Mastery Test pass score (%)</span>
               <input type="number" class="taro-input" min="60" max="100" value="${challengePassPct}" data-challenge-pass ${allowMasteryChallenge ? '' : 'disabled'} />
+            </label>
+          </div>
+          <div class="study-form-grid" style="margin-top:10px">
+            <label class="study-field">
+              <span>Target exam date (optional)</span>
+              <input type="date" class="taro-input" value="${escapeHtml(examDate)}" data-exam-date />
+            </label>
+            <label class="study-field">
+              <span>Exam readiness goal (%)</span>
+              <input type="number" class="taro-input" min="60" max="100" value="${targetMasteryPct}" data-target-mastery />
             </label>
           </div>
         </div>
@@ -600,6 +745,13 @@ export function renderModuleSettingsView(
     container.querySelector<HTMLInputElement>('[data-challenge-pass]')?.addEventListener('input', (e) => {
       const n = Number((e.target as HTMLInputElement).value);
       if (Number.isFinite(n)) challengePassPct = Math.max(60, Math.min(100, Math.round(n)));
+    });
+    container.querySelector<HTMLInputElement>('[data-exam-date]')?.addEventListener('input', (e) => {
+      examDate = (e.target as HTMLInputElement).value.trim();
+    });
+    container.querySelector<HTMLInputElement>('[data-target-mastery]')?.addEventListener('input', (e) => {
+      const n = Number((e.target as HTMLInputElement).value);
+      if (Number.isFinite(n)) targetMasteryPct = Math.max(60, Math.min(100, Math.round(n)));
     });
     container.querySelector('[data-add-unit]')?.addEventListener('click', () => {
       const n = units.length + 1;
@@ -729,6 +881,8 @@ export function renderModuleSettingsView(
         description: description.trim() || undefined,
         color,
         mastery: nextMastery,
+        exam_date: /^\d{4}-\d{2}-\d{2}$/.test(examDate) ? examDate : undefined,
+        target_mastery_pct: Math.max(60, Math.min(100, Math.round(targetMasteryPct || 90))),
         units: units.map((u, i) => ({
           ...u,
           title: u.title.trim() || `Unit ${i + 1}`,
@@ -778,8 +932,12 @@ export function renderLessonEditorView(
 
   let draft: StudyLesson = JSON.parse(JSON.stringify(srcLesson));
   draft.glossary = draft.glossary || [];
+  draft.linked_items = draft.linked_items || [];
+  let workspaceItems: Array<{ id: string; title: string; kind: string }> = [];
   let tab: 'notes' | 'flashcards' | 'questions' | 'glossary' = 'notes';
   let previewNotes = false;
+  let bulkQuestionsMode = false;
+  let previewQuestion = false;
   let editingQIdx: number | null = null;
   let qDraftType: QuestionType = 'mcq';
   let qDraftDifficulty: QuestionDifficulty = 'medium';
@@ -787,10 +945,18 @@ export function renderLessonEditorView(
   let qDraftPrompt = '';
   let qDraftExplanation = '';
   let qDraftHint = '';
+  let qDraftSolutionSteps = '';
+  let qDraftFollowupPrompt = '';
+  let qDraftFollowupAnswer = '';
   let qDraftCode = '';
   let qDraftCodeLang = '';
   let qDraftOptionsText = 'Option A\nOption B\nOption C\nOption D';
   let qDraftCorrectIdx = 0;
+  let qDraftCorrectIndices = '1, 2';
+  let qDraftShortAnswers = 'std::move\nmove';
+  let qDraftNumericExpected = '16';
+  let qDraftNumericTol = '0';
+  let qDraftNumericUnit = 'bytes';
   let qDraftBool = true;
   let qDraftTemplate = '{{0}} is paired with {{1}}.';
   let qDraftBlanks = 'Term A\nTerm B';
@@ -798,8 +964,23 @@ export function renderLessonEditorView(
   let qDraftPairs = 'Term A | Definition A\nTerm B | Definition B';
   let qDraftSteps = 'Step 1\nStep 2\nStep 3';
   let qDraftBugLine = 1;
+  let qDraftFixedLine = '';
   let qDraftReasons = '';
   let qDraftReasonIdx = 0;
+  let qDraftParsonsLines = 'int sum(int a, int b) {\n  return a + b;\n}';
+  let qDraftParsonsDistractors = '';
+  let qDraftBuckets = 'Well-defined\nUndefined Behaviour';
+  let qDraftClassifyItems = 'Unsigned overflow | 1\nNull dereference | 2';
+  let qDraftTimeWorst = 'O(log n)';
+  let qDraftSpace = 'O(1)';
+
+  void taro.workspace
+    .listItems()
+    .then((items) => {
+      workspaceItems = items.filter((i) => i.id !== mod.id);
+      render();
+    })
+    .catch(() => {});
 
   const loadQuestionIntoForm = (q: StudyQuestion | null) => {
     if (!q) {
@@ -832,10 +1013,18 @@ export function renderLessonEditorView(
     qDraftPrompt = p.prompt || '';
     qDraftExplanation = p.explanation || '';
     qDraftHint = p.hint || '';
-    qDraftCode = p.code || '';
+    qDraftSolutionSteps = Array.isArray(p.solution_steps) ? p.solution_steps.join('\n') : '';
+    qDraftFollowupPrompt = p.followup_prompt || '';
+    qDraftFollowupAnswer = p.followup_answer || '';
+    qDraftCode = p.code || p.diff || '';
     qDraftCodeLang = p.code_lang || '';
     if (Array.isArray(p.options)) qDraftOptionsText = p.options.join('\n');
     if (typeof p.correct_index === 'number') qDraftCorrectIdx = p.correct_index;
+    if (Array.isArray(p.correct_indices)) qDraftCorrectIndices = p.correct_indices.map((i: number) => i + 1).join(', ');
+    if (Array.isArray(p.answers)) qDraftShortAnswers = p.answers.join('\n');
+    if (typeof p.expected === 'number') qDraftNumericExpected = String(p.expected);
+    if (typeof p.tolerance === 'number') qDraftNumericTol = String(p.tolerance);
+    if (typeof p.unit === 'string') qDraftNumericUnit = p.unit;
     if (typeof p.correct === 'boolean') qDraftBool = p.correct;
     if (typeof p.template === 'string') qDraftTemplate = p.template;
     if (Array.isArray(p.blanks)) qDraftBlanks = p.blanks.join('\n');
@@ -843,29 +1032,137 @@ export function renderLessonEditorView(
     if (Array.isArray(p.pairs)) qDraftPairs = p.pairs.map((pr: any) => `${pr.left} | ${pr.right}`).join('\n');
     if (Array.isArray(p.steps)) qDraftSteps = p.steps.join('\n');
     if (typeof p.buggy_line === 'number') qDraftBugLine = p.buggy_line;
+    if (typeof p.fixed_line === 'string') qDraftFixedLine = p.fixed_line;
     if (Array.isArray(p.reasons)) qDraftReasons = p.reasons.join('\n');
     if (typeof p.correct_reason_index === 'number') qDraftReasonIdx = p.correct_reason_index;
+    if (Array.isArray(p.lines)) qDraftParsonsLines = p.lines.map((l: any) => `${'  '.repeat(l.indent || 0)}${l.text}`).join('\n');
+    if (Array.isArray(p.distractors)) qDraftParsonsDistractors = p.distractors.join('\n');
+    if (Array.isArray(p.buckets)) qDraftBuckets = p.buckets.join('\n');
+    if (Array.isArray(p.items)) qDraftClassifyItems = p.items.map((it: any) => `${it.text} | ${(it.bucket || 0) + 1}`).join('\n');
+    if (typeof p.time_worst === 'string') qDraftTimeWorst = p.time_worst;
+    if (typeof p.space === 'string') qDraftSpace = p.space;
   };
 
   const buildQuestionFromForm = (): { ok: true; payload: StudyQuestionPayload } | { ok: false; error: string } => {
     const prompt = qDraftPrompt.trim();
     const explanation = qDraftExplanation.trim() || 'Review the lesson notes for details.';
     const hint = qDraftHint.trim() || undefined;
+    const solution_steps = qDraftSolutionSteps
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const extras = {
+      ...(solution_steps.length > 0 ? { solution_steps } : {}),
+      ...(qDraftFollowupPrompt.trim() ? { followup_prompt: qDraftFollowupPrompt.trim() } : {}),
+      ...(qDraftFollowupAnswer.trim() ? { followup_answer: qDraftFollowupAnswer.trim() } : {}),
+    };
     if (!prompt) return { ok: false, error: 'Prompt is required.' };
 
-    if (qDraftType === 'mcq' || qDraftType === 'predict_output') {
+    if (qDraftType === 'mcq' || qDraftType === 'predict_output' || qDraftType === 'code_review') {
       const options = qDraftOptionsText.split('\n').map((s) => s.trim()).filter(Boolean);
       if (options.length < 2) return { ok: false, error: 'Add at least 2 options (one per line).' };
       const ci = Math.max(0, Math.min(options.length - 1, qDraftCorrectIdx));
-      if (qDraftType === 'predict_output' && !qDraftCode.trim()) {
-        return { ok: false, error: 'Predict Output questions need a code snippet.' };
+      if ((qDraftType === 'predict_output' || qDraftType === 'code_review') && !qDraftCode.trim()) {
+        return { ok: false, error: `${QUESTION_TYPE_LABELS[qDraftType]} needs a code/diff snippet.` };
+      }
+      if (qDraftType === 'code_review') {
+        return {
+          ok: true,
+          payload: { prompt, diff: qDraftCode, code_lang: qDraftCodeLang.trim() || undefined, options, correct_index: ci, hint, explanation, ...extras },
+        };
       }
       return {
         ok: true,
         payload:
           qDraftType === 'predict_output'
-            ? { prompt, code: qDraftCode, code_lang: qDraftCodeLang.trim() || undefined, options, correct_index: ci, hint, explanation }
-            : { prompt, code: qDraftCode.trim() ? qDraftCode : undefined, code_lang: qDraftCodeLang.trim() || undefined, options, correct_index: ci, hint, explanation },
+            ? { prompt, code: qDraftCode, code_lang: qDraftCodeLang.trim() || undefined, options, correct_index: ci, hint, explanation, ...extras }
+            : { prompt, code: qDraftCode.trim() ? qDraftCode : undefined, code_lang: qDraftCodeLang.trim() || undefined, options, correct_index: ci, hint, explanation, ...extras },
+      };
+    }
+    if (qDraftType === 'multi_mcq') {
+      const options = qDraftOptionsText.split('\n').map((s) => s.trim()).filter(Boolean);
+      if (options.length < 2) return { ok: false, error: 'Add at least 2 options.' };
+      const indices = Array.from(
+        new Set(
+          qDraftCorrectIndices
+            .split(/[,\s]+/)
+            .map((s) => Number(s.trim()) - 1)
+            .filter((n) => Number.isInteger(n) && n >= 0 && n < options.length)
+        )
+      ).sort((a, b) => a - b);
+      if (indices.length === 0) return { ok: false, error: 'Specify at least 1 correct option number (e.g. "1, 3").' };
+      return {
+        ok: true,
+        payload: { prompt, code: qDraftCode.trim() || undefined, code_lang: qDraftCodeLang.trim() || undefined, options, correct_indices: indices, hint, explanation, ...extras },
+      };
+    }
+    if (qDraftType === 'short_answer') {
+      const answers = qDraftShortAnswers.split('\n').map((s) => s.trim()).filter(Boolean);
+      if (answers.length === 0) return { ok: false, error: 'Add at least 1 accepted answer.' };
+      return {
+        ok: true,
+        payload: { prompt, code: qDraftCode.trim() || undefined, code_lang: qDraftCodeLang.trim() || undefined, answers, hint, explanation, ...extras },
+      };
+    }
+    if (qDraftType === 'numeric') {
+      const expected = Number(qDraftNumericExpected);
+      if (!Number.isFinite(expected)) return { ok: false, error: 'Expected value must be a valid number.' };
+      const tol = Number(qDraftNumericTol);
+      return {
+        ok: true,
+        payload: {
+          prompt,
+          code: qDraftCode.trim() || undefined,
+          code_lang: qDraftCodeLang.trim() || undefined,
+          expected,
+          tolerance: Number.isFinite(tol) && tol > 0 ? tol : undefined,
+          unit: qDraftNumericUnit.trim() || undefined,
+          hint,
+          explanation,
+          ...extras,
+        },
+      };
+    }
+    if (qDraftType === 'parsons') {
+      const lines = qDraftParsonsLines
+        .split('\n')
+        .filter((l) => l.trim().length > 0)
+        .map((l) => ({ text: l.trim(), indent: Math.min(4, Math.floor((l.match(/^(\s*)/)?.[1].length || 0) / 2)) }));
+      if (lines.length < 2) return { ok: false, error: 'Add at least 2 code lines (use 2 spaces per indent level).' };
+      const distractors = qDraftParsonsDistractors.split('\n').map((s) => s.trim()).filter(Boolean);
+      return {
+        ok: true,
+        payload: { prompt, code_lang: qDraftCodeLang.trim() || undefined, lines, distractors: distractors.length > 0 ? distractors : undefined, hint, explanation, ...extras },
+      };
+    }
+    if (qDraftType === 'classify') {
+      const buckets = qDraftBuckets.split('\n').map((s) => s.trim()).filter(Boolean);
+      const items = qDraftClassifyItems
+        .split('\n')
+        .map((line) => line.split('|'))
+        .filter((parts) => parts.length >= 2)
+        .map(([t, b]) => ({ text: t.trim(), bucket: Math.max(0, Math.min(buckets.length - 1, Number(b.trim()) - 1)) }))
+        .filter((it) => it.text && Number.isInteger(it.bucket));
+      if (buckets.length < 2 || items.length < 2) return { ok: false, error: 'Add at least 2 buckets and 2 items formatted as "Item | BucketNumber".' };
+      return {
+        ok: true,
+        payload: { prompt, code_lang: qDraftCodeLang.trim() || undefined, buckets, items, hint, explanation, ...extras },
+      };
+    }
+    if (qDraftType === 'complexity') {
+      if (!qDraftTimeWorst.trim() || !qDraftSpace.trim()) return { ok: false, error: 'Set both worst-case time and space complexity.' };
+      return {
+        ok: true,
+        payload: {
+          prompt,
+          code: qDraftCode.trim() || undefined,
+          code_lang: qDraftCodeLang.trim() || undefined,
+          time_worst: qDraftTimeWorst.trim(),
+          space: qDraftSpace.trim(),
+          hint,
+          explanation,
+          ...extras,
+        },
       };
     }
     if (qDraftType === 'true_false') {
@@ -983,6 +1280,28 @@ export function renderLessonEditorView(
                 .join('')}
             </select>
           </label>
+          ${
+            workspaceItems.length > 0
+              ? `<div class="study-field" style="margin-top:8px">
+                  <span>Linked workspace items (Notes, Drive PDFs, Boards)</span>
+                  <div class="study-linked-row">
+                    ${(draft.linked_items || [])
+                      .map(
+                        (li, liIdx) =>
+                          `<span class="study-pill">${escapeHtml(li.title)} <button type="button" class="study-ghost-btn" data-rm-link="${liIdx}">×</button></span>`
+                      )
+                      .join('')}
+                  </div>
+                  <select class="taro-input" data-add-link style="margin-top:4px">
+                    <option value="">+ Link a Note, Drive, or Board...</option>
+                    ${workspaceItems
+                      .filter((wi) => !(draft.linked_items || []).some((li) => li.itemId === wi.id))
+                      .map((wi) => `<option value="${escapeHtml(wi.id)}">${escapeHtml(wi.title)} (${escapeHtml(wi.kind)})</option>`)
+                      .join('')}
+                  </select>
+                </div>`
+              : ''
+          }
         </div>
 
         <div class="study-tabs">
@@ -1123,18 +1442,36 @@ export function renderLessonEditorView(
       if (editingQIdx !== null) {
         const types: Array<{ id: QuestionType; label: string }> = [
           { id: 'mcq', label: 'Multiple Choice' },
+          { id: 'multi_mcq', label: 'Multi-Select (All that apply)' },
           { id: 'true_false', label: 'True / False' },
           { id: 'cloze', label: 'Cloze (Fill in the blank)' },
+          { id: 'short_answer', label: 'Short Answer (Typed)' },
+          { id: 'numeric', label: 'Numeric (With tolerance & unit)' },
           { id: 'match_pairs', label: 'Match Pairs' },
           { id: 'order_steps', label: 'Order Steps' },
-          { id: 'predict_output', label: 'Predict Output' },
-          { id: 'spot_bug', label: 'Spot the Bug' },
+          { id: 'predict_output', label: 'Predict Output (Code)' },
+          { id: 'spot_bug', label: 'Spot the Bug (Code)' },
+          { id: 'parsons', label: 'Parsons Code (Order + Indent)' },
+          { id: 'classify', label: 'Classify into Buckets' },
+          { id: 'code_review', label: 'Code Review (Git Diff)' },
+          { id: 'complexity', label: 'Big-O Complexity' },
         ];
         body.innerHTML = `
           <div class="study-editor-head" style="margin-bottom:8px">
             <strong>${editingQIdx === -1 ? 'New question' : `Edit question #${editingQIdx + 1}`}</strong>
-            <button type="button" class="taro-btn" data-q-cancel>Back to list</button>
+            <div class="study-btn-group">
+              <button type="button" class="taro-btn" data-q-preview>${previewQuestion ? 'Hide preview' : 'Preview'}</button>
+              <button type="button" class="taro-btn" data-q-cancel>Back to list</button>
+            </div>
           </div>
+          ${
+            previewQuestion
+              ? `<div class="study-valid-box" style="margin-bottom:10px">
+                  <div class="study-section-label">Live Prompt Preview</div>
+                  <div class="study-prose">${renderRichHtml(qDraftPrompt, { inline: false, glossary: draft.glossary || [] })}</div>
+                </div>`
+              : ''
+          }
           <div class="study-form-grid">
             <label class="study-field">
               <span>Question type</span>
@@ -1168,24 +1505,70 @@ export function renderLessonEditorView(
             <textarea class="taro-input" rows="2" data-q-prompt>${escapeHtml(qDraftPrompt)}</textarea>
           </label>
           ${
-            qDraftType === 'mcq' || qDraftType === 'predict_output' || qDraftType === 'true_false' || qDraftType === 'spot_bug'
+            qDraftType === 'mcq' || qDraftType === 'multi_mcq' || qDraftType === 'predict_output' || qDraftType === 'true_false' || qDraftType === 'spot_bug' || qDraftType === 'short_answer' || qDraftType === 'numeric' || qDraftType === 'code_review' || qDraftType === 'complexity'
               ? `<div class="study-form-grid" style="margin-top:8px">
                   <label class="study-field">
-                    <span>Code snippet ${qDraftType === 'predict_output' || qDraftType === 'spot_bug' ? '(required)' : '(optional)'}</span>
+                    <span>${qDraftType === 'code_review' ? 'Git diff (+ / - lines, required)' : `Code snippet ${qDraftType === 'predict_output' || qDraftType === 'spot_bug' ? '(required)' : '(optional)'}`}</span>
                     <textarea class="taro-input study-json-area" rows="4" data-q-code>${escapeHtml(qDraftCode)}</textarea>
                   </label>
                   <label class="study-field">
-                    <span>Code language (e.g. cpp, python, js)</span>
+                    <span>Code language (e.g. cpp, csharp, glsl, rust)</span>
                     <input type="text" class="taro-input" value="${escapeHtml(qDraftCodeLang)}" data-q-lang />
                   </label>
                 </div>`
               : ''
           }
           ${
-            qDraftType === 'mcq' || qDraftType === 'predict_output'
+            qDraftType === 'mcq' || qDraftType === 'predict_output' || qDraftType === 'code_review'
               ? `<div class="study-form-grid" style="margin-top:8px">
                   <label class="study-field"><span>Options (one per line)</span><textarea class="taro-input" rows="4" data-q-opts>${escapeHtml(qDraftOptionsText)}</textarea></label>
                   <label class="study-field"><span>Correct option number (1-based)</span><input type="number" class="taro-input" min="1" value="${qDraftCorrectIdx + 1}" data-q-cidx /></label>
+                </div>`
+              : ''
+          }
+          ${
+            qDraftType === 'multi_mcq'
+              ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Options (one per line)</span><textarea class="taro-input" rows="4" data-q-opts>${escapeHtml(qDraftOptionsText)}</textarea></label>
+                  <label class="study-field"><span>Correct option numbers (e.g. 1, 3)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftCorrectIndices)}" data-q-cindices /></label>
+                </div>`
+              : ''
+          }
+          ${
+            qDraftType === 'short_answer'
+              ? `<label class="study-field" style="margin-top:8px"><span>Accepted answers (one per line)</span><textarea class="taro-input" rows="3" data-q-short-ans>${escapeHtml(qDraftShortAnswers)}</textarea></label>`
+              : ''
+          }
+          ${
+            qDraftType === 'numeric'
+              ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Expected number</span><input type="text" class="taro-input" value="${escapeHtml(qDraftNumericExpected)}" data-q-num-exp /></label>
+                  <label class="study-field"><span>Tolerance (±, 0 for exact)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftNumericTol)}" data-q-num-tol /></label>
+                  <label class="study-field"><span>Unit (optional, e.g. bytes, ms)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftNumericUnit)}" data-q-num-unit /></label>
+                </div>`
+              : ''
+          }
+          ${
+            qDraftType === 'parsons'
+              ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Code lines in order (2 spaces = 1 indent)</span><textarea class="taro-input study-json-area" rows="5" data-q-parsons>${escapeHtml(qDraftParsonsLines)}</textarea></label>
+                  <label class="study-field"><span>Optional distractor lines (one per line)</span><textarea class="taro-input study-json-area" rows="5" data-q-parsons-dist>${escapeHtml(qDraftParsonsDistractors)}</textarea></label>
+                </div>`
+              : ''
+          }
+          ${
+            qDraftType === 'classify'
+              ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Buckets (one per line)</span><textarea class="taro-input" rows="3" data-q-buckets>${escapeHtml(qDraftBuckets)}</textarea></label>
+                  <label class="study-field"><span>Items ("Item text | BucketNumber", 1-based)</span><textarea class="taro-input" rows="4" data-q-citems>${escapeHtml(qDraftClassifyItems)}</textarea></label>
+                </div>`
+              : ''
+          }
+          ${
+            qDraftType === 'complexity'
+              ? `<div class="study-form-grid" style="margin-top:8px">
+                  <label class="study-field"><span>Worst-case time (e.g. O(n log n))</span><input type="text" class="taro-input" value="${escapeHtml(qDraftTimeWorst)}" data-q-tworst /></label>
+                  <label class="study-field"><span>Auxiliary space (e.g. O(1))</span><input type="text" class="taro-input" value="${escapeHtml(qDraftSpace)}" data-q-space /></label>
                 </div>`
               : ''
           }
@@ -1232,12 +1615,17 @@ export function renderLessonEditorView(
             <label class="study-field"><span>Explanation</span><textarea class="taro-input" rows="2" data-q-expl>${escapeHtml(qDraftExplanation)}</textarea></label>
             <label class="study-field"><span>Hint (optional)</span><input type="text" class="taro-input" value="${escapeHtml(qDraftHint)}" data-q-hint /></label>
           </div>
+          <label class="study-field" style="margin-top:8px"><span>Worked solution steps (optional, one per line)</span><textarea class="taro-input" rows="2" data-q-sol-steps>${escapeHtml(qDraftSolutionSteps)}</textarea></label>
           <div class="study-row-end" style="margin-top:12px">
             <button type="button" class="taro-btn" data-q-cancel-2>Cancel</button>
             <button type="button" class="taro-btn taro-btn-primary" data-q-save>Save question</button>
           </div>
         `;
 
+        body.querySelector('[data-q-preview]')?.addEventListener('click', () => {
+          previewQuestion = !previewQuestion;
+          render();
+        });
         body.querySelector('[data-q-cancel]')?.addEventListener('click', () => {
           editingQIdx = null;
           render();
@@ -1304,6 +1692,42 @@ export function renderLessonEditorView(
         body.querySelector<HTMLInputElement>('[data-q-hint]')?.addEventListener('input', (e) => {
           qDraftHint = (e.target as HTMLInputElement).value;
         });
+        body.querySelector<HTMLTextAreaElement>('[data-q-sol-steps]')?.addEventListener('input', (e) => {
+          qDraftSolutionSteps = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLInputElement>('[data-q-cindices]')?.addEventListener('input', (e) => {
+          qDraftCorrectIndices = (e.target as HTMLInputElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-short-ans]')?.addEventListener('input', (e) => {
+          qDraftShortAnswers = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLInputElement>('[data-q-num-exp]')?.addEventListener('input', (e) => {
+          qDraftNumericExpected = (e.target as HTMLInputElement).value;
+        });
+        body.querySelector<HTMLInputElement>('[data-q-num-tol]')?.addEventListener('input', (e) => {
+          qDraftNumericTol = (e.target as HTMLInputElement).value;
+        });
+        body.querySelector<HTMLInputElement>('[data-q-num-unit]')?.addEventListener('input', (e) => {
+          qDraftNumericUnit = (e.target as HTMLInputElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-parsons]')?.addEventListener('input', (e) => {
+          qDraftParsonsLines = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-parsons-dist]')?.addEventListener('input', (e) => {
+          qDraftParsonsDistractors = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-buckets]')?.addEventListener('input', (e) => {
+          qDraftBuckets = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLTextAreaElement>('[data-q-citems]')?.addEventListener('input', (e) => {
+          qDraftClassifyItems = (e.target as HTMLTextAreaElement).value;
+        });
+        body.querySelector<HTMLInputElement>('[data-q-tworst]')?.addEventListener('input', (e) => {
+          qDraftTimeWorst = (e.target as HTMLInputElement).value;
+        });
+        body.querySelector<HTMLInputElement>('[data-q-space]')?.addEventListener('input', (e) => {
+          qDraftSpace = (e.target as HTMLInputElement).value;
+        });
         body.querySelector('[data-q-save]')?.addEventListener('click', async () => {
           const built = buildQuestionFromForm();
           if (!built.ok) {
@@ -1341,23 +1765,59 @@ export function renderLessonEditorView(
       } else {
         body.innerHTML = `
           <div class="study-editor-head" style="margin-bottom:8px">
-            <span class="taro-muted">All 7 interactive question types supported.</span>
-            <button type="button" class="taro-btn" data-add-q>+ Add question</button>
+            <span class="taro-muted">All 15 interactive question types supported.</span>
+            <div class="study-btn-group">
+              <button type="button" class="taro-btn${bulkQuestionsMode ? ' taro-btn-primary' : ''}" data-toggle-bulk-q>${bulkQuestionsMode ? 'Standard list' : 'Bulk difficulty & mastery'}</button>
+              <button type="button" class="taro-btn" data-add-q>+ Add question</button>
+            </div>
           </div>
           <div class="study-manage-list">
             ${draft.questions
               .map(
-                (q, i) => `<div class="study-manage-row">
-                  <span class="study-badge">${escapeHtml(q.type.replace('_', ' '))}</span>
-                  <span class="study-badge ${q.difficulty === 'easy' ? 'is-good' : q.difficulty === 'hard' ? 'is-warn' : ''}">${escapeHtml(q.difficulty)}${q.mastery_reps ? ` · ${q.mastery_reps}x` : ''}</span>
-                  <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 100))}</span>
-                  <button type="button" class="taro-btn" data-q-edit="${i}">Edit</button>
-                  <button type="button" class="taro-btn study-danger-btn" data-q-del="${i}">Remove</button>
-                </div>`
+                (q, i) =>
+                  bulkQuestionsMode
+                    ? `<div class="study-manage-row">
+                        <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type)}</span>
+                        <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 75))}</span>
+                        <select class="taro-input study-move-unit-select" data-bulk-diff="${i}">
+                          <option value="easy" ${q.difficulty === 'easy' ? 'selected' : ''}>Easy</option>
+                          <option value="medium" ${q.difficulty === 'medium' ? 'selected' : ''}>Medium</option>
+                          <option value="hard" ${q.difficulty === 'hard' ? 'selected' : ''}>Hard</option>
+                        </select>
+                        <select class="taro-input study-move-unit-select" data-bulk-mreps="${i}">
+                          <option value="" ${!q.mastery_reps ? 'selected' : ''}>Auto reps</option>
+                          ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${q.mastery_reps === n ? 'selected' : ''}>${n}x</option>`).join('')}
+                        </select>
+                      </div>`
+                    : `<div class="study-manage-row">
+                        <span class="study-badge">${escapeHtml(QUESTION_TYPE_LABELS[q.type] || q.type.replace('_', ' '))}</span>
+                        <span class="study-badge ${q.difficulty === 'easy' ? 'is-good' : q.difficulty === 'hard' ? 'is-warn' : ''}">${escapeHtml(q.difficulty)}${q.mastery_reps ? ` · ${q.mastery_reps}x` : ''}</span>
+                        <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 100))}</span>
+                        <button type="button" class="taro-btn" data-q-edit="${i}">Edit</button>
+                        <button type="button" class="taro-btn study-danger-btn" data-q-del="${i}">Remove</button>
+                      </div>`
               )
               .join('')}
           </div>
         `;
+        body.querySelector('[data-toggle-bulk-q]')?.addEventListener('click', () => {
+          bulkQuestionsMode = !bulkQuestionsMode;
+          render();
+        });
+        body.querySelectorAll<HTMLSelectElement>('[data-bulk-diff]').forEach((sel) => {
+          sel.addEventListener('change', () => {
+            const idx = Number(sel.dataset.bulkDiff);
+            if (draft.questions[idx]) draft.questions[idx].difficulty = sel.value as QuestionDifficulty;
+          });
+        });
+        body.querySelectorAll<HTMLSelectElement>('[data-bulk-mreps]').forEach((sel) => {
+          sel.addEventListener('change', () => {
+            const idx = Number(sel.dataset.bulkMreps);
+            if (draft.questions[idx]) {
+              draft.questions[idx].mastery_reps = sel.value ? Number(sel.value) : undefined;
+            }
+          });
+        });
         body.querySelector('[data-add-q]')?.addEventListener('click', () => {
           loadQuestionIntoForm(null);
           render();
@@ -1394,6 +1854,20 @@ export function renderLessonEditorView(
     container.querySelector<HTMLSelectElement>('[data-les-mastery-reps]')?.addEventListener('change', (e) => {
       const val = (e.target as HTMLSelectElement).value;
       draft.mastery_reps = val ? Math.max(1, Math.min(6, Math.round(Number(val)))) : undefined;
+    });
+    container.querySelector<HTMLSelectElement>('[data-add-link]')?.addEventListener('change', (e) => {
+      const id = (e.target as HTMLSelectElement).value;
+      const found = workspaceItems.find((w) => w.id === id);
+      if (found) {
+        draft.linked_items = [...(draft.linked_items || []), { itemId: found.id, title: found.title, kind: found.kind }];
+        render();
+      }
+    });
+    container.querySelectorAll<HTMLButtonElement>('[data-rm-link]').forEach((b) => {
+      b.addEventListener('click', () => {
+        draft.linked_items = (draft.linked_items || []).filter((_, i) => i !== Number(b.dataset.rmLink));
+        render();
+      });
     });
     container.querySelectorAll<HTMLButtonElement>('[data-ed-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
