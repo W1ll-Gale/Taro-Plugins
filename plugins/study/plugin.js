@@ -31197,6 +31197,14 @@ Please report this to https://github.com/markedjs/marked.`;
     for (const [key, html2] of tokens.entries()) {
       restored = restored.replace(`<p>${key}</p>`, html2).replace(key, html2);
     }
+    restored = restored.replace(
+      /<blockquote>\s*<p>\[!(WARNING|TIP|NOTE|IMPORTANT)\](?:<br\s*\/?>|\s+)([\s\S]*?)<\/blockquote>/gi,
+      (_m, rawKind, body) => {
+        const k = rawKind.toLowerCase();
+        const label = k === "warning" ? "Exam Trap" : k === "tip" ? "Tip" : k === "important" ? "Key Point" : "Note";
+        return `<div class="study-callout is-${k}"><div class="study-callout-title">${label}</div><div class="study-callout-body"><p>${body}</div></div>`;
+      }
+    );
     const clean = sanitizeHtml(restored);
     if (opts?.glossary && opts.glossary.length > 0) {
       return annotateGlossaryTerms(clean, opts.glossary);
@@ -37114,6 +37122,8 @@ void main() {
     let wasUnsure = false;
     let markedGuess = false;
     let markedEasy = false;
+    let confidence = null;
+    let highPriorityMisconception = false;
     let overriddenCorrect = false;
     let showHint = false;
     let showNotes = false;
@@ -37283,6 +37293,8 @@ void main() {
       wasUnsure = false;
       markedGuess = false;
       markedEasy = false;
+      confidence = null;
+      highPriorityMisconception = false;
       overriddenCorrect = false;
       showHint = false;
       showNotes = false;
@@ -37308,8 +37320,12 @@ void main() {
       checked = true;
       wasUnsure = unsure;
       isCorrect = unsure ? false : gradeQuestion(q, currentAnswer);
+      highPriorityMisconception = !isCorrect && !unsure && confidence === "sure";
+      if (isCorrect && confidence === "guess") {
+        markedGuess = true;
+      }
       const existing = progressUpdates[q.id] ?? progressMap[q.id];
-      const rating = isCorrect ? showHint ? 2 : 3 : 1;
+      const rating = isCorrect ? showHint || confidence === "guess" ? 2 : 3 : 1;
       if (!q.synthesized) {
         progressUpdates[q.id] = computeSm2Next(
           existing,
@@ -37354,7 +37370,11 @@ void main() {
         missedQuestions.push(q);
         if (!masteryChallenge && !blitzSeconds && (learnMode || !requeuedIds.has(q.id))) {
           requeuedIds.add(q.id);
-          activeQuestions.push(q);
+          if (highPriorityMisconception && idx + 2 < activeQuestions.length) {
+            activeQuestions.splice(idx + 2, 0, q);
+          } else {
+            activeQuestions.push(q);
+          }
         }
         if (unsure) soundEngine.playUnsure();
         else soundEngine.playWrong();
@@ -37383,6 +37403,8 @@ void main() {
       wasUnsure = false;
       markedGuess = false;
       markedEasy = false;
+      confidence = null;
+      highPriorityMisconception = false;
       overriddenCorrect = false;
       lastEarnedXp = 0;
       prevStateBeforeCheck = null;
@@ -37649,10 +37671,19 @@ void main() {
                           ${followupAnswer ? showFollowupAnswer ? `<div class="study-followup-ans">${renderRichHtml(followupAnswer, { inline: false, glossary })}</div>` : `<button type="button" class="study-ghost-btn" data-show-followup style="margin-top:4px">Reveal answer</button>` : ""}
                         </div>` : ""}
                 </div>` : ""}
-          <div class="study-meta-mount"></div>
+                  ${highPriorityMisconception ? `<div class="study-misconception-banner">High-priority misconception (marked Sure): queued for early repair in 2 questions.</div>` : ""}
+                  <div class="study-meta-mount"></div>
           <div class="study-session-footer">
-            ${!checked ? `<button type="button" class="taro-btn" data-unsure>Not sure</button>
-                   <button type="button" class="taro-btn taro-btn-primary" data-check ${canCheck ? "" : "disabled"}>Check answer</button>` : `<span></span>
+            ${!checked ? `<div class="study-confidence-bar" role="group" aria-label="Confidence before checking">
+                     <span class="taro-muted" style="font-size:11px;font-weight:600">Confidence</span>
+                     ${["guess", "unsure", "sure"].map(
+        (c2) => `<button type="button" class="study-len-btn${confidence === c2 ? " is-active" : ""}" data-set-conf="${c2}">${c2 === "guess" ? "Guess" : c2 === "unsure" ? "Unsure" : "Sure"}</button>`
+      ).join("")}
+                   </div>
+                   <div class="study-btn-group">
+                     <button type="button" class="taro-btn" data-unsure>Not sure</button>
+                     <button type="button" class="taro-btn taro-btn-primary" data-check ${canCheck ? "" : "disabled"}>Check answer</button>
+                   </div>` : `<span></span>
                    <button type="button" class="taro-btn taro-btn-primary" data-next>${idx + 1 >= activeQuestions.length ? "Finish session" : "Continue"}</button>`}
           </div>
         </div>
@@ -37700,6 +37731,13 @@ void main() {
       root.querySelector("[data-hint]")?.addEventListener("click", () => {
         showHint = !showHint;
         render3();
+      });
+      root.querySelectorAll("[data-set-conf]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const next = btn.dataset.setConf;
+          confidence = confidence === next ? null : next;
+          render3();
+        });
       });
       root.querySelector("[data-unsure]")?.addEventListener("click", () => handleCheck(true));
       root.querySelector("[data-check]")?.addEventListener("click", () => handleCheck(false));
@@ -38708,11 +38746,12 @@ ${card.back}` : ""}` : card.back;
 
   // plugins/study/src/guideAndCram.ts
   function renderStudyGuideView(container, opts) {
-    const { taro, mod, glossary, onBack } = opts;
+    const { taro, mod, glossary, progressMap, onBack } = opts;
     const totalLessonCount = mod.units.reduce((acc, u) => acc + u.lessons.length, 0);
     let unitFilter = opts.initialUnitId || (totalLessonCount > 6 && mod.units.length > 1 ? mod.units[0].id : "all");
     let lessonFilter = opts.initialLessonId || "all";
     let includeCards = Boolean(opts.initialLessonId) || totalLessonCount <= 8;
+    let weakOnly = false;
     let compactPrint = false;
     let query = "";
     const PAGE_SIZE = 5;
@@ -38723,7 +38762,7 @@ ${card.back}` : ""}` : card.back;
       const key = `${l.id}|${includeCards ? 1 : 0}`;
       const cached = lessonHtmlCache.get(key);
       if (cached !== void 0) return cached;
-      const html2 = `<article class="study-guide-lesson taro-card">
+      const html2 = `<article class="study-guide-lesson taro-card" id="guide-lesson-${escapeHtml(l.id)}">
       <h3 class="study-guide-lesson-title">${escapeHtml(l.title)}</h3>
       ${l.subtitle ? `<div class="study-guide-subtitle taro-muted">${escapeHtml(l.subtitle)}</div>` : ""}
       ${l.summary_md?.trim() ? `<div class="study-prose">${renderRichHtml(l.summary_md, { inline: false, glossary })}</div>` : `<p class="taro-muted">No cheat sheet notes written for this lesson yet.</p>`}
@@ -38775,14 +38814,28 @@ ${card.back}` : ""}` : card.back;
         );
       }
     }
+    const isLessonWeak = (l) => {
+      if (!progressMap) return false;
+      const stats = getLessonMastery(l, progressMap);
+      if (stats.startedItems > 0 && stats.masteryPct < 80) return true;
+      const hasMistake = l.questions.some((q) => {
+        const p = progressMap[q.id];
+        return Boolean(p && (isItemMistake(p) || isItemLeech(p)));
+      }) || l.flashcards.some((fc) => {
+        const p = progressMap[fc.id];
+        return Boolean(p && (isItemMistake(p) || isItemLeech(p)));
+      });
+      return hasMistake;
+    };
     const getFilteredUnits = () => {
       const q = query.trim().toLowerCase();
       const out = [];
       for (const u of mod.units) {
-        if (!q && unitFilter !== "all" && u.id !== unitFilter) continue;
+        if (!q && !weakOnly && unitFilter !== "all" && u.id !== unitFilter) continue;
         const lessons = [];
         for (const l of u.lessons) {
-          if (!q && lessonFilter !== "all" && l.id !== lessonFilter) continue;
+          if (!q && !weakOnly && lessonFilter !== "all" && l.id !== lessonFilter) continue;
+          if (weakOnly && !isLessonWeak(l)) continue;
           if (q && !(searchHayByLessonId.get(l.id) || "").includes(q)) continue;
           lessons.push(l);
         }
@@ -38824,8 +38877,23 @@ ${card.back}` : ""}` : card.back;
       </section>`);
       }
       const remaining = Math.max(0, totalMatchingLessons - renderedCount);
+      const renderedLessonsList = [];
+      for (const u of units) {
+        for (const l of u.lessons) {
+          if (renderedLessonsList.length >= renderedCount) break;
+          renderedLessonsList.push(l);
+        }
+      }
       contentHost.innerHTML = `
-      ${units.length === 0 ? `<div class="study-empty taro-card">No matching lessons found in this module.</div>` : chunks.join("")}
+      ${renderedLessonsList.length > 1 ? `<nav class="study-guide-toc taro-card study-no-print" aria-label="Jump to lesson">
+              <span class="study-guide-toc-lbl taro-muted">Jump to:</span>
+              <div class="study-guide-toc-chips">
+                ${renderedLessonsList.map(
+        (l, idx) => `<button type="button" class="study-filter-pill" data-toc-jump="${escapeHtml(l.id)}">${idx + 1}. ${escapeHtml(l.title)}</button>`
+      ).join("")}
+              </div>
+            </nav>` : ""}
+      ${units.length === 0 ? `<div class="study-empty taro-card">${weakOnly ? "No weak spots yet. Complete a few lessons or quests to build your Weak Spots digest." : "No matching lessons found in this module."}</div>` : chunks.join("")}
       ${remaining > 0 ? `<div class="study-guide-more taro-card study-no-print" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:12px 14px">
               <span class="taro-muted">Showing ${renderedCount} of ${totalMatchingLessons} lessons to keep scrolling fast.</span>
               <div class="study-btn-group">
@@ -38838,6 +38906,14 @@ ${card.back}` : ""}` : card.back;
               ${nextLesson ? `<button type="button" class="taro-btn taro-btn-primary" data-nav-lesson="${escapeHtml(nextLesson.unitId)}|${escapeHtml(nextLesson.lessonId)}">${escapeHtml(nextLesson.title)} →</button>` : `<span></span>`}
             </div>` : ""}
     `;
+      contentHost.querySelectorAll("[data-toc-jump]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const lid = btn.dataset.tocJump;
+          if (!lid) return;
+          const target = contentHost.querySelector(`#guide-lesson-${CSS.escape(lid)}`);
+          target?.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+      });
       contentHost.querySelector("[data-show-more]")?.addEventListener("click", () => {
         visibleLessonLimit += PAGE_SIZE;
         renderContent();
@@ -38879,6 +38955,10 @@ ${card.back}` : ""}` : card.back;
             <input type="search" class="taro-input study-search-input" placeholder="Search all notes..." value="${escapeHtml(query)}" data-guide-search />
           </div>
           <div class="study-guide-row study-guide-actions">
+            ${progressMap ? `<label class="study-check-label">
+                    <input type="checkbox" ${weakOnly ? "checked" : ""} data-toggle-weak />
+                    <span>Weak spots only</span>
+                  </label>` : ""}
             <label class="study-check-label">
               <input type="checkbox" ${includeCards ? "checked" : ""} data-toggle-cards />
               <span>Include flashcard Q&amp;A recap</span>
@@ -38917,6 +38997,11 @@ ${card.back}` : ""}` : card.back;
           searchTimer = null;
           renderContent();
         }, 180);
+      });
+      container.querySelector("[data-toggle-weak]")?.addEventListener("change", (e) => {
+        weakOnly = e.target.checked;
+        visibleLessonLimit = PAGE_SIZE;
+        renderContent();
       });
       container.querySelector("[data-toggle-cards]")?.addEventListener("change", (e) => {
         includeCards = e.target.checked;
@@ -41348,6 +41433,7 @@ ${card.back}` : ""}` : card.back;
     let launcherQType = "";
     let launcherOrder = "smart";
     let launcherLimit = 12;
+    let savedPresets = [];
     let mod = parseModuleFromDocData(itemId, null, itemTitle);
     let progressMap = {};
     let profile = defaultStudyProfile(dailyGoal);
@@ -41374,8 +41460,19 @@ ${card.back}` : ""}` : card.back;
         const parsed = JSON.parse(rawCollapsed);
         if (Array.isArray(parsed)) collapsedUnits = new Set(parsed.filter((x) => typeof x === "string"));
       }
+      const rawPresets = localStorage.getItem(`taro_study_presets_${itemId}`);
+      if (rawPresets) {
+        const parsed = JSON.parse(rawPresets);
+        if (Array.isArray(parsed)) savedPresets = parsed.filter((x) => x && typeof x.id === "string" && typeof x.name === "string");
+      }
     } catch {
     }
+    const persistPresets = () => {
+      try {
+        localStorage.setItem(`taro_study_presets_${itemId}`, JSON.stringify(savedPresets.slice(0, 12)));
+      } catch {
+      }
+    };
     const persistCollapsed = () => {
       try {
         localStorage.setItem(`taro_study_collapsed_${itemId}`, JSON.stringify([...collapsedUnits]));
@@ -41981,7 +42078,15 @@ ${card.back}` : ""}` : card.back;
       if (launcherQType && !availableTypes.includes(launcherQType)) launcherQType = "";
       const activeFilterCount = (launcherTag ? 1 : 0) + (launcherDifficulty ? 1 : 0) + (launcherQType ? 1 : 0) + (selectedUnitList.length > 0 ? 1 : 0);
       const nextRecommended = findNextSuggestedLesson();
+      const warmupReadyCount = Math.min(10, questions.length);
       mount.innerHTML = `
+      ${questions.length > 0 ? `<div class="study-warmup-hero taro-card">
+              <div class="study-warmup-copy">
+                <strong>Daily Warm-up</strong>
+                <span class="taro-muted">${dueQs.length > 0 || weakQs.length > 0 ? `${Math.min(4, dueQs.length)} due · ${Math.min(2, weakQs.length)} weak spots · fresh mix (${warmupReadyCount} Qs)` : `Smart 5-minute mix across ${mod.units.length} ${mod.units.length === 1 ? "unit" : "units"} (${warmupReadyCount} Qs)`}</span>
+              </div>
+              <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-warmup>Start Warm-up</button>
+            </div>` : ""}
       <div class="study-launcher taro-card">
         <div class="study-launcher-top">
           <div class="study-seg-group" role="group" aria-label="Practice mode">
@@ -42022,6 +42127,18 @@ ${card.back}` : ""}` : card.back;
                         <option value="">All tags</option>
                         ${availableTags.map((t) => `<option value="${escapeHtml(t)}" ${launcherTag === t ? "selected" : ""}>#${escapeHtml(t)}</option>`).join("")}
                       </select>` : ""}
+                ${activeFilterCount > 0 ? `<button type="button" class="taro-btn" data-save-preset title="Save these filters as a 1-click drill preset">Save preset</button>` : ""}
+              </div>` : ""}
+        ${savedPresets.length > 0 ? `<div class="study-preset-bar">
+                <span class="study-launcher-row-lbl">Presets</span>
+                <div class="study-preset-chips">
+                  ${savedPresets.map(
+        (pr) => `<span class="study-preset-chip">
+                        <button type="button" class="study-filter-pill" data-run-preset="${escapeHtml(pr.id)}">${escapeHtml(pr.name)}</button>
+                        <button type="button" class="study-preset-del" data-del-preset="${escapeHtml(pr.id)}" title="Remove preset" aria-label="Remove preset">×</button>
+                      </span>`
+      ).join("")}
+                </div>
               </div>` : ""}
         ${mod.units.length > 1 && pickUnitsOpen ? `<div class="study-launcher-units">
                 <button type="button" class="study-filter-pill${selectedUnitList.length === 0 ? " is-active" : ""}" data-unit-chip="all">All units</button>
@@ -42400,6 +42517,65 @@ ${card.back}` : ""}` : card.back;
         }
         return mod.title;
       };
+      mount.querySelector("[data-launch-warmup]")?.addEventListener("click", () => {
+        subView = {
+          kind: "quest",
+          title: `${mod.title}: Daily Warm-up`,
+          order: "smart",
+          filter: "all",
+          limit: 10
+        };
+        render3();
+      });
+      mount.querySelector("[data-save-preset]")?.addEventListener("click", () => {
+        const parts = [];
+        if (launcherDifficulty) parts.push(launcherDifficulty[0].toUpperCase() + launcherDifficulty.slice(1));
+        if (launcherTag) parts.push(`#${launcherTag}`);
+        if (launcherQType) parts.push(QUESTION_TYPE_LABELS[launcherQType] || launcherQType);
+        if (selectedUnitList.length > 0) parts.push(`${selectedUnitList.length}u`);
+        const defaultName = parts.join(" · ") || "Custom Drill";
+        const entered = window.prompt("Name this drill preset:", defaultName);
+        if (!entered || !entered.trim()) return;
+        savedPresets = [
+          ...savedPresets,
+          {
+            id: `pr_${Date.now().toString(36)}`,
+            name: entered.trim().slice(0, 40),
+            tag: launcherTag || void 0,
+            difficulty: launcherDifficulty || void 0,
+            qType: launcherQType || void 0,
+            unitIds: selectedUnitList.length > 0 ? [...selectedUnitList] : void 0,
+            limit: launcherLimit
+          }
+        ];
+        persistPresets();
+        render3();
+      });
+      mount.querySelectorAll("[data-run-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const pr = savedPresets.find((p) => p.id === btn.dataset.runPreset);
+          if (!pr) return;
+          subView = {
+            kind: "quest",
+            title: `${mod.title}: ${pr.name}`,
+            unitIds: pr.unitIds,
+            tag: pr.tag,
+            difficulty: pr.difficulty || void 0,
+            qType: pr.qType || void 0,
+            order: "smart",
+            filter: "all",
+            limit: pr.limit ?? 12
+          };
+          render3();
+        });
+      });
+      mount.querySelectorAll("[data-del-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          savedPresets = savedPresets.filter((p) => p.id !== btn.dataset.delPreset);
+          persistPresets();
+          render3();
+        });
+      });
       mount.querySelectorAll("[data-launch-quest]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const f = btn.dataset.launchQuest;
@@ -42753,6 +42929,7 @@ ${card.back}` : ""}` : card.back;
           taro,
           mod,
           glossary,
+          progressMap,
           initialUnitId: subView.unitId,
           initialLessonId: subView.lessonId,
           onBack: closeSubView
@@ -43146,7 +43323,7 @@ ${card.back}` : ""}` : card.back;
       if (activeTab === "path") {
         renderPathTab(mount, glossary);
       } else if (activeTab === "guide") {
-        renderStudyGuideView(mount, { taro, mod, glossary });
+        renderStudyGuideView(mount, { taro, mod, glossary, progressMap });
       } else if (activeTab === "cram") {
         renderCramView(mount, {
           mod,
@@ -43254,7 +43431,7 @@ ${card.back}` : ""}` : card.back;
                         <span class="study-progress-track study-widget-row-bar"><span class="study-progress-fill" style="width:${m.masteryPct}%;background:${escapeHtml(m.color)}"></span></span>
                       </span>
                       <span class="study-badge ${m.needsRefreshCount ? "is-warn" : m.dueItems > 0 ? "is-warn" : "is-good"}">
-                        ${m.needsRefreshCount ? "Refresh" : m.dueItems > 0 ? "Ready" : "Done"}
+                        ${m.needsRefreshCount ? `${m.needsRefreshCount} refresh` : m.dueItems > 0 ? `${m.dueItems} due` : "Done"}
                       </span>
                     </button>`;
         }

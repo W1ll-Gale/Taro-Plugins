@@ -2,7 +2,7 @@ import type { TaroPluginSdk } from '../../../sdk/index';
 import type { StudyGlossaryTerm, StudyLesson, StudyModule, StudyProgress, StudyUnit } from './types';
 import { exportStudyGuideToMarkdown, slugify } from './importer';
 import { escapeHtml, renderRichHtml } from './rich';
-import { isItemLeech, isItemMistake } from './srs';
+import { getLessonMastery, isItemLeech, isItemMistake } from './srs';
 import { downloadOrCopyFile } from './store';
 import { summarizeCorrectAnswer } from './grading';
 
@@ -16,17 +16,19 @@ export function renderStudyGuideView(
     taro: TaroPluginSdk;
     mod: StudyModule;
     glossary: StudyGlossaryTerm[];
+    progressMap?: Record<string, StudyProgress>;
     initialUnitId?: string;
     initialLessonId?: string;
     onBack?: () => void;
   }
 ) {
-  const { taro, mod, glossary, onBack } = opts;
+  const { taro, mod, glossary, progressMap, onBack } = opts;
   const totalLessonCount = mod.units.reduce((acc, u) => acc + u.lessons.length, 0);
   // Default to the first unit on large modules so opening Study Guide is instant instead of parsing dozens of lessons synchronously.
   let unitFilter = opts.initialUnitId || (totalLessonCount > 6 && mod.units.length > 1 ? mod.units[0].id : 'all');
   let lessonFilter = opts.initialLessonId || 'all';
   let includeCards = Boolean(opts.initialLessonId) || totalLessonCount <= 8;
+  let weakOnly = false;
   let compactPrint = false;
   let query = '';
   const PAGE_SIZE = 5;
@@ -39,7 +41,7 @@ export function renderStudyGuideView(
     const key = `${l.id}|${includeCards ? 1 : 0}`;
     const cached = lessonHtmlCache.get(key);
     if (cached !== undefined) return cached;
-    const html = `<article class="study-guide-lesson taro-card">
+    const html = `<article class="study-guide-lesson taro-card" id="guide-lesson-${escapeHtml(l.id)}">
       <h3 class="study-guide-lesson-title">${escapeHtml(l.title)}</h3>
       ${l.subtitle ? `<div class="study-guide-subtitle taro-muted">${escapeHtml(l.subtitle)}</div>` : ''}
       ${
@@ -112,15 +114,32 @@ export function renderStudyGuideView(
     }
   }
 
+  const isLessonWeak = (l: StudyLesson): boolean => {
+    if (!progressMap) return false;
+    const stats = getLessonMastery(l, progressMap);
+    if (stats.startedItems > 0 && stats.masteryPct < 80) return true;
+    const hasMistake =
+      l.questions.some((q) => {
+        const p = progressMap[q.id];
+        return Boolean(p && (isItemMistake(p) || isItemLeech(p)));
+      }) ||
+      l.flashcards.some((fc) => {
+        const p = progressMap[fc.id];
+        return Boolean(p && (isItemMistake(p) || isItemLeech(p)));
+      });
+    return hasMistake;
+  };
+
   const getFilteredUnits = (): StudyUnit[] => {
     const q = query.trim().toLowerCase();
     const out: StudyUnit[] = [];
     for (const u of mod.units) {
-      // When searching, search across all units even if a single unit was auto-selected.
-      if (!q && unitFilter !== 'all' && u.id !== unitFilter) continue;
+      // When searching or viewing Weak Spots Only, search across all units even if a single unit was auto-selected.
+      if (!q && !weakOnly && unitFilter !== 'all' && u.id !== unitFilter) continue;
       const lessons: StudyLesson[] = [];
       for (const l of u.lessons) {
-        if (!q && lessonFilter !== 'all' && l.id !== lessonFilter) continue;
+        if (!q && !weakOnly && lessonFilter !== 'all' && l.id !== lessonFilter) continue;
+        if (weakOnly && !isLessonWeak(l)) continue;
         if (q && !(searchHayByLessonId.get(l.id) || '').includes(q)) continue;
         lessons.push(l);
       }
@@ -170,11 +189,37 @@ export function renderStudyGuideView(
     }
 
     const remaining = Math.max(0, totalMatchingLessons - renderedCount);
+    const renderedLessonsList: StudyLesson[] = [];
+    for (const u of units) {
+      for (const l of u.lessons) {
+        if (renderedLessonsList.length >= renderedCount) break;
+        renderedLessonsList.push(l);
+      }
+    }
 
     contentHost.innerHTML = `
       ${
+        renderedLessonsList.length > 1
+          ? `<nav class="study-guide-toc taro-card study-no-print" aria-label="Jump to lesson">
+              <span class="study-guide-toc-lbl taro-muted">Jump to:</span>
+              <div class="study-guide-toc-chips">
+                ${renderedLessonsList
+                  .map(
+                    (l, idx) =>
+                      `<button type="button" class="study-filter-pill" data-toc-jump="${escapeHtml(l.id)}">${idx + 1}. ${escapeHtml(l.title)}</button>`
+                  )
+                  .join('')}
+              </div>
+            </nav>`
+          : ''
+      }
+      ${
         units.length === 0
-          ? `<div class="study-empty taro-card">No matching lessons found in this module.</div>`
+          ? `<div class="study-empty taro-card">${
+              weakOnly
+                ? 'No weak spots yet. Complete a few lessons or quests to build your Weak Spots digest.'
+                : 'No matching lessons found in this module.'
+            }</div>`
           : chunks.join('')
       }
       ${
@@ -206,6 +251,14 @@ export function renderStudyGuideView(
       }
     `;
 
+    contentHost.querySelectorAll<HTMLButtonElement>('[data-toc-jump]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const lid = btn.dataset.tocJump;
+        if (!lid) return;
+        const target = contentHost.querySelector<HTMLElement>(`#guide-lesson-${CSS.escape(lid)}`);
+        target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
     contentHost.querySelector('[data-show-more]')?.addEventListener('click', () => {
       visibleLessonLimit += PAGE_SIZE;
       renderContent();
@@ -258,6 +311,14 @@ export function renderStudyGuideView(
             <input type="search" class="taro-input study-search-input" placeholder="Search all notes..." value="${escapeHtml(query)}" data-guide-search />
           </div>
           <div class="study-guide-row study-guide-actions">
+            ${
+              progressMap
+                ? `<label class="study-check-label">
+                    <input type="checkbox" ${weakOnly ? 'checked' : ''} data-toggle-weak />
+                    <span>Weak spots only</span>
+                  </label>`
+                : ''
+            }
             <label class="study-check-label">
               <input type="checkbox" ${includeCards ? 'checked' : ''} data-toggle-cards />
               <span>Include flashcard Q&amp;A recap</span>
@@ -297,6 +358,11 @@ export function renderStudyGuideView(
         searchTimer = null;
         renderContent();
       }, 180);
+    });
+    container.querySelector<HTMLInputElement>('[data-toggle-weak]')?.addEventListener('change', (e) => {
+      weakOnly = (e.target as HTMLInputElement).checked;
+      visibleLessonLimit = PAGE_SIZE;
+      renderContent();
     });
     container.querySelector<HTMLInputElement>('[data-toggle-cards]')?.addEventListener('change', (e) => {
       includeCards = (e.target as HTMLInputElement).checked;

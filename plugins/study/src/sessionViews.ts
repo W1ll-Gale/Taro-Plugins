@@ -1564,6 +1564,8 @@ export function renderQuestSession(
   let wasUnsure = false;
   let markedGuess = false;
   let markedEasy = false;
+  let confidence: 'guess' | 'unsure' | 'sure' | null = null;
+  let highPriorityMisconception = false;
   let overriddenCorrect = false;
   let showHint = false;
   let showNotes = false;
@@ -1748,6 +1750,8 @@ export function renderQuestSession(
     wasUnsure = false;
     markedGuess = false;
     markedEasy = false;
+    confidence = null;
+    highPriorityMisconception = false;
     overriddenCorrect = false;
     showHint = false;
     showNotes = false;
@@ -1774,9 +1778,13 @@ export function renderQuestSession(
     checked = true;
     wasUnsure = unsure;
     isCorrect = unsure ? false : gradeQuestion(q, currentAnswer);
+    highPriorityMisconception = !isCorrect && !unsure && confidence === 'sure';
+    if (isCorrect && confidence === 'guess') {
+      markedGuess = true;
+    }
 
     const existing = progressUpdates[q.id] ?? progressMap[q.id];
-    const rating: ReviewRating = isCorrect ? (showHint ? 2 : 3) : 1;
+    const rating: ReviewRating = isCorrect ? (showHint || confidence === 'guess' ? 2 : 3) : 1;
 
     if (!q.synthesized) {
       progressUpdates[q.id] = computeSm2Next(
@@ -1826,7 +1834,11 @@ export function renderQuestSession(
       // Automatic in-session spaced retry (in normal Quest & Learn Mode)
       if (!masteryChallenge && !blitzSeconds && (learnMode || !requeuedIds.has(q.id))) {
         requeuedIds.add(q.id);
-        activeQuestions.push(q);
+        if (highPriorityMisconception && idx + 2 < activeQuestions.length) {
+          activeQuestions.splice(idx + 2, 0, q);
+        } else {
+          activeQuestions.push(q);
+        }
       }
       if (unsure) soundEngine.playUnsure();
       else soundEngine.playWrong();
@@ -1856,6 +1868,8 @@ export function renderQuestSession(
     wasUnsure = false;
     markedGuess = false;
     markedEasy = false;
+    confidence = null;
+    highPriorityMisconception = false;
     overriddenCorrect = false;
     lastEarnedXp = 0;
     prevStateBeforeCheck = null;
@@ -2268,12 +2282,30 @@ export function renderQuestSession(
                 </div>`
               : ''
           }
-          <div class="study-meta-mount"></div>
+                  ${
+                    highPriorityMisconception
+                      ? `<div class="study-misconception-banner">High-priority misconception (marked Sure): queued for early repair in 2 questions.</div>`
+                      : ''
+                  }
+                  <div class="study-meta-mount"></div>
           <div class="study-session-footer">
             ${
               !checked
-                ? `<button type="button" class="taro-btn" data-unsure>Not sure</button>
-                   <button type="button" class="taro-btn taro-btn-primary" data-check ${canCheck ? '' : 'disabled'}>Check answer</button>`
+                ? `<div class="study-confidence-bar" role="group" aria-label="Confidence before checking">
+                     <span class="taro-muted" style="font-size:11px;font-weight:600">Confidence</span>
+                     ${(['guess', 'unsure', 'sure'] as const)
+                       .map(
+                         (c) =>
+                           `<button type="button" class="study-len-btn${confidence === c ? ' is-active' : ''}" data-set-conf="${c}">${
+                             c === 'guess' ? 'Guess' : c === 'unsure' ? 'Unsure' : 'Sure'
+                           }</button>`
+                       )
+                       .join('')}
+                   </div>
+                   <div class="study-btn-group">
+                     <button type="button" class="taro-btn" data-unsure>Not sure</button>
+                     <button type="button" class="taro-btn taro-btn-primary" data-check ${canCheck ? '' : 'disabled'}>Check answer</button>
+                   </div>`
                 : `<span></span>
                    <button type="button" class="taro-btn taro-btn-primary" data-next>${
                      idx + 1 >= activeQuestions.length ? 'Finish session' : 'Continue'
@@ -2328,6 +2360,13 @@ export function renderQuestSession(
     root.querySelector('[data-hint]')?.addEventListener('click', () => {
       showHint = !showHint;
       render();
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-set-conf]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.setConf as 'guess' | 'unsure' | 'sure';
+        confidence = confidence === next ? null : next;
+        render();
+      });
     });
     root.querySelector('[data-unsure]')?.addEventListener('click', () => handleCheck(true));
     root.querySelector('[data-check]')?.addEventListener('click', () => handleCheck(false));

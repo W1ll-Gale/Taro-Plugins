@@ -182,6 +182,16 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
   let launcherQType: QuestionType | '' = '';
   let launcherOrder: 'smart' | 'random' = 'smart';
   let launcherLimit = 12;
+  interface StudyDrillPreset {
+    id: string;
+    name: string;
+    tag?: string;
+    difficulty?: QuestionDifficulty | '';
+    qType?: QuestionType | '';
+    unitIds?: string[];
+    limit?: number;
+  }
+  let savedPresets: StudyDrillPreset[] = [];
   let mod: StudyModule = parseModuleFromDocData(itemId, null, itemTitle);
   let progressMap: Record<string, StudyProgress> = {};
   let profile: StudyProfile = defaultStudyProfile(dailyGoal);
@@ -211,7 +221,18 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       const parsed = JSON.parse(rawCollapsed);
       if (Array.isArray(parsed)) collapsedUnits = new Set(parsed.filter((x) => typeof x === 'string'));
     }
+    const rawPresets = localStorage.getItem(`taro_study_presets_${itemId}`);
+    if (rawPresets) {
+      const parsed = JSON.parse(rawPresets);
+      if (Array.isArray(parsed)) savedPresets = parsed.filter((x) => x && typeof x.id === 'string' && typeof x.name === 'string');
+    }
   } catch {}
+
+  const persistPresets = () => {
+    try {
+      localStorage.setItem(`taro_study_presets_${itemId}`, JSON.stringify(savedPresets.slice(0, 12)));
+    } catch {}
+  };
 
   const persistCollapsed = () => {
     try {
@@ -963,8 +984,24 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     const activeFilterCount =
       (launcherTag ? 1 : 0) + (launcherDifficulty ? 1 : 0) + (launcherQType ? 1 : 0) + (selectedUnitList.length > 0 ? 1 : 0);
     const nextRecommended = findNextSuggestedLesson();
+    const warmupReadyCount = Math.min(10, questions.length);
 
     mount.innerHTML = `
+      ${
+        questions.length > 0
+          ? `<div class="study-warmup-hero taro-card">
+              <div class="study-warmup-copy">
+                <strong>Daily Warm-up</strong>
+                <span class="taro-muted">${
+                  dueQs.length > 0 || weakQs.length > 0
+                    ? `${Math.min(4, dueQs.length)} due · ${Math.min(2, weakQs.length)} weak spots · fresh mix (${warmupReadyCount} Qs)`
+                    : `Smart 5-minute mix across ${mod.units.length} ${mod.units.length === 1 ? 'unit' : 'units'} (${warmupReadyCount} Qs)`
+                }</span>
+              </div>
+              <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-warmup>Start Warm-up</button>
+            </div>`
+          : ''
+      }
       <div class="study-launcher taro-card">
         <div class="study-launcher-top">
           <div class="study-seg-group" role="group" aria-label="Practice mode">
@@ -1027,6 +1064,28 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
                       </select>`
                     : ''
                 }
+                ${
+                  activeFilterCount > 0
+                    ? `<button type="button" class="taro-btn" data-save-preset title="Save these filters as a 1-click drill preset">Save preset</button>`
+                    : ''
+                }
+              </div>`
+            : ''
+        }
+        ${
+          savedPresets.length > 0
+            ? `<div class="study-preset-bar">
+                <span class="study-launcher-row-lbl">Presets</span>
+                <div class="study-preset-chips">
+                  ${savedPresets
+                    .map(
+                      (pr) => `<span class="study-preset-chip">
+                        <button type="button" class="study-filter-pill" data-run-preset="${escapeHtml(pr.id)}">${escapeHtml(pr.name)}</button>
+                        <button type="button" class="study-preset-del" data-del-preset="${escapeHtml(pr.id)}" title="Remove preset" aria-label="Remove preset">×</button>
+                      </span>`
+                    )
+                    .join('')}
+                </div>
               </div>`
             : ''
         }
@@ -1475,6 +1534,66 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
       return mod.title;
     };
 
+    mount.querySelector('[data-launch-warmup]')?.addEventListener('click', () => {
+      subView = {
+        kind: 'quest',
+        title: `${mod.title}: Daily Warm-up`,
+        order: 'smart',
+        filter: 'all',
+        limit: 10,
+      };
+      render();
+    });
+    mount.querySelector('[data-save-preset]')?.addEventListener('click', () => {
+      const parts: string[] = [];
+      if (launcherDifficulty) parts.push(launcherDifficulty[0].toUpperCase() + launcherDifficulty.slice(1));
+      if (launcherTag) parts.push(`#${launcherTag}`);
+      if (launcherQType) parts.push(QUESTION_TYPE_LABELS[launcherQType] || launcherQType);
+      if (selectedUnitList.length > 0) parts.push(`${selectedUnitList.length}u`);
+      const defaultName = parts.join(' · ') || 'Custom Drill';
+      const entered = window.prompt('Name this drill preset:', defaultName);
+      if (!entered || !entered.trim()) return;
+      savedPresets = [
+        ...savedPresets,
+        {
+          id: `pr_${Date.now().toString(36)}`,
+          name: entered.trim().slice(0, 40),
+          tag: launcherTag || undefined,
+          difficulty: launcherDifficulty || undefined,
+          qType: launcherQType || undefined,
+          unitIds: selectedUnitList.length > 0 ? [...selectedUnitList] : undefined,
+          limit: launcherLimit,
+        },
+      ];
+      persistPresets();
+      render();
+    });
+    mount.querySelectorAll<HTMLButtonElement>('[data-run-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pr = savedPresets.find((p) => p.id === btn.dataset.runPreset);
+        if (!pr) return;
+        subView = {
+          kind: 'quest',
+          title: `${mod.title}: ${pr.name}`,
+          unitIds: pr.unitIds,
+          tag: pr.tag,
+          difficulty: pr.difficulty || undefined,
+          qType: pr.qType || undefined,
+          order: 'smart',
+          filter: 'all',
+          limit: pr.limit ?? 12,
+        };
+        render();
+      });
+    });
+    mount.querySelectorAll<HTMLButtonElement>('[data-del-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        savedPresets = savedPresets.filter((p) => p.id !== btn.dataset.delPreset);
+        persistPresets();
+        render();
+      });
+    });
+
     mount.querySelectorAll<HTMLButtonElement>('[data-launch-quest]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const f = btn.dataset.launchQuest as 'all' | 'due' | 'weak' | 'starred';
@@ -1836,6 +1955,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         taro,
         mod,
         glossary,
+        progressMap,
         initialUnitId: subView.unitId,
         initialLessonId: subView.lessonId,
         onBack: closeSubView,
@@ -2263,7 +2383,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     if (activeTab === 'path') {
       renderPathTab(mount, glossary);
     } else if (activeTab === 'guide') {
-      renderStudyGuideView(mount, { taro, mod, glossary });
+      renderStudyGuideView(mount, { taro, mod, glossary, progressMap });
     } else if (activeTab === 'cram') {
       renderCramView(mount, {
         mod,

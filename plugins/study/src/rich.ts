@@ -555,6 +555,23 @@ export function renderRichHtml(
     restored = restored.replace(`<p>${key}</p>`, html).replace(key, html);
   }
 
+  // GitHub-style callouts: > [!WARNING], > [!TIP], > [!NOTE], > [!IMPORTANT]
+  restored = restored.replace(
+    /<blockquote>\s*<p>\[!(WARNING|TIP|NOTE|IMPORTANT)\](?:<br\s*\/?>|\s+)([\s\S]*?)<\/blockquote>/gi,
+    (_m, rawKind: string, body: string) => {
+      const k = rawKind.toLowerCase();
+      const label =
+        k === 'warning'
+          ? 'Exam Trap'
+          : k === 'tip'
+            ? 'Tip'
+            : k === 'important'
+              ? 'Key Point'
+              : 'Note';
+      return `<div class="study-callout is-${k}"><div class="study-callout-title">${label}</div><div class="study-callout-body"><p>${body}</div></div>`;
+    }
+  );
+
   const clean = sanitizeHtml(restored);
   if (opts?.glossary && opts.glossary.length > 0) {
     return annotateGlossaryTerms(clean, opts.glossary);

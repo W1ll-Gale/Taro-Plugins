@@ -80,7 +80,7 @@ export async function mountStudyWidget(root: HTMLElement, taro: TaroPluginSdk): 
                         <span class="study-progress-track study-widget-row-bar"><span class="study-progress-fill" style="width:${m.masteryPct}%;background:${escapeHtml(m.color)}"></span></span>
                       </span>
                       <span class="study-badge ${m.needsRefreshCount ? 'is-warn' : m.dueItems > 0 ? 'is-warn' : 'is-good'}">
-                        ${m.needsRefreshCount ? 'Refresh' : m.dueItems > 0 ? 'Ready' : 'Done'}
+                        ${m.needsRefreshCount ? `${m.needsRefreshCount} refresh` : m.dueItems > 0 ? `${m.dueItems} due` : 'Done'}
                       </span>
                     </button>`;
                     }
