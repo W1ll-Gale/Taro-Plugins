@@ -1632,6 +1632,29 @@
     if (raw === "easy" || raw === "medium" || raw === "hard") return raw;
     return "medium";
   }
+  function normalizeMasteryReps(raw) {
+    if (raw === void 0 || raw === null || raw === "") return void 0;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return void 0;
+    return Math.max(1, Math.min(6, Math.round(n)));
+  }
+  function normalizeMasteryConfig(raw) {
+    if (!raw || typeof raw !== "object") return void 0;
+    const src = raw;
+    const out = {};
+    if (src.pace === "fast" || src.pace === "balanced" || src.pace === "thorough") {
+      out.pace = src.pace;
+    }
+    const reps = normalizeMasteryReps(src.reps_to_master);
+    if (reps !== void 0) out.reps_to_master = reps;
+    if (typeof src.allow_mastery_challenge === "boolean") {
+      out.allow_mastery_challenge = src.allow_mastery_challenge;
+    }
+    if (typeof src.challenge_pass_pct === "number" && Number.isFinite(src.challenge_pass_pct)) {
+      out.challenge_pass_pct = Math.max(60, Math.min(100, Math.round(src.challenge_pass_pct)));
+    }
+    return Object.keys(out).length > 0 ? out : void 0;
+  }
   function validateAndNormalizeQuestion(raw, index, lessonSlug, errors, warnings) {
     const label = `Lesson "${lessonSlug}" question #${index + 1}`;
     if (!raw || typeof raw !== "object") {
@@ -1642,6 +1665,7 @@
     const type = String(src.type || "").trim();
     const slug = slugify(src.slug || src.id || `${lessonSlug}-q-${index + 1}`, `q-${index + 1}`);
     const difficulty = normalizeDifficulty(src.difficulty);
+    const mastery_reps = normalizeMasteryReps(src.mastery_reps);
     const tags = normalizeTags(src.tags);
     const explanation = String(src.explanation || "Review the lesson notes for details.").trim();
     const hint = src.hint ? String(src.hint).trim() : void 0;
@@ -1670,7 +1694,7 @@
         return null;
       }
       const payload = type === "predict_output" ? { prompt, code, code_lang, options, correct_index: correctIndex, hint, explanation } : { prompt, code, code_lang, options, correct_index: correctIndex, hint, explanation };
-      return { slug, type, payload, difficulty, tags, position: index };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
     }
     if (type === "true_false") {
       const prompt = String(src.prompt || "").trim();
@@ -1690,7 +1714,7 @@
         hint,
         explanation
       };
-      return { slug, type, payload, difficulty, tags, position: index };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
     }
     if (type === "cloze") {
       const prompt = String(src.prompt || "Fill in the missing pieces:").trim();
@@ -1722,7 +1746,7 @@
         hint,
         explanation
       };
-      return { slug, type, payload, difficulty, tags, position: index };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
     }
     if (type === "match_pairs") {
       const prompt = String(src.prompt || "Match each item on the left with its pair on the right:").trim();
@@ -1740,7 +1764,7 @@
         hint,
         explanation
       };
-      return { slug, type, payload, difficulty, tags, position: index };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
     }
     if (type === "order_steps") {
       const prompt = String(src.prompt || "Put these steps in the correct order:").trim();
@@ -1755,7 +1779,7 @@
         hint,
         explanation
       };
-      return { slug, type, payload, difficulty, tags, position: index };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
     }
     if (type === "spot_bug") {
       const prompt = String(src.prompt || "Tap the line that contains the bug or undefined behaviour:").trim();
@@ -1795,7 +1819,7 @@
         hint,
         explanation
       };
-      return { slug, type, payload, difficulty, tags, position: index };
+      return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
     }
     errors.push(
       `${label}: unsupported type "${type}". Use mcq, true_false, cloze, match_pairs, order_steps, predict_output, or spot_bug.`
@@ -1853,6 +1877,7 @@
       subtitle,
       summary_md,
       glossary: glossary.length > 0 ? glossary : void 0,
+      mastery_reps: normalizeMasteryReps(raw.mastery_reps),
       position: typeof raw.position === "number" ? raw.position : index,
       flashcards,
       questions
@@ -1904,7 +1929,8 @@
       title: moduleTitle || "Untitled Module",
       code: modSource?.code ? String(modSource.code).trim() : fallbackTarget?.module?.code || void 0,
       description: modSource?.description ? String(modSource.description).trim() : void 0,
-      color: modSource?.color ? String(modSource.color).trim() : fallbackTarget?.module?.color || STUDY_COLOR_PALETTE[0]
+      color: modSource?.color ? String(modSource.color).trim() : fallbackTarget?.module?.color || STUDY_COLOR_PALETTE[0],
+      mastery: normalizeMasteryConfig(modSource?.mastery ?? parsed.mastery)
     };
     const units = [];
     const rawUnits = Array.isArray(modSource?.units) ? modSource.units : Array.isArray(parsed.units) ? parsed.units : null;
@@ -2003,6 +2029,7 @@
         code: mod.code || void 0,
         description: mod.description || void 0,
         color: mod.color,
+        mastery: mod.mastery || void 0,
         units: mod.units.map((u, uIdx) => ({
           slug: u.slug,
           title: u.title,
@@ -2015,6 +2042,7 @@
             subtitle: l.subtitle || void 0,
             summary_md: l.summary_md || void 0,
             glossary: l.glossary && l.glossary.length > 0 ? l.glossary : void 0,
+            mastery_reps: l.mastery_reps,
             position: lIdx,
             flashcards: l.flashcards.map((fc) => ({
               slug: fc.slug,
@@ -2027,6 +2055,7 @@
               slug: q.slug,
               type: q.type,
               difficulty: q.difficulty,
+              mastery_reps: q.mastery_reps,
               tags: q.tags,
               ...q.payload
             }))
@@ -2124,7 +2153,10 @@
    - LaTeX maths: inline \`$E = mc^2$\` or block \`$$...$$\`
    - Hover/tap tooltips using \`[[term|short plain explanation]]\` or \`[[term|short explanation|example]]\`, plus a \`glossary\` array on each lesson.
 5. **Stable slugs**: Use readable kebab-case \`slug\` values so re-uploading updated files merges cleanly and keeps existing progress.
-6. **Size per lesson**:
+6. **Difficulty & mastery pacing**:
+   - Set \`module.mastery\` to tune how fast items are mastered: \`pace\` (\`"fast"\` = 1-2 right, \`"balanced"\` = 2-3 right, \`"thorough"\` = 3-4 right), optional \`reps_to_master\` (1-6), \`allow_mastery_challenge\` (default \`true\`), and \`challenge_pass_pct\` (default \`85\`).
+   - Set each question's \`difficulty\` (\`"easy"\`, \`"medium"\`, or \`"hard"\`): easy questions master faster, hard questions take an extra rep and give bonus XP. You can also set \`mastery_reps\` (1-6) on a specific lesson or question to override how many clean correct answers master it.
+7. **Size per lesson**:
    - Self-contained \`summary_md\` cheat sheet
    - 4 to 10 \`glossary\` entries (\`{ "term", "info", "syntax"? }\`)
    - 6 to 12 \`flashcards\`
@@ -2140,6 +2172,11 @@
     "title": "Subject Title",
     "description": "Short overview of this module.",
     "color": "#8A52F7",
+    "mastery": {
+      "pace": "balanced",
+      "allow_mastery_challenge": true,
+      "challenge_pass_pct": 85
+    },
     "units": [
       {
         "slug": "unit-01-foundations",
@@ -2382,6 +2419,93 @@
   var DEFAULT_EASE = 2.5;
   var MIN_EASE = 1.3;
   var MAX_INTERVAL_DAYS = 3650;
+  function resolveMasteryConfig(cfg) {
+    const pace = cfg?.pace === "fast" || cfg?.pace === "thorough" || cfg?.pace === "balanced" ? cfg.pace : "balanced";
+    const rawReps = typeof cfg?.reps_to_master === "number" && Number.isFinite(cfg.reps_to_master) ? Math.max(1, Math.min(6, Math.round(cfg.reps_to_master))) : void 0;
+    const allowMasteryChallenge = cfg?.allow_mastery_challenge !== false;
+    const rawPass = typeof cfg?.challenge_pass_pct === "number" && Number.isFinite(cfg.challenge_pass_pct) ? Math.max(60, Math.min(100, Math.round(cfg.challenge_pass_pct))) : 85;
+    return {
+      pace,
+      repsToMaster: rawReps,
+      allowMasteryChallenge,
+      challengePassPct: rawPass
+    };
+  }
+  function getDifficultyXpMultiplier(difficulty) {
+    if (difficulty === "hard") return 1.35;
+    if (difficulty === "easy") return 0.9;
+    return 1;
+  }
+  function resolveQuestionMasteryOptions(q, mod) {
+    const cfg = resolveMasteryConfig(mod?.mastery);
+    if (typeof q.mastery_reps === "number" && Number.isFinite(q.mastery_reps)) {
+      return {
+        difficulty: q.difficulty,
+        pace: cfg.pace,
+        repsToMaster: Math.max(1, Math.min(6, Math.round(q.mastery_reps))),
+        explicitReps: true
+      };
+    }
+    let lessonReps;
+    if (mod) {
+      for (const u of mod.units || []) {
+        const found = (u.lessons || []).find((l) => l.id === q.lesson_id);
+        if (found && typeof found.mastery_reps === "number" && Number.isFinite(found.mastery_reps)) {
+          lessonReps = Math.max(1, Math.min(6, Math.round(found.mastery_reps)));
+          break;
+        }
+      }
+    }
+    return {
+      difficulty: q.difficulty,
+      pace: cfg.pace,
+      repsToMaster: lessonReps ?? cfg.repsToMaster,
+      explicitReps: false
+    };
+  }
+  function resolveFlashcardMasteryOptions(lessonId, mod) {
+    const cfg = resolveMasteryConfig(mod?.mastery);
+    let lessonReps;
+    if (mod) {
+      for (const u of mod.units || []) {
+        const found = (u.lessons || []).find((l) => l.id === lessonId);
+        if (found && typeof found.mastery_reps === "number" && Number.isFinite(found.mastery_reps)) {
+          lessonReps = Math.max(1, Math.min(6, Math.round(found.mastery_reps)));
+          break;
+        }
+      }
+    }
+    return {
+      difficulty: "medium",
+      pace: cfg.pace,
+      repsToMaster: lessonReps ?? cfg.repsToMaster,
+      explicitReps: false
+    };
+  }
+  function computeGoodMasteryStep(opts) {
+    const difficulty = opts?.difficulty || "medium";
+    const diffScale = difficulty === "easy" ? 1.25 : difficulty === "hard" ? 0.8 : 1;
+    if (typeof opts?.repsToMaster === "number" && Number.isFinite(opts.repsToMaster)) {
+      const reps = Math.max(1, Math.min(6, Math.round(opts.repsToMaster)));
+      const base = Math.ceil(100 / reps);
+      if (opts.explicitReps) return base;
+      return Math.max(12, Math.min(100, Math.round(base * diffScale)));
+    }
+    const pace = opts?.pace || "balanced";
+    if (pace === "fast") {
+      if (difficulty === "easy") return 100;
+      if (difficulty === "hard") return 50;
+      return 65;
+    }
+    if (pace === "thorough") {
+      if (difficulty === "easy") return 45;
+      if (difficulty === "hard") return 25;
+      return 34;
+    }
+    if (difficulty === "easy") return 60;
+    if (difficulty === "hard") return 35;
+    return 48;
+  }
   function createEmptyProgress(itemId, itemType) {
     return {
       item_id: itemId,
@@ -2397,7 +2521,7 @@
       next_review_at: null
     };
   }
-  function computeSm2Next(existing, itemId, itemType, rating, nowDate = /* @__PURE__ */ new Date()) {
+  function computeSm2Next(existing, itemId, itemType, rating, nowDate = /* @__PURE__ */ new Date(), gainOpts) {
     const prev = existing ?? createEmptyProgress(itemId, itemType);
     const nowIso = nowDate.toISOString();
     const isCorrect = rating >= 2;
@@ -2429,15 +2553,16 @@
     const nextMs = rating === 1 ? nowDate.getTime() + 10 * 60 * 1e3 : nowDate.getTime() + interval * 24 * 60 * 60 * 1e3;
     const timesSeen = (prev.times_seen || 0) + 1;
     const timesCorrect = (prev.times_correct || 0) + (isCorrect ? 1 : 0);
+    const goodStep = computeGoodMasteryStep(gainOpts);
     let mastery = prev.mastery_score || 0;
     if (rating === 1) {
-      mastery = mastery === 0 ? 0 : Math.max(5, Math.round(mastery * 0.55));
+      mastery = mastery === 0 ? 0 : Math.max(5, Math.round(mastery * 0.6));
     } else if (rating === 2) {
-      mastery = Math.min(85, mastery + (reps >= 2 ? 14 : 18));
+      mastery = Math.min(90, mastery + Math.max(10, Math.round(goodStep * 0.55)));
     } else if (rating === 3) {
-      mastery = Math.min(100, mastery + (reps >= 2 ? 28 : 35));
+      mastery = Math.min(100, mastery + goodStep);
     } else {
-      mastery = Math.min(100, mastery + 45);
+      mastery = Math.min(100, mastery + Math.round(goodStep * 1.45));
     }
     return {
       item_id: itemId,
@@ -2454,6 +2579,39 @@
       bookmarked: prev.bookmarked ?? false,
       user_note: prev.user_note ?? null
     };
+  }
+  function computeMasteredProgress(existing, itemId, itemType, nowDate = /* @__PURE__ */ new Date()) {
+    const prev = existing ?? createEmptyProgress(itemId, itemType);
+    const nowIso = nowDate.toISOString();
+    const interval = Math.max(7, prev.interval_days || 7);
+    const nextMs = nowDate.getTime() + interval * 24 * 60 * 60 * 1e3;
+    return {
+      item_id: itemId,
+      item_type: itemType,
+      ease_factor: Math.max(DEFAULT_EASE, prev.ease_factor || DEFAULT_EASE),
+      interval_days: interval,
+      repetitions: Math.max(3, (prev.repetitions || 0) + 1),
+      lapses: prev.lapses || 0,
+      mastery_score: 100,
+      times_seen: Math.max(1, prev.times_seen || 0),
+      times_correct: Math.max(1, prev.times_correct || 0),
+      last_reviewed_at: nowIso,
+      next_review_at: new Date(nextMs).toISOString(),
+      bookmarked: prev.bookmarked ?? false,
+      user_note: prev.user_note ?? null
+    };
+  }
+  function buildMasteryPromotionBatch(lessons, progressMap, nowDate = /* @__PURE__ */ new Date()) {
+    const updates = {};
+    for (const lesson of lessons) {
+      for (const q of lesson.questions || []) {
+        updates[q.id] = computeMasteredProgress(progressMap[q.id], q.id, "question", nowDate);
+      }
+      for (const fc of lesson.flashcards || []) {
+        updates[fc.id] = computeMasteredProgress(progressMap[fc.id], fc.id, "flashcard", nowDate);
+      }
+    }
+    return updates;
   }
   function computeGuessNext(existing, itemId, itemType, nowDate = /* @__PURE__ */ new Date()) {
     const prev = existing ?? createEmptyProgress(itemId, itemType);
@@ -2514,29 +2672,42 @@
     return "bronze";
   }
   function getLessonMastery(lesson, progressMap, nowMs = Date.now()) {
-    const ids = [
-      ...lesson.flashcards.map((c2) => c2.id),
-      ...lesson.questions.map((q) => q.id)
-    ];
-    if (ids.length === 0) {
+    const fcIds = lesson.flashcards.map((c2) => c2.id);
+    const qIds = lesson.questions.map((q) => q.id);
+    const totalItems = fcIds.length + qIds.length;
+    if (totalItems === 0) {
       return { totalItems: 0, startedItems: 0, dueItems: 0, masteryPct: 0, tier: "unstarted" };
     }
-    let sum = 0;
+    let fcSum = 0;
+    let qSum = 0;
     let started = 0;
     let due = 0;
-    for (const id of ids) {
+    for (const id of fcIds) {
       const p = progressMap[id];
       if (p && p.times_seen > 0) {
         started += 1;
-        sum += p.mastery_score;
+        fcSum += p.mastery_score;
         if (isItemDue(p, nowMs)) due += 1;
       } else {
         due += 1;
       }
     }
-    const masteryPct = Math.round(sum / ids.length);
+    for (const id of qIds) {
+      const p = progressMap[id];
+      if (p && p.times_seen > 0) {
+        started += 1;
+        qSum += p.mastery_score;
+        if (isItemDue(p, nowMs)) due += 1;
+      } else {
+        due += 1;
+      }
+    }
+    const combinedPct = Math.round((fcSum + qSum) / totalItems);
+    const qPct = qIds.length > 0 ? Math.round(qSum / qIds.length) : 0;
+    const fcPct = fcIds.length > 0 ? Math.round(fcSum / fcIds.length) : 0;
+    const masteryPct = qIds.length > 0 && fcIds.length > 0 ? Math.max(qPct, fcPct, combinedPct) : qIds.length > 0 ? qPct : fcPct;
     return {
-      totalItems: ids.length,
+      totalItems,
       startedItems: started,
       dueItems: due,
       masteryPct,
@@ -28925,6 +29096,7 @@ Please report this to https://github.com/markedjs/marked.`;
           subtitle: typeof rawL.subtitle === "string" ? rawL.subtitle : void 0,
           summary_md: typeof rawL.summary_md === "string" ? rawL.summary_md : void 0,
           glossary: Array.isArray(rawL.glossary) ? rawL.glossary : void 0,
+          mastery_reps: typeof rawL.mastery_reps === "number" ? rawL.mastery_reps : void 0,
           position: typeof rawL.position === "number" ? rawL.position : lIdx,
           flashcards: Array.isArray(rawL.flashcards) ? rawL.flashcards : [],
           questions: Array.isArray(rawL.questions) ? rawL.questions : []
@@ -28948,6 +29120,7 @@ Please report this to https://github.com/markedjs/marked.`;
       code: typeof meta.code === "string" && meta.code.trim() ? meta.code.trim() : void 0,
       description: typeof meta.description === "string" && meta.description.trim() ? meta.description.trim() : void 0,
       color: typeof meta.color === "string" && meta.color.trim() ? meta.color.trim() : STUDY_COLOR_PALETTE[0],
+      mastery: meta.mastery && typeof meta.mastery === "object" ? meta.mastery : void 0,
       units,
       updatedAt: typeof meta.updatedAt === "string" ? meta.updatedAt : void 0
     };
@@ -28962,6 +29135,7 @@ Please report this to https://github.com/markedjs/marked.`;
         code: mod.code || void 0,
         description: mod.description || void 0,
         color: mod.color || STUDY_COLOR_PALETTE[0],
+        mastery: mod.mastery || void 0,
         updatedAt: nowIso
       },
       units: mod.units.map((u, uIdx) => ({
@@ -29072,6 +29246,7 @@ Please report this to https://github.com/markedjs/marked.`;
             type: q.type,
             payload: q.payload,
             difficulty: q.difficulty,
+            mastery_reps: q.mastery_reps,
             tags: q.tags,
             position: idx
           };
@@ -29084,6 +29259,7 @@ Please report this to https://github.com/markedjs/marked.`;
           subtitle: impLesson.subtitle,
           summary_md: impLesson.summary_md,
           glossary: impLesson.glossary,
+          mastery_reps: impLesson.mastery_reps ?? lesson?.mastery_reps,
           position: lesson ? lesson.position : unit.lessons.length,
           flashcards: mergedCards,
           questions: mergedQs
@@ -29105,6 +29281,7 @@ Please report this to https://github.com/markedjs/marked.`;
       code: updateMeta ? bundle.module.code : existing.code || bundle.module.code,
       description: updateMeta ? bundle.module.description : existing.description || bundle.module.description,
       color: updateMeta ? bundle.module.color : existing.color,
+      mastery: bundle.module.mastery ?? (updateMeta ? void 0 : existing.mastery),
       units: nextUnits.map((u, idx) => ({ ...u, position: idx })),
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
@@ -29819,13 +29996,24 @@ Please report this to https://github.com/markedjs/marked.`;
   </div>`;
   }
   function renderQuestSession(root, opts) {
-    const { title, progressMap, glossary, lessonNotesById, mod, profileBefore, nextLessonHint, callbacks } = opts;
+    const {
+      title,
+      progressMap,
+      glossary,
+      lessonNotesById,
+      mod,
+      profileBefore,
+      nextLessonHint,
+      masteryChallenge,
+      masteryChallengeHint,
+      callbacks
+    } = opts;
     let activeQuestions = [...opts.questions];
     let startSnapshot = {};
     for (const q of activeQuestions) startSnapshot[q.id] = progressMap[q.id];
     const tiersBefore = snapshotLessonTiers(
       mod,
-      activeQuestions.map((q) => q.lesson_id),
+      masteryChallenge ? masteryChallenge.targetLessons.map((l) => l.id) : activeQuestions.map((q) => q.lesson_id),
       progressMap
     );
     let idx = 0;
@@ -29843,6 +30031,7 @@ Please report this to https://github.com/markedjs/marked.`;
     let lastEarnedXp = 0;
     let justShined = false;
     let finished = false;
+    let challengePassed = false;
     let progressUpdates = {};
     let missedQuestions = [];
     let lessonStats = {};
@@ -29883,7 +30072,19 @@ Please report this to https://github.com/markedjs/marked.`;
     const advance = async () => {
       if (idx + 1 >= activeQuestions.length) {
         finished = true;
+        const accuracy = activeQuestions.length > 0 ? Math.round(correctCount / activeQuestions.length * 100) : 0;
         const perfect = correctCount === activeQuestions.length && activeQuestions.length > 0;
+        if (masteryChallenge) {
+          challengePassed = accuracy >= masteryChallenge.passPct && activeQuestions.length > 0;
+          if (challengePassed) {
+            const promoted = buildMasteryPromotionBatch(
+              masteryChallenge.targetLessons,
+              { ...progressMap, ...progressUpdates }
+            );
+            progressUpdates = { ...progressUpdates, ...promoted };
+            totalXp += 40;
+          }
+        }
         await callbacks.onRecordReview({
           progressUpdates,
           xpEarned: totalXp,
@@ -29896,7 +30097,7 @@ Please report this to https://github.com/markedjs/marked.`;
         tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
         const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
         const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
-        if (levelAfter > levelBefore) {
+        if (challengePassed || levelAfter > levelBefore) {
           soundEngine.playLevelUp();
           celebrate.levelUp();
         } else {
@@ -29930,7 +30131,14 @@ Please report this to https://github.com/markedjs/marked.`;
       const existing = progressUpdates[q.id] ?? progressMap[q.id];
       const rating = isCorrect ? showHint ? 2 : 3 : 1;
       if (!q.synthesized) {
-        progressUpdates[q.id] = computeSm2Next(existing, q.id, "question", rating);
+        progressUpdates[q.id] = computeSm2Next(
+          existing,
+          q.id,
+          "question",
+          rating,
+          /* @__PURE__ */ new Date(),
+          resolveQuestionMasteryOptions(q, mod)
+        );
       }
       const ls = lessonStats[q.lesson_id] || {
         lessonId: q.lesson_id,
@@ -29948,7 +30156,8 @@ Please report this to https://github.com/markedjs/marked.`;
         correctCount += 1;
         const val = getReviewValue(startSnapshot[q.id]);
         const mult = getComboMultiplier(combo);
-        lastEarnedXp = Math.max(4, Math.round(10 * val.mult * mult));
+        const diffMult = getDifficultyXpMultiplier(q.difficulty);
+        lastEarnedXp = Math.max(4, Math.round(10 * val.mult * mult * diffMult));
         totalXp += lastEarnedXp;
         justShined = true;
         soundEngine.playCorrect(combo);
@@ -29986,7 +30195,7 @@ Please report this to https://github.com/markedjs/marked.`;
       if (finished) return;
       const q = activeQuestions[idx];
       if (!q) return;
-      if (e.key === "n" || e.key === "N") {
+      if (!masteryChallenge && (e.key === "n" || e.key === "N")) {
         const notes = lessonNotesById?.[q.lesson_id];
         if (notes && (notes.summary_md?.trim() || (notes.glossary?.length ?? 0) > 0)) {
           showNotes = !showNotes;
@@ -30000,7 +30209,7 @@ Please report this to https://github.com/markedjs/marked.`;
         else if (checked) void advance();
         return;
       }
-      if (!checked && (e.key === "h" || e.key === "H") && q.payload.hint) {
+      if (!masteryChallenge && !checked && (e.key === "h" || e.key === "H") && q.payload.hint) {
         showHint = !showHint;
         render3();
         return;
@@ -30040,6 +30249,7 @@ Please report this to https://github.com/markedjs/marked.`;
         root.innerHTML = `
         <div class="study-session-shell">
           <div class="study-complete-card taro-card animate-pop-in">
+            ${masteryChallenge ? challengePassed ? `<div class="study-celebration-pill is-mastery">Mastery Test passed! ${escapeHtml(masteryChallenge.label)} is now Mastered (+40 XP)</div>` : `<div class="study-celebration-pill is-warn">Scored ${accuracy}% (need ${masteryChallenge.passPct}% to crown). Your progress was still saved.</div>` : ""}
             ${leveledUp ? `<div class="study-celebration-pill is-level">Level up! You're now level ${levelAfter}</div>` : ""}
             ${hitDailyGoal ? `<div class="study-celebration-pill is-goal">Daily goal hit!</div>` : ""}
             <div class="study-complete-kicker">${accuracy === 100 ? "Perfect run" : "Session complete"}</div>
@@ -30083,7 +30293,8 @@ Please report this to https://github.com/markedjs/marked.`;
         ).join("")}
                   </div>` : `<div class="study-perfect-note">Clean run, every answer spot on.</div>`}
             <div class="study-row-end">
-              ${missedQuestions.length > 0 ? `<button type="button" class="taro-btn" data-retry-missed>Retry missed (${missedQuestions.length})</button>` : ""}
+              ${missedQuestions.length > 0 && !masteryChallenge ? `<button type="button" class="taro-btn" data-retry-missed>Retry missed (${missedQuestions.length})</button>` : ""}
+              ${!masteryChallenge && masteryChallengeHint && !tierUps.some((u) => u.to === "crowned") ? `<button type="button" class="taro-btn study-btn-mastery" data-launch-mastery-hint>${escapeHtml(masteryChallengeHint.label)}</button>` : ""}
               ${nextLessonHint ? `<button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-next-lesson>${escapeHtml(nextLessonHint.label)}</button>` : ""}
               <button type="button" class="taro-btn${nextLessonHint ? "" : " taro-btn-primary"}" data-done>${nextLessonHint ? "Done for now" : "Back to module"}</button>
             </div>
@@ -30092,6 +30303,7 @@ Please report this to https://github.com/markedjs/marked.`;
       `;
         cancelCountUp = animateCountUp(root.querySelector("[data-xp-countup]"), totalXp);
         root.querySelector("[data-retry-missed]")?.addEventListener("click", () => startRetryMissed());
+        root.querySelector("[data-launch-mastery-hint]")?.addEventListener("click", () => masteryChallengeHint?.onLaunch());
         root.querySelector("[data-next-lesson]")?.addEventListener("click", () => nextLessonHint?.onLaunch());
         root.querySelector("[data-done]")?.addEventListener("click", () => callbacks.onClose());
         return;
@@ -30101,13 +30313,18 @@ Please report this to https://github.com/markedjs/marked.`;
       const val = getReviewValue(startSnapshot[q.id]);
       const canCheck = isAnswerComplete(q, currentAnswer);
       const currentNotes = lessonNotesById?.[q.lesson_id];
-      const hasNotes = Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
+      const hasNotes = !masteryChallenge && Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
+      const maxMistakes = masteryChallenge ? Math.floor(activeQuestions.length * (1 - masteryChallenge.passPct / 100)) : 0;
+      const mistakesLeft = Math.max(0, maxMistakes - missedQuestions.length);
+      const diffLabel = q.difficulty === "easy" ? "Easy" : q.difficulty === "hard" ? "Hard" : "Medium";
+      const diffClass = q.difficulty === "easy" ? "is-good" : q.difficulty === "hard" ? "is-warn" : "";
       root.innerHTML = `
       <div class="study-session-shell">
         <div class="study-session-topbar">
           <button type="button" class="taro-btn" data-exit>Close</button>
           <div class="study-progress-track"><div class="study-progress-fill${justShined ? " study-bar-shine" : ""}" style="width:${pct}%"></div></div>
           <div class="study-session-counters">
+            ${masteryChallenge ? `<span class="study-pill is-mastery-pill" title="Score at least ${masteryChallenge.passPct}% to master">Mastery Test · ${mistakesLeft === 0 ? "No mistakes left" : `${mistakesLeft} mistake${mistakesLeft === 1 ? "" : "s"} left`}</span>` : ""}
             ${hasNotes ? `<button type="button" class="taro-btn${showNotes ? " taro-btn-primary" : ""}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>` : ""}
             <span class="study-pill">${idx + 1}/${activeQuestions.length}</span>
             ${combo >= 2 ? `<span class="study-pill is-combo">${combo}x combo</span>` : ""}
@@ -30118,11 +30335,12 @@ Please report this to https://github.com/markedjs/marked.`;
         <div class="study-session-card taro-card">
           <div class="study-q-meta">
             <span class="study-badge">${escapeHtml(q.type.replace("_", " "))}</span>
+            <span class="study-badge ${diffClass}">${diffLabel}</span>
             <span class="taro-muted">${escapeHtml(q.unitTitle)} / ${escapeHtml(q.lessonTitle)}</span>
-            ${val.label ? `<span class="study-badge is-warn">${escapeHtml(val.label)}</span>` : ""}
+            ${!masteryChallenge && val.label ? `<span class="study-badge is-warn">${escapeHtml(val.label)}</span>` : ""}
           </div>
           <div class="study-q-body"></div>
-          ${q.payload.hint && !checked ? `<div class="study-hint-wrap">
+          ${!masteryChallenge && q.payload.hint && !checked ? `<div class="study-hint-wrap">
                   <button type="button" class="study-ghost-btn" data-hint>${showHint ? "Hide hint" : "Show hint (H)"}</button>
                   ${showHint ? `<div class="study-hint-box">${renderRichHtml(q.payload.hint, { inline: true, glossary })}</div>` : ""}
                 </div>` : ""}
@@ -30243,7 +30461,14 @@ Please report this to https://github.com/markedjs/marked.`;
       const card = activeCards[idx];
       if (!card) return;
       const prev = progressUpdates[card.id] ?? progressMap[card.id];
-      progressUpdates[card.id] = computeSm2Next(prev, card.id, "flashcard", rating);
+      progressUpdates[card.id] = computeSm2Next(
+        prev,
+        card.id,
+        "flashcard",
+        rating,
+        /* @__PURE__ */ new Date(),
+        resolveFlashcardMasteryOptions(card.lesson_id, mod)
+      );
       const xp = rating === 1 ? 2 : rating === 2 ? 6 : rating === 3 ? 10 : 12;
       totalXp += xp;
       const ls = lessonStats[card.lesson_id] || {
@@ -30576,7 +30801,7 @@ Please report this to https://github.com/markedjs/marked.`;
     };
   }
   function renderMockExamSession(root, opts) {
-    const { taro, title, allQuestions, progressMap, glossary, callbacks } = opts;
+    const { taro, title, allQuestions, progressMap, glossary, mod, callbacks } = opts;
     let phase = "setup";
     let desiredCount = Math.min(15, allQuestions.length);
     let desiredMinutes = Math.max(5, Math.min(60, Math.round(desiredCount * 1.2)));
@@ -30605,7 +30830,9 @@ Please report this to https://github.com/markedjs/marked.`;
           prev,
           row.question.id,
           "question",
-          row.correct ? 3 : 1
+          row.correct ? 3 : 1,
+          /* @__PURE__ */ new Date(),
+          resolveQuestionMasteryOptions(row.question, mod)
         );
       }
       const xpEarned = Math.max(10, graded.correct * 12 + (graded.passed ? 25 : 0));
@@ -31467,10 +31694,15 @@ Please report this to https://github.com/markedjs/marked.`;
   }
   function renderModuleSettingsView(container, opts) {
     const { taro, mod, onSaveModule, onResetProgress, onClose } = opts;
+    const resolvedMastery = resolveMasteryConfig(mod.mastery);
     let title = mod.title;
     let code = mod.code || "";
     let description = mod.description || "";
     let color = mod.color || STUDY_COLOR_PALETTE[0];
+    let masteryPace = resolvedMastery.pace;
+    let masteryReps = resolvedMastery.repsToMaster ? String(resolvedMastery.repsToMaster) : "";
+    let allowMasteryChallenge = resolvedMastery.allowMasteryChallenge;
+    let challengePassPct = resolvedMastery.challengePassPct;
     let units = mod.units.map((u) => ({ ...u, lessons: [...u.lessons] }));
     const render3 = () => {
       container.innerHTML = `
@@ -31502,6 +31734,43 @@ Please report this to https://github.com/markedjs/marked.`;
         (c2) => `<button type="button" class="study-swatch${color === c2 ? " is-selected" : ""}" style="background:${c2}" data-swatch="${c2}" aria-label="Colour ${c2}"></button>`
       ).join("")}
             </div>
+          </div>
+        </div>
+
+        <div class="taro-card study-editor-section">
+          <div class="study-section-label">Mastery &amp; Difficulty</div>
+          <p class="taro-muted">Control how quickly questions and flashcards reach Mastered, and whether learners can take a Mastery Test to crown lessons early.</p>
+          <div class="study-form-grid" style="margin-top:8px">
+            <label class="study-field">
+              <span>Mastery pace</span>
+              <select class="taro-input" data-mastery-pace>
+                <option value="fast" ${masteryPace === "fast" ? "selected" : ""}>Fast (1-2 clean answers)</option>
+                <option value="balanced" ${masteryPace === "balanced" ? "selected" : ""}>Balanced (2-3 clean answers)</option>
+                <option value="thorough" ${masteryPace === "thorough" ? "selected" : ""}>Thorough (3-4 clean answers)</option>
+              </select>
+            </label>
+            <label class="study-field">
+              <span>Exact answers to master (optional)</span>
+              <select class="taro-input" data-mastery-reps>
+                <option value="" ${masteryReps === "" ? "selected" : ""}>Auto (use pace preset)</option>
+                ${[1, 2, 3, 4, 5, 6].map(
+        (n) => `<option value="${n}" ${masteryReps === String(n) ? "selected" : ""}>${n} clean correct answer${n === 1 ? "" : "s"}</option>`
+      ).join("")}
+              </select>
+            </label>
+          </div>
+          <div class="study-form-grid" style="margin-top:10px">
+            <label class="study-field">
+              <span>Mastery Test (jump to Mastered)</span>
+              <select class="taro-input" data-allow-challenge>
+                <option value="true" ${allowMasteryChallenge ? "selected" : ""}>Enabled</option>
+                <option value="false" ${!allowMasteryChallenge ? "selected" : ""}>Disabled</option>
+              </select>
+            </label>
+            <label class="study-field">
+              <span>Mastery Test pass score (%)</span>
+              <input type="number" class="taro-input" min="60" max="100" value="${challengePassPct}" data-challenge-pass ${allowMasteryChallenge ? "" : "disabled"} />
+            </label>
           </div>
         </div>
 
@@ -31578,6 +31847,20 @@ Please report this to https://github.com/markedjs/marked.`;
           color = b.dataset.swatch || STUDY_COLOR_PALETTE[0];
           render3();
         });
+      });
+      container.querySelector("[data-mastery-pace]")?.addEventListener("change", (e) => {
+        masteryPace = e.target.value;
+      });
+      container.querySelector("[data-mastery-reps]")?.addEventListener("change", (e) => {
+        masteryReps = e.target.value;
+      });
+      container.querySelector("[data-allow-challenge]")?.addEventListener("change", (e) => {
+        allowMasteryChallenge = e.target.value === "true";
+        render3();
+      });
+      container.querySelector("[data-challenge-pass]")?.addEventListener("input", (e) => {
+        const n = Number(e.target.value);
+        if (Number.isFinite(n)) challengePassPct = Math.max(60, Math.min(100, Math.round(n)));
       });
       container.querySelector("[data-add-unit]")?.addEventListener("click", () => {
         const n = units.length + 1;
@@ -31692,6 +31975,13 @@ Please report this to https://github.com/markedjs/marked.`;
       });
       container.querySelector("[data-save-all]")?.addEventListener("click", async () => {
         const cleanTitle = title.trim() || "Untitled Study Module";
+        const parsedReps = masteryReps ? Math.max(1, Math.min(6, Math.round(Number(masteryReps)))) : void 0;
+        const nextMastery = {
+          pace: masteryPace,
+          ...parsedReps ? { reps_to_master: parsedReps } : {},
+          allow_mastery_challenge: allowMasteryChallenge,
+          challenge_pass_pct: Math.max(60, Math.min(100, Math.round(challengePassPct || 85)))
+        };
         const next = {
           ...mod,
           title: cleanTitle,
@@ -31699,6 +31989,7 @@ Please report this to https://github.com/markedjs/marked.`;
           code: code.trim() || void 0,
           description: description.trim() || void 0,
           color,
+          mastery: nextMastery,
           units: units.map((u, i2) => ({
             ...u,
             title: u.title.trim() || `Unit ${i2 + 1}`,
@@ -31736,6 +32027,7 @@ Please report this to https://github.com/markedjs/marked.`;
     let editingQIdx = null;
     let qDraftType = "mcq";
     let qDraftDifficulty = "medium";
+    let qDraftMasteryReps = "";
     let qDraftPrompt = "";
     let qDraftExplanation = "";
     let qDraftHint = "";
@@ -31757,6 +32049,7 @@ Please report this to https://github.com/markedjs/marked.`;
         editingQIdx = -1;
         qDraftType = "mcq";
         qDraftDifficulty = "medium";
+        qDraftMasteryReps = "";
         qDraftPrompt = "";
         qDraftExplanation = "";
         qDraftHint = "";
@@ -31778,6 +32071,7 @@ Please report this to https://github.com/markedjs/marked.`;
       const p = q.payload;
       qDraftType = q.type;
       qDraftDifficulty = q.difficulty || "medium";
+      qDraftMasteryReps = typeof q.mastery_reps === "number" ? String(q.mastery_reps) : "";
       qDraftPrompt = p.prompt || "";
       qDraftExplanation = p.explanation || "";
       qDraftHint = p.hint || "";
@@ -31906,6 +32200,15 @@ Please report this to https://github.com/markedjs/marked.`;
               <input type="text" class="taro-input" value="${escapeHtml(draft.subtitle || "")}" data-les-sub />
             </label>
           </div>
+          <label class="study-field" style="margin-top:8px">
+            <span>Lesson mastery speed (optional override)</span>
+            <select class="taro-input" data-les-mastery-reps>
+              <option value="" ${!draft.mastery_reps ? "selected" : ""}>Use module default</option>
+              ${[1, 2, 3, 4, 5, 6].map(
+        (n) => `<option value="${n}" ${draft.mastery_reps === n ? "selected" : ""}>${n} clean correct answer${n === 1 ? "" : "s"} to master</option>`
+      ).join("")}
+            </select>
+          </label>
         </div>
 
         <div class="study-tabs">
@@ -32058,9 +32361,18 @@ Please report this to https://github.com/markedjs/marked.`;
             <label class="study-field">
               <span>Difficulty</span>
               <select class="taro-input" data-q-diff>
-                <option value="easy" ${qDraftDifficulty === "easy" ? "selected" : ""}>Easy</option>
-                <option value="medium" ${qDraftDifficulty === "medium" ? "selected" : ""}>Medium</option>
-                <option value="hard" ${qDraftDifficulty === "hard" ? "selected" : ""}>Hard</option>
+                <option value="easy" ${qDraftDifficulty === "easy" ? "selected" : ""}>Easy (masters faster)</option>
+                <option value="medium" ${qDraftDifficulty === "medium" ? "selected" : ""}>Medium (standard)</option>
+                <option value="hard" ${qDraftDifficulty === "hard" ? "selected" : ""}>Hard (extra rep, +35% XP)</option>
+              </select>
+            </label>
+            <label class="study-field">
+              <span>Answers to master (optional)</span>
+              <select class="taro-input" data-q-mreps>
+                <option value="" ${qDraftMasteryReps === "" ? "selected" : ""}>Auto (from difficulty &amp; pace)</option>
+                ${[1, 2, 3, 4, 5, 6].map(
+            (n) => `<option value="${n}" ${qDraftMasteryReps === String(n) ? "selected" : ""}>${n} clean answer${n === 1 ? "" : "s"}</option>`
+          ).join("")}
               </select>
             </label>
           </div>
@@ -32125,6 +32437,9 @@ Please report this to https://github.com/markedjs/marked.`;
           body.querySelector("[data-q-diff]")?.addEventListener("change", (e) => {
             qDraftDifficulty = e.target.value;
           });
+          body.querySelector("[data-q-mreps]")?.addEventListener("change", (e) => {
+            qDraftMasteryReps = e.target.value;
+          });
           body.querySelector("[data-q-prompt]")?.addEventListener("input", (e) => {
             qDraftPrompt = e.target.value;
           });
@@ -32179,6 +32494,7 @@ Please report this to https://github.com/markedjs/marked.`;
               await taro.ui.toast(built.error, "error");
               return;
             }
+            const parsedQMReps = qDraftMasteryReps ? Math.max(1, Math.min(6, Math.round(Number(qDraftMasteryReps)))) : void 0;
             if (editingQIdx === -1) {
               draft.questions.push({
                 id: makeId("q"),
@@ -32186,6 +32502,7 @@ Please report this to https://github.com/markedjs/marked.`;
                 slug: `${draft.slug}-q-${draft.questions.length + 1}`,
                 type: qDraftType,
                 difficulty: qDraftDifficulty,
+                mastery_reps: parsedQMReps,
                 tags: [],
                 position: draft.questions.length,
                 payload: built.payload
@@ -32196,6 +32513,7 @@ Please report this to https://github.com/markedjs/marked.`;
                 ...prev,
                 type: qDraftType,
                 difficulty: qDraftDifficulty,
+                mastery_reps: parsedQMReps,
                 payload: built.payload
               };
             }
@@ -32212,6 +32530,7 @@ Please report this to https://github.com/markedjs/marked.`;
             ${draft.questions.map(
             (q, i2) => `<div class="study-manage-row">
                   <span class="study-badge">${escapeHtml(q.type.replace("_", " "))}</span>
+                  <span class="study-badge ${q.difficulty === "easy" ? "is-good" : q.difficulty === "hard" ? "is-warn" : ""}">${escapeHtml(q.difficulty)}${q.mastery_reps ? ` · ${q.mastery_reps}x` : ""}</span>
                   <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 100))}</span>
                   <button type="button" class="taro-btn" data-q-edit="${i2}">Edit</button>
                   <button type="button" class="taro-btn study-danger-btn" data-q-del="${i2}">Remove</button>
@@ -32250,6 +32569,10 @@ Please report this to https://github.com/markedjs/marked.`;
       });
       container.querySelector("[data-les-sub]")?.addEventListener("input", (e) => {
         draft.subtitle = e.target.value.trim() || void 0;
+      });
+      container.querySelector("[data-les-mastery-reps]")?.addEventListener("change", (e) => {
+        const val = e.target.value;
+        draft.mastery_reps = val ? Math.max(1, Math.min(6, Math.round(Number(val)))) : void 0;
       });
       container.querySelectorAll("[data-ed-tab]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -32677,7 +33000,9 @@ Please report this to https://github.com/markedjs/marked.`;
     };
     const renderLessonPathCardHtml = (unitId, unitColor, lesson, glossary) => {
       const lStats = getLessonMastery(lesson, progressMap);
+      const masteryCfg = resolveMasteryConfig(mod.mastery);
       const playableQs = lesson.questions.length > 0 || lesson.flashcards.length >= 2;
+      const canMasteryTest = masteryCfg.allowMasteryChallenge && lStats.tier !== "crowned" && playableQs;
       const hasCheat = Boolean(lesson.summary_md?.trim());
       const showCheat = cheatSheetLessonId === lesson.id;
       return `
@@ -32704,6 +33029,11 @@ Please report this to https://github.com/markedjs/marked.`;
           <button type="button" class="study-card-act-btn is-cards" data-les-cards="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}" ${lesson.flashcards.length === 0 ? "disabled" : ""}>Flashcards</button>
           <button type="button" class="study-card-act-btn is-quiz" style="--unit-accent:${escapeHtml(unitColor)}" data-les-quest="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}" ${playableQs ? "" : "disabled"}>Quiz</button>
         </div>
+        ${canMasteryTest ? `<button type="button" class="study-mastery-challenge-btn${lStats.masteryPct >= 40 ? " is-ready" : ""}" data-les-mastery="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}" title="Score ${masteryCfg.challengePassPct}%+ with no hints to jump straight to Mastered">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 18h20l-2-11-5 5-3-7-3 7-5-5-2 11z"/></svg>
+                <span>${lStats.masteryPct >= 40 ? "Mastery Test · Crown this lesson" : "Test out · Jump to Mastered"}</span>
+                <span class="study-mastery-pass-tag">${masteryCfg.challengePassPct}%+</span>
+              </button>` : ""}
         ${hasCheat ? `<button type="button" class="study-cheat-toggle" data-toggle-cheat="${escapeHtml(lesson.id)}">
                 ${showCheat ? "Hide cheat sheet preview ▲" : "Peek at cheat sheet ▼"}
               </button>
@@ -32915,6 +33245,7 @@ Please report this to https://github.com/markedjs/marked.`;
                       <div class="study-banner-actions">
                         <button type="button" class="study-banner-btn" data-unit-guide="${escapeHtml(unit.id)}" ${unit.lessons.length === 0 ? "disabled" : ""}>Notes</button>
                         <button type="button" class="study-banner-btn" data-unit-quest="${escapeHtml(unit.id)}" ${uStats.totalItems === 0 ? "disabled" : ""}>Practice</button>
+                        ${resolveMasteryConfig(mod.mastery).allowMasteryChallenge && uStats.tier !== "crowned" && uStats.totalItems > 0 ? `<button type="button" class="study-banner-btn" data-unit-mastery="${escapeHtml(unit.id)}" title="Take a Mastery Test to crown this whole unit">Master</button>` : ""}
                         ${canEdit ? `<button type="button" class="study-banner-btn" data-add-lesson="${escapeHtml(unit.id)}">+ Lesson</button>` : ""}
                         ${canEdit ? `<button type="button" class="study-banner-btn" data-start-unit-edit="${escapeHtml(unit.id)}" title="Rename unit">Edit</button>` : ""}
                         ${canEdit ? `<button type="button" class="study-banner-btn is-danger" data-del-unit="${escapeHtml(unit.id)}" title="Delete unit">Delete</button>` : ""}
@@ -32973,6 +33304,7 @@ Please report this to https://github.com/markedjs/marked.`;
                                   <button type="button" class="taro-btn taro-btn-primary" data-les-quest="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" ${playableQs ? "" : "disabled"}>Quest</button>
                                   <button type="button" class="taro-btn" data-les-cards="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" ${lesson.flashcards.length === 0 ? "disabled" : ""}>Cards</button>
                                   <button type="button" class="taro-btn" data-les-guide="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}">Notes</button>
+                                  ${resolveMasteryConfig(mod.mastery).allowMasteryChallenge && lStats.tier !== "crowned" && playableQs ? `<button type="button" class="taro-btn study-btn-mastery" data-les-mastery="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" title="Take a Mastery Test to jump to Mastered">Mastery Test</button>` : ""}
                                   ${canEdit ? `<button type="button" class="taro-btn" data-les-edit="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}">Edit</button>` : ""}
                                 </div>
                               </div>`;
@@ -33186,6 +33518,21 @@ Please report this to https://github.com/markedjs/marked.`;
           render3();
         });
       });
+      mount.querySelectorAll("[data-unit-mastery]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const u = mod.units.find((x) => x.id === btn.dataset.unitMastery);
+          if (!u) return;
+          subView = {
+            kind: "quest",
+            title: `${u.title} · Mastery Test`,
+            unitId: u.id,
+            filter: "all",
+            limit: 15,
+            masteryChallenge: true
+          };
+          render3();
+        });
+      });
       mount.querySelectorAll("[data-add-lesson]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const uId = btn.dataset.addLesson || "";
@@ -33299,6 +33646,23 @@ Please report this to https://github.com/markedjs/marked.`;
           render3();
         });
       });
+      mount.querySelectorAll("[data-les-mastery]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [uId, lId] = (btn.dataset.lesMastery || "").split("|");
+          const l = mod.units.find((u) => u.id === uId)?.lessons.find((x) => x.id === lId);
+          if (!l) return;
+          subView = {
+            kind: "quest",
+            title: `${l.title} · Mastery Test`,
+            unitId: uId,
+            lessonId: lId,
+            filter: "all",
+            limit: 12,
+            masteryChallenge: true
+          };
+          render3();
+        });
+      });
       mount.querySelectorAll("[data-les-cards]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const [uId, lId] = (btn.dataset.lesCards || "").split("|");
@@ -33401,6 +33765,22 @@ Please report this to https://github.com/markedjs/marked.`;
           closeSubView();
           return;
         }
+        const masteryCfg = resolveMasteryConfig(mod.mastery);
+        let masteryChallengeOpt;
+        if (sv.masteryChallenge) {
+          const targetUnit = sv.unitId ? mod.units.find((u) => u.id === sv.unitId) : void 0;
+          const targetLesson = sv.lessonId ? targetUnit?.lessons.find((l) => l.id === sv.lessonId) : void 0;
+          const targetLessons = targetLesson ? [targetLesson] : targetUnit ? targetUnit.lessons : [];
+          if (targetLessons.length > 0) {
+            masteryChallengeOpt = {
+              targetLessons,
+              passPct: masteryCfg.challengePassPct,
+              label: targetLesson ? targetLesson.title : targetUnit?.title || mod.title
+            };
+          }
+        }
+        const currentLesson = !sv.masteryChallenge && sv.lessonId && sv.unitId ? mod.units.find((u) => u.id === sv.unitId)?.lessons.find((l) => l.id === sv.lessonId) : void 0;
+        const canOfferChallengeHint = Boolean(currentLesson) && masteryCfg.allowMasteryChallenge && getLessonMastery(currentLesson, progressMap).tier !== "crowned";
         const nextLesson = findNextSuggestedLesson(sv.lessonId);
         cleanupSubView = renderQuestSession(root, {
           title: sv.title,
@@ -33410,6 +33790,22 @@ Please report this to https://github.com/markedjs/marked.`;
           lessonNotesById: collectLessonNotesMap(mod),
           mod,
           profileBefore: { ...profile },
+          masteryChallenge: masteryChallengeOpt,
+          masteryChallengeHint: canOfferChallengeHint && currentLesson && sv.unitId ? {
+            label: `Mastery Test (${masteryCfg.challengePassPct}%+ to crown)`,
+            onLaunch: () => {
+              subView = {
+                kind: "quest",
+                title: `${currentLesson.title} · Mastery Test`,
+                unitId: sv.unitId,
+                lessonId: currentLesson.id,
+                filter: "all",
+                limit: 12,
+                masteryChallenge: true
+              };
+              render3();
+            }
+          } : void 0,
           nextLessonHint: nextLesson ? {
             label: `Next: ${nextLesson.lesson.title}`,
             onLaunch: () => {
@@ -33569,6 +33965,7 @@ Please report this to https://github.com/markedjs/marked.`;
           allQuestions: questions,
           progressMap,
           glossary,
+          mod,
           callbacks: {
             onRecordReview: recordReview,
             onUpdateItemMeta: updateItemMeta,

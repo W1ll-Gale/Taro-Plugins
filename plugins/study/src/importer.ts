@@ -1,5 +1,6 @@
 import type {
   ClozePayload,
+  MasteryPace,
   MatchPairsPayload,
   McqPayload,
   NormalizedImportBundle,
@@ -11,6 +12,7 @@ import type {
   QuestionType,
   SpotBugPayload,
   StudyLesson,
+  StudyMasteryConfig,
   StudyModule,
   StudyQuestionPayload,
   StudyUnit,
@@ -81,6 +83,31 @@ function normalizeDifficulty(raw: unknown): QuestionDifficulty {
   return 'medium';
 }
 
+function normalizeMasteryReps(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return undefined;
+  return Math.max(1, Math.min(6, Math.round(n)));
+}
+
+function normalizeMasteryConfig(raw: unknown): StudyMasteryConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: StudyMasteryConfig = {};
+  if (src.pace === 'fast' || src.pace === 'balanced' || src.pace === 'thorough') {
+    out.pace = src.pace as MasteryPace;
+  }
+  const reps = normalizeMasteryReps(src.reps_to_master);
+  if (reps !== undefined) out.reps_to_master = reps;
+  if (typeof src.allow_mastery_challenge === 'boolean') {
+    out.allow_mastery_challenge = src.allow_mastery_challenge;
+  }
+  if (typeof src.challenge_pass_pct === 'number' && Number.isFinite(src.challenge_pass_pct)) {
+    out.challenge_pass_pct = Math.max(60, Math.min(100, Math.round(src.challenge_pass_pct)));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function validateAndNormalizeQuestion(
   raw: any,
   index: number,
@@ -92,6 +119,7 @@ function validateAndNormalizeQuestion(
   type: QuestionType;
   payload: StudyQuestionPayload;
   difficulty: QuestionDifficulty;
+  mastery_reps?: number;
   tags: string[];
   position: number;
 } | null {
@@ -105,6 +133,7 @@ function validateAndNormalizeQuestion(
   const type = String(src.type || '').trim() as QuestionType;
   const slug = slugify(src.slug || src.id || `${lessonSlug}-q-${index + 1}`, `q-${index + 1}`);
   const difficulty = normalizeDifficulty(src.difficulty);
+  const mastery_reps = normalizeMasteryReps(src.mastery_reps);
   const tags = normalizeTags(src.tags);
   const explanation = String(src.explanation || 'Review the lesson notes for details.').trim();
   const hint = src.hint ? String(src.hint).trim() : undefined;
@@ -146,7 +175,7 @@ function validateAndNormalizeQuestion(
         ? { prompt, code: code!, code_lang, options, correct_index: correctIndex, hint, explanation }
         : { prompt, code, code_lang, options, correct_index: correctIndex, hint, explanation };
 
-    return { slug, type, payload, difficulty, tags, position: index };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
   }
 
   if (type === 'true_false') {
@@ -167,7 +196,7 @@ function validateAndNormalizeQuestion(
       hint,
       explanation,
     };
-    return { slug, type, payload, difficulty, tags, position: index };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
   }
 
   if (type === 'cloze') {
@@ -208,7 +237,7 @@ function validateAndNormalizeQuestion(
       hint,
       explanation,
     };
-    return { slug, type, payload, difficulty, tags, position: index };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
   }
 
   if (type === 'match_pairs') {
@@ -232,7 +261,7 @@ function validateAndNormalizeQuestion(
       hint,
       explanation,
     };
-    return { slug, type, payload, difficulty, tags, position: index };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
   }
 
   if (type === 'order_steps') {
@@ -250,7 +279,7 @@ function validateAndNormalizeQuestion(
       hint,
       explanation,
     };
-    return { slug, type, payload, difficulty, tags, position: index };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
   }
 
   if (type === 'spot_bug') {
@@ -295,7 +324,7 @@ function validateAndNormalizeQuestion(
       hint,
       explanation,
     };
-    return { slug, type, payload, difficulty, tags, position: index };
+    return { slug, type, payload, difficulty, mastery_reps, tags, position: index };
   }
 
   errors.push(
@@ -371,6 +400,7 @@ function validateAndNormalizeLesson(
     subtitle,
     summary_md,
     glossary: glossary.length > 0 ? glossary : undefined,
+    mastery_reps: normalizeMasteryReps(raw.mastery_reps),
     position: typeof raw.position === 'number' ? raw.position : index,
     flashcards,
     questions,
@@ -439,6 +469,7 @@ export function parseAndValidateStudyImport(
     color: modSource?.color
       ? String(modSource.color).trim()
       : fallbackTarget?.module?.color || STUDY_COLOR_PALETTE[0],
+    mastery: normalizeMasteryConfig(modSource?.mastery ?? parsed.mastery),
   };
 
   const units: NormalizedImportUnit[] = [];
@@ -552,6 +583,7 @@ export function exportModuleToJson(mod: StudyModule): string {
       code: mod.code || undefined,
       description: mod.description || undefined,
       color: mod.color,
+      mastery: mod.mastery || undefined,
       units: mod.units.map((u, uIdx) => ({
         slug: u.slug,
         title: u.title,
@@ -564,6 +596,7 @@ export function exportModuleToJson(mod: StudyModule): string {
           subtitle: l.subtitle || undefined,
           summary_md: l.summary_md || undefined,
           glossary: l.glossary && l.glossary.length > 0 ? l.glossary : undefined,
+          mastery_reps: l.mastery_reps,
           position: lIdx,
           flashcards: l.flashcards.map((fc) => ({
             slug: fc.slug,
@@ -576,6 +609,7 @@ export function exportModuleToJson(mod: StudyModule): string {
             slug: q.slug,
             type: q.type,
             difficulty: q.difficulty,
+            mastery_reps: q.mastery_reps,
             tags: q.tags,
             ...q.payload,
           })),
@@ -696,7 +730,10 @@ export const AI_AUTHORING_PROMPT = `Turn the study materials (slides, notes, rea
    - LaTeX maths: inline \`$E = mc^2$\` or block \`$$...$$\`
    - Hover/tap tooltips using \`[[term|short plain explanation]]\` or \`[[term|short explanation|example]]\`, plus a \`glossary\` array on each lesson.
 5. **Stable slugs**: Use readable kebab-case \`slug\` values so re-uploading updated files merges cleanly and keeps existing progress.
-6. **Size per lesson**:
+6. **Difficulty & mastery pacing**:
+   - Set \`module.mastery\` to tune how fast items are mastered: \`pace\` (\`"fast"\` = 1-2 right, \`"balanced"\` = 2-3 right, \`"thorough"\` = 3-4 right), optional \`reps_to_master\` (1-6), \`allow_mastery_challenge\` (default \`true\`), and \`challenge_pass_pct\` (default \`85\`).
+   - Set each question's \`difficulty\` (\`"easy"\`, \`"medium"\`, or \`"hard"\`): easy questions master faster, hard questions take an extra rep and give bonus XP. You can also set \`mastery_reps\` (1-6) on a specific lesson or question to override how many clean correct answers master it.
+7. **Size per lesson**:
    - Self-contained \`summary_md\` cheat sheet
    - 4 to 10 \`glossary\` entries (\`{ "term", "info", "syntax"? }\`)
    - 6 to 12 \`flashcards\`
@@ -712,6 +749,11 @@ export const AI_AUTHORING_PROMPT = `Turn the study materials (slides, notes, rea
     "title": "Subject Title",
     "description": "Short overview of this module.",
     "color": "#8A52F7",
+    "mastery": {
+      "pace": "balanced",
+      "allow_mastery_challenge": true,
+      "challenge_pass_pct": 85
+    },
     "units": [
       {
         "slug": "unit-01-foundations",

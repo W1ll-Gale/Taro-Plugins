@@ -1,10 +1,12 @@
 import type { TaroPluginSdk } from '../../../sdk/index';
 import type {
+  MasteryPace,
   QuestionDifficulty,
   QuestionType,
   StudyFlashcard,
   StudyGlossaryTerm,
   StudyLesson,
+  StudyMasteryConfig,
   StudyModule,
   StudyProgress,
   StudyQuestion,
@@ -20,7 +22,7 @@ import {
   STUDY_COLOR_PALETTE,
 } from './importer';
 import { escapeHtml, renderRichHtml } from './rich';
-import { buildWeakAreasPrompt } from './srs';
+import { buildWeakAreasPrompt, resolveMasteryConfig } from './srs';
 import { downloadOrCopyFile, makeId, mergeImportBundleIntoModule } from './store';
 
 /**
@@ -402,10 +404,15 @@ export function renderModuleSettingsView(
   }
 ) {
   const { taro, mod, onSaveModule, onResetProgress, onClose } = opts;
+  const resolvedMastery = resolveMasteryConfig(mod.mastery);
   let title = mod.title;
   let code = mod.code || '';
   let description = mod.description || '';
   let color = mod.color || STUDY_COLOR_PALETTE[0];
+  let masteryPace: MasteryPace = resolvedMastery.pace;
+  let masteryReps: string = resolvedMastery.repsToMaster ? String(resolvedMastery.repsToMaster) : '';
+  let allowMasteryChallenge = resolvedMastery.allowMasteryChallenge;
+  let challengePassPct = resolvedMastery.challengePassPct;
   let units: StudyUnit[] = mod.units.map((u) => ({ ...u, lessons: [...u.lessons] }));
 
   const render = () => {
@@ -439,6 +446,46 @@ export function renderModuleSettingsView(
                   `<button type="button" class="study-swatch${color === c ? ' is-selected' : ''}" style="background:${c}" data-swatch="${c}" aria-label="Colour ${c}"></button>`
               ).join('')}
             </div>
+          </div>
+        </div>
+
+        <div class="taro-card study-editor-section">
+          <div class="study-section-label">Mastery &amp; Difficulty</div>
+          <p class="taro-muted">Control how quickly questions and flashcards reach Mastered, and whether learners can take a Mastery Test to crown lessons early.</p>
+          <div class="study-form-grid" style="margin-top:8px">
+            <label class="study-field">
+              <span>Mastery pace</span>
+              <select class="taro-input" data-mastery-pace>
+                <option value="fast" ${masteryPace === 'fast' ? 'selected' : ''}>Fast (1-2 clean answers)</option>
+                <option value="balanced" ${masteryPace === 'balanced' ? 'selected' : ''}>Balanced (2-3 clean answers)</option>
+                <option value="thorough" ${masteryPace === 'thorough' ? 'selected' : ''}>Thorough (3-4 clean answers)</option>
+              </select>
+            </label>
+            <label class="study-field">
+              <span>Exact answers to master (optional)</span>
+              <select class="taro-input" data-mastery-reps>
+                <option value="" ${masteryReps === '' ? 'selected' : ''}>Auto (use pace preset)</option>
+                ${[1, 2, 3, 4, 5, 6]
+                  .map(
+                    (n) =>
+                      `<option value="${n}" ${masteryReps === String(n) ? 'selected' : ''}>${n} clean correct answer${n === 1 ? '' : 's'}</option>`
+                  )
+                  .join('')}
+              </select>
+            </label>
+          </div>
+          <div class="study-form-grid" style="margin-top:10px">
+            <label class="study-field">
+              <span>Mastery Test (jump to Mastered)</span>
+              <select class="taro-input" data-allow-challenge>
+                <option value="true" ${allowMasteryChallenge ? 'selected' : ''}>Enabled</option>
+                <option value="false" ${!allowMasteryChallenge ? 'selected' : ''}>Disabled</option>
+              </select>
+            </label>
+            <label class="study-field">
+              <span>Mastery Test pass score (%)</span>
+              <input type="number" class="taro-input" min="60" max="100" value="${challengePassPct}" data-challenge-pass ${allowMasteryChallenge ? '' : 'disabled'} />
+            </label>
           </div>
         </div>
 
@@ -539,6 +586,20 @@ export function renderModuleSettingsView(
         color = b.dataset.swatch || STUDY_COLOR_PALETTE[0];
         render();
       });
+    });
+    container.querySelector<HTMLSelectElement>('[data-mastery-pace]')?.addEventListener('change', (e) => {
+      masteryPace = (e.target as HTMLSelectElement).value as MasteryPace;
+    });
+    container.querySelector<HTMLSelectElement>('[data-mastery-reps]')?.addEventListener('change', (e) => {
+      masteryReps = (e.target as HTMLSelectElement).value;
+    });
+    container.querySelector<HTMLSelectElement>('[data-allow-challenge]')?.addEventListener('change', (e) => {
+      allowMasteryChallenge = (e.target as HTMLSelectElement).value === 'true';
+      render();
+    });
+    container.querySelector<HTMLInputElement>('[data-challenge-pass]')?.addEventListener('input', (e) => {
+      const n = Number((e.target as HTMLInputElement).value);
+      if (Number.isFinite(n)) challengePassPct = Math.max(60, Math.min(100, Math.round(n)));
     });
     container.querySelector('[data-add-unit]')?.addEventListener('click', () => {
       const n = units.length + 1;
@@ -653,6 +714,13 @@ export function renderModuleSettingsView(
     });
     container.querySelector('[data-save-all]')?.addEventListener('click', async () => {
       const cleanTitle = title.trim() || 'Untitled Study Module';
+      const parsedReps = masteryReps ? Math.max(1, Math.min(6, Math.round(Number(masteryReps)))) : undefined;
+      const nextMastery: StudyMasteryConfig = {
+        pace: masteryPace,
+        ...(parsedReps ? { reps_to_master: parsedReps } : {}),
+        allow_mastery_challenge: allowMasteryChallenge,
+        challenge_pass_pct: Math.max(60, Math.min(100, Math.round(challengePassPct || 85))),
+      };
       const next: StudyModule = {
         ...mod,
         title: cleanTitle,
@@ -660,6 +728,7 @@ export function renderModuleSettingsView(
         code: code.trim() || undefined,
         description: description.trim() || undefined,
         color,
+        mastery: nextMastery,
         units: units.map((u, i) => ({
           ...u,
           title: u.title.trim() || `Unit ${i + 1}`,
@@ -714,6 +783,7 @@ export function renderLessonEditorView(
   let editingQIdx: number | null = null;
   let qDraftType: QuestionType = 'mcq';
   let qDraftDifficulty: QuestionDifficulty = 'medium';
+  let qDraftMasteryReps = '';
   let qDraftPrompt = '';
   let qDraftExplanation = '';
   let qDraftHint = '';
@@ -736,6 +806,7 @@ export function renderLessonEditorView(
       editingQIdx = -1;
       qDraftType = 'mcq';
       qDraftDifficulty = 'medium';
+      qDraftMasteryReps = '';
       qDraftPrompt = '';
       qDraftExplanation = '';
       qDraftHint = '';
@@ -757,6 +828,7 @@ export function renderLessonEditorView(
     const p = q.payload as any;
     qDraftType = q.type;
     qDraftDifficulty = q.difficulty || 'medium';
+    qDraftMasteryReps = typeof q.mastery_reps === 'number' ? String(q.mastery_reps) : '';
     qDraftPrompt = p.prompt || '';
     qDraftExplanation = p.explanation || '';
     qDraftHint = p.hint || '';
@@ -899,6 +971,18 @@ export function renderLessonEditorView(
               <input type="text" class="taro-input" value="${escapeHtml(draft.subtitle || '')}" data-les-sub />
             </label>
           </div>
+          <label class="study-field" style="margin-top:8px">
+            <span>Lesson mastery speed (optional override)</span>
+            <select class="taro-input" data-les-mastery-reps>
+              <option value="" ${!draft.mastery_reps ? 'selected' : ''}>Use module default</option>
+              ${[1, 2, 3, 4, 5, 6]
+                .map(
+                  (n) =>
+                    `<option value="${n}" ${draft.mastery_reps === n ? 'selected' : ''}>${n} clean correct answer${n === 1 ? '' : 's'} to master</option>`
+                )
+                .join('')}
+            </select>
+          </label>
         </div>
 
         <div class="study-tabs">
@@ -1061,9 +1145,21 @@ export function renderLessonEditorView(
             <label class="study-field">
               <span>Difficulty</span>
               <select class="taro-input" data-q-diff>
-                <option value="easy" ${qDraftDifficulty === 'easy' ? 'selected' : ''}>Easy</option>
-                <option value="medium" ${qDraftDifficulty === 'medium' ? 'selected' : ''}>Medium</option>
-                <option value="hard" ${qDraftDifficulty === 'hard' ? 'selected' : ''}>Hard</option>
+                <option value="easy" ${qDraftDifficulty === 'easy' ? 'selected' : ''}>Easy (masters faster)</option>
+                <option value="medium" ${qDraftDifficulty === 'medium' ? 'selected' : ''}>Medium (standard)</option>
+                <option value="hard" ${qDraftDifficulty === 'hard' ? 'selected' : ''}>Hard (extra rep, +35% XP)</option>
+              </select>
+            </label>
+            <label class="study-field">
+              <span>Answers to master (optional)</span>
+              <select class="taro-input" data-q-mreps>
+                <option value="" ${qDraftMasteryReps === '' ? 'selected' : ''}>Auto (from difficulty &amp; pace)</option>
+                ${[1, 2, 3, 4, 5, 6]
+                  .map(
+                    (n) =>
+                      `<option value="${n}" ${qDraftMasteryReps === String(n) ? 'selected' : ''}>${n} clean answer${n === 1 ? '' : 's'}</option>`
+                  )
+                  .join('')}
               </select>
             </label>
           </div>
@@ -1157,6 +1253,9 @@ export function renderLessonEditorView(
         body.querySelector<HTMLSelectElement>('[data-q-diff]')?.addEventListener('change', (e) => {
           qDraftDifficulty = (e.target as HTMLSelectElement).value as QuestionDifficulty;
         });
+        body.querySelector<HTMLSelectElement>('[data-q-mreps]')?.addEventListener('change', (e) => {
+          qDraftMasteryReps = (e.target as HTMLSelectElement).value;
+        });
         body.querySelector<HTMLTextAreaElement>('[data-q-prompt]')?.addEventListener('input', (e) => {
           qDraftPrompt = (e.target as HTMLTextAreaElement).value;
         });
@@ -1211,6 +1310,9 @@ export function renderLessonEditorView(
             await taro.ui.toast(built.error, 'error');
             return;
           }
+          const parsedQMReps = qDraftMasteryReps
+            ? Math.max(1, Math.min(6, Math.round(Number(qDraftMasteryReps))))
+            : undefined;
           if (editingQIdx === -1) {
             draft.questions.push({
               id: makeId('q'),
@@ -1218,6 +1320,7 @@ export function renderLessonEditorView(
               slug: `${draft.slug}-q-${draft.questions.length + 1}`,
               type: qDraftType,
               difficulty: qDraftDifficulty,
+              mastery_reps: parsedQMReps,
               tags: [],
               position: draft.questions.length,
               payload: built.payload,
@@ -1228,6 +1331,7 @@ export function renderLessonEditorView(
               ...prev,
               type: qDraftType,
               difficulty: qDraftDifficulty,
+              mastery_reps: parsedQMReps,
               payload: built.payload,
             };
           }
@@ -1245,6 +1349,7 @@ export function renderLessonEditorView(
               .map(
                 (q, i) => `<div class="study-manage-row">
                   <span class="study-badge">${escapeHtml(q.type.replace('_', ' '))}</span>
+                  <span class="study-badge ${q.difficulty === 'easy' ? 'is-good' : q.difficulty === 'hard' ? 'is-warn' : ''}">${escapeHtml(q.difficulty)}${q.mastery_reps ? ` · ${q.mastery_reps}x` : ''}</span>
                   <span class="study-manage-text">${escapeHtml(q.payload.prompt.slice(0, 100))}</span>
                   <button type="button" class="taro-btn" data-q-edit="${i}">Edit</button>
                   <button type="button" class="taro-btn study-danger-btn" data-q-del="${i}">Remove</button>
@@ -1285,6 +1390,10 @@ export function renderLessonEditorView(
     });
     container.querySelector<HTMLInputElement>('[data-les-sub]')?.addEventListener('input', (e) => {
       draft.subtitle = (e.target as HTMLInputElement).value.trim() || undefined;
+    });
+    container.querySelector<HTMLSelectElement>('[data-les-mastery-reps]')?.addEventListener('change', (e) => {
+      const val = (e.target as HTMLSelectElement).value;
+      draft.mastery_reps = val ? Math.max(1, Math.min(6, Math.round(Number(val)))) : undefined;
     });
     container.querySelectorAll<HTMLButtonElement>('[data-ed-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {

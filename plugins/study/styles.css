@@ -2139,6 +2139,77 @@
   filter: brightness(1.08);
 }
 
+.study-mastery-challenge-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 11px;
+  border: 1px dashed var(--taro-border);
+  background: var(--taro-surface-2);
+  color: var(--taro-text);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 130ms ease, background 130ms ease, transform 120ms ease;
+}
+
+.study-mastery-challenge-btn:hover {
+  border-color: #d49600;
+  background: rgba(255, 183, 0, 0.12);
+}
+
+.study-mastery-challenge-btn.is-ready {
+  border-style: solid;
+  border-color: rgba(212, 150, 0, 0.55);
+  background: rgba(255, 183, 0, 0.14);
+  color: var(--taro-text);
+}
+
+.study-mastery-challenge-btn:active {
+  transform: scale(0.98);
+}
+
+.study-mastery-pass-tag {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 183, 0, 0.22);
+  color: #b47800;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.study-btn-mastery {
+  border-color: rgba(212, 150, 0, 0.55);
+  background: rgba(255, 183, 0, 0.14);
+}
+
+.study-btn-mastery:hover:not(:disabled) {
+  background: rgba(255, 183, 0, 0.24);
+}
+
+.study-pill.is-mastery-pill {
+  background: rgba(255, 183, 0, 0.18);
+  border-color: rgba(212, 150, 0, 0.5);
+  color: #b47800;
+  font-weight: 700;
+}
+
+.study-celebration-pill.is-mastery {
+  background: rgba(255, 183, 0, 0.18);
+  border: 1px solid rgba(212, 150, 0, 0.5);
+  color: #b47800;
+}
+
+.study-celebration-pill.is-warn {
+  background: rgba(250, 81, 48, 0.12);
+  border: 1px solid rgba(250, 81, 48, 0.35);
+  color: var(--taro-text);
+}
+
 .study-cheat-toggle {
   border: none;
   background: transparent;

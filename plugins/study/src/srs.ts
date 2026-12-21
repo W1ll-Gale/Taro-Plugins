@@ -1,11 +1,14 @@
 import type {
   EnrichedFlashcard,
   EnrichedQuestion,
+  MasteryPace,
   MasteryTier,
+  QuestionDifficulty,
   ReviewRating,
   StudyDailyActivity,
   StudyGlossaryTerm,
   StudyLesson,
+  StudyMasteryConfig,
   StudyModule,
   StudyProgress,
   StudyQuestion,
@@ -15,6 +18,130 @@ import type {
 export const DEFAULT_EASE = 2.5;
 const MIN_EASE = 1.3;
 const MAX_INTERVAL_DAYS = 3650;
+
+export interface ResolvedMasteryConfig {
+  pace: MasteryPace;
+  repsToMaster?: number;
+  allowMasteryChallenge: boolean;
+  challengePassPct: number;
+}
+
+export interface MasteryGainOptions {
+  difficulty?: QuestionDifficulty;
+  pace?: MasteryPace;
+  /** Explicit reps to master (1-6) from question, lesson, or module. */
+  repsToMaster?: number;
+  /** When true, repsToMaster is an exact per-item target and is not scaled further by difficulty. */
+  explicitReps?: boolean;
+}
+
+export function resolveMasteryConfig(cfg?: StudyMasteryConfig): ResolvedMasteryConfig {
+  const pace: MasteryPace =
+    cfg?.pace === 'fast' || cfg?.pace === 'thorough' || cfg?.pace === 'balanced'
+      ? cfg.pace
+      : 'balanced';
+  const rawReps = typeof cfg?.reps_to_master === 'number' && Number.isFinite(cfg.reps_to_master)
+    ? Math.max(1, Math.min(6, Math.round(cfg.reps_to_master)))
+    : undefined;
+  const allowMasteryChallenge = cfg?.allow_mastery_challenge !== false;
+  const rawPass = typeof cfg?.challenge_pass_pct === 'number' && Number.isFinite(cfg.challenge_pass_pct)
+    ? Math.max(60, Math.min(100, Math.round(cfg.challenge_pass_pct)))
+    : 85;
+  return {
+    pace,
+    repsToMaster: rawReps,
+    allowMasteryChallenge,
+    challengePassPct: rawPass,
+  };
+}
+
+export function getDifficultyXpMultiplier(difficulty?: QuestionDifficulty): number {
+  if (difficulty === 'hard') return 1.35;
+  if (difficulty === 'easy') return 0.9;
+  return 1;
+}
+
+export function resolveQuestionMasteryOptions(
+  q: Pick<StudyQuestion, 'difficulty' | 'mastery_reps' | 'lesson_id'>,
+  mod?: StudyModule
+): MasteryGainOptions {
+  const cfg = resolveMasteryConfig(mod?.mastery);
+  if (typeof q.mastery_reps === 'number' && Number.isFinite(q.mastery_reps)) {
+    return {
+      difficulty: q.difficulty,
+      pace: cfg.pace,
+      repsToMaster: Math.max(1, Math.min(6, Math.round(q.mastery_reps))),
+      explicitReps: true,
+    };
+  }
+  let lessonReps: number | undefined;
+  if (mod) {
+    for (const u of mod.units || []) {
+      const found = (u.lessons || []).find((l) => l.id === q.lesson_id);
+      if (found && typeof found.mastery_reps === 'number' && Number.isFinite(found.mastery_reps)) {
+        lessonReps = Math.max(1, Math.min(6, Math.round(found.mastery_reps)));
+        break;
+      }
+    }
+  }
+  return {
+    difficulty: q.difficulty,
+    pace: cfg.pace,
+    repsToMaster: lessonReps ?? cfg.repsToMaster,
+    explicitReps: false,
+  };
+}
+
+export function resolveFlashcardMasteryOptions(
+  lessonId: string,
+  mod?: StudyModule
+): MasteryGainOptions {
+  const cfg = resolveMasteryConfig(mod?.mastery);
+  let lessonReps: number | undefined;
+  if (mod) {
+    for (const u of mod.units || []) {
+      const found = (u.lessons || []).find((l) => l.id === lessonId);
+      if (found && typeof found.mastery_reps === 'number' && Number.isFinite(found.mastery_reps)) {
+        lessonReps = Math.max(1, Math.min(6, Math.round(found.mastery_reps)));
+        break;
+      }
+    }
+  }
+  return {
+    difficulty: 'medium',
+    pace: cfg.pace,
+    repsToMaster: lessonReps ?? cfg.repsToMaster,
+    explicitReps: false,
+  };
+}
+
+function computeGoodMasteryStep(opts?: MasteryGainOptions): number {
+  const difficulty: QuestionDifficulty = opts?.difficulty || 'medium';
+  const diffScale = difficulty === 'easy' ? 1.25 : difficulty === 'hard' ? 0.8 : 1;
+
+  if (typeof opts?.repsToMaster === 'number' && Number.isFinite(opts.repsToMaster)) {
+    const reps = Math.max(1, Math.min(6, Math.round(opts.repsToMaster)));
+    const base = Math.ceil(100 / reps);
+    if (opts.explicitReps) return base;
+    return Math.max(12, Math.min(100, Math.round(base * diffScale)));
+  }
+
+  const pace: MasteryPace = opts?.pace || 'balanced';
+  if (pace === 'fast') {
+    if (difficulty === 'easy') return 100;
+    if (difficulty === 'hard') return 50;
+    return 65;
+  }
+  if (pace === 'thorough') {
+    if (difficulty === 'easy') return 45;
+    if (difficulty === 'hard') return 25;
+    return 34;
+  }
+  // balanced (default)
+  if (difficulty === 'easy') return 60;
+  if (difficulty === 'hard') return 35;
+  return 48;
+}
 
 export function createEmptyProgress(
   itemId: string,
@@ -44,7 +171,8 @@ export function computeSm2Next(
   itemId: string,
   itemType: 'flashcard' | 'question',
   rating: ReviewRating,
-  nowDate = new Date()
+  nowDate = new Date(),
+  gainOpts?: MasteryGainOptions
 ): StudyProgress {
   const prev = existing ?? createEmptyProgress(itemId, itemType);
   const nowIso = nowDate.toISOString();
@@ -86,15 +214,16 @@ export function computeSm2Next(
   const timesSeen = (prev.times_seen || 0) + 1;
   const timesCorrect = (prev.times_correct || 0) + (isCorrect ? 1 : 0);
 
+  const goodStep = computeGoodMasteryStep(gainOpts);
   let mastery = prev.mastery_score || 0;
   if (rating === 1) {
-    mastery = mastery === 0 ? 0 : Math.max(5, Math.round(mastery * 0.55));
+    mastery = mastery === 0 ? 0 : Math.max(5, Math.round(mastery * 0.6));
   } else if (rating === 2) {
-    mastery = Math.min(85, mastery + (reps >= 2 ? 14 : 18));
+    mastery = Math.min(90, mastery + Math.max(10, Math.round(goodStep * 0.55)));
   } else if (rating === 3) {
-    mastery = Math.min(100, mastery + (reps >= 2 ? 28 : 35));
+    mastery = Math.min(100, mastery + goodStep);
   } else {
-    mastery = Math.min(100, mastery + 45);
+    mastery = Math.min(100, mastery + Math.round(goodStep * 1.45));
   }
 
   return {
@@ -112,6 +241,56 @@ export function computeSm2Next(
     bookmarked: prev.bookmarked ?? false,
     user_note: prev.user_note ?? null,
   };
+}
+
+/**
+ * Promotes an item directly to Mastered (100%) after passing a Duolingo-style Mastery Challenge.
+ */
+export function computeMasteredProgress(
+  existing: StudyProgress | undefined,
+  itemId: string,
+  itemType: 'flashcard' | 'question',
+  nowDate = new Date()
+): StudyProgress {
+  const prev = existing ?? createEmptyProgress(itemId, itemType);
+  const nowIso = nowDate.toISOString();
+  const interval = Math.max(7, prev.interval_days || 7);
+  const nextMs = nowDate.getTime() + interval * 24 * 60 * 60 * 1000;
+  return {
+    item_id: itemId,
+    item_type: itemType,
+    ease_factor: Math.max(DEFAULT_EASE, prev.ease_factor || DEFAULT_EASE),
+    interval_days: interval,
+    repetitions: Math.max(3, (prev.repetitions || 0) + 1),
+    lapses: prev.lapses || 0,
+    mastery_score: 100,
+    times_seen: Math.max(1, prev.times_seen || 0),
+    times_correct: Math.max(1, prev.times_correct || 0),
+    last_reviewed_at: nowIso,
+    next_review_at: new Date(nextMs).toISOString(),
+    bookmarked: prev.bookmarked ?? false,
+    user_note: prev.user_note ?? null,
+  };
+}
+
+/**
+ * Promotes every question and flashcard in the given lessons to Mastered (100%).
+ */
+export function buildMasteryPromotionBatch(
+  lessons: StudyLesson[],
+  progressMap: Record<string, StudyProgress>,
+  nowDate = new Date()
+): Record<string, StudyProgress> {
+  const updates: Record<string, StudyProgress> = {};
+  for (const lesson of lessons) {
+    for (const q of lesson.questions || []) {
+      updates[q.id] = computeMasteredProgress(progressMap[q.id], q.id, 'question', nowDate);
+    }
+    for (const fc of lesson.flashcards || []) {
+      updates[fc.id] = computeMasteredProgress(progressMap[fc.id], fc.id, 'flashcard', nowDate);
+    }
+  }
+  return updates;
 }
 
 /**
@@ -210,29 +389,53 @@ export function getLessonMastery(
   progressMap: Record<string, StudyProgress>,
   nowMs = Date.now()
 ): MasteryStats {
-  const ids = [
-    ...lesson.flashcards.map((c) => c.id),
-    ...lesson.questions.map((q) => q.id),
-  ];
-  if (ids.length === 0) {
+  const fcIds = lesson.flashcards.map((c) => c.id);
+  const qIds = lesson.questions.map((q) => q.id);
+  const totalItems = fcIds.length + qIds.length;
+  if (totalItems === 0) {
     return { totalItems: 0, startedItems: 0, dueItems: 0, masteryPct: 0, tier: 'unstarted' };
   }
-  let sum = 0;
+
+  let fcSum = 0;
+  let qSum = 0;
   let started = 0;
   let due = 0;
-  for (const id of ids) {
+
+  for (const id of fcIds) {
     const p = progressMap[id];
     if (p && p.times_seen > 0) {
       started += 1;
-      sum += p.mastery_score;
+      fcSum += p.mastery_score;
       if (isItemDue(p, nowMs)) due += 1;
     } else {
       due += 1;
     }
   }
-  const masteryPct = Math.round(sum / ids.length);
+  for (const id of qIds) {
+    const p = progressMap[id];
+    if (p && p.times_seen > 0) {
+      started += 1;
+      qSum += p.mastery_score;
+      if (isItemDue(p, nowMs)) due += 1;
+    } else {
+      due += 1;
+    }
+  }
+
+  // Track mastery independently for questions vs flashcards so completing quizzes
+  // is not held back by untouched flashcards (and vice versa).
+  const combinedPct = Math.round((fcSum + qSum) / totalItems);
+  const qPct = qIds.length > 0 ? Math.round(qSum / qIds.length) : 0;
+  const fcPct = fcIds.length > 0 ? Math.round(fcSum / fcIds.length) : 0;
+  const masteryPct =
+    qIds.length > 0 && fcIds.length > 0
+      ? Math.max(qPct, fcPct, combinedPct)
+      : qIds.length > 0
+        ? qPct
+        : fcPct;
+
   return {
-    totalItems: ids.length,
+    totalItems,
     startedItems: started,
     dueItems: due,
     masteryPct,

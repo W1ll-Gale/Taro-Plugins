@@ -7,6 +7,7 @@ import type {
   StudyFlashcard,
   StudyGlossaryTerm,
   StudyLesson,
+  StudyMasteryConfig,
   StudyModule,
   StudyProfile,
   StudyProgress,
@@ -41,6 +42,7 @@ export interface StoredModuleMeta {
   code?: string;
   description?: string;
   color: string;
+  mastery?: StudyMasteryConfig;
   updatedAt: string;
 }
 
@@ -109,6 +111,7 @@ export function parseModuleFromDocData(
             subtitle: typeof rawL.subtitle === 'string' ? rawL.subtitle : undefined,
             summary_md: typeof rawL.summary_md === 'string' ? rawL.summary_md : undefined,
             glossary: Array.isArray(rawL.glossary) ? rawL.glossary : undefined,
+            mastery_reps: typeof rawL.mastery_reps === 'number' ? rawL.mastery_reps : undefined,
             position: typeof rawL.position === 'number' ? rawL.position : lIdx,
             flashcards: Array.isArray(rawL.flashcards) ? (rawL.flashcards as StudyFlashcard[]) : [],
             questions: Array.isArray(rawL.questions) ? (rawL.questions as StudyQuestion[]) : [],
@@ -137,6 +140,7 @@ export function parseModuleFromDocData(
     code: typeof meta.code === 'string' && meta.code.trim() ? meta.code.trim() : undefined,
     description: typeof meta.description === 'string' && meta.description.trim() ? meta.description.trim() : undefined,
     color: typeof meta.color === 'string' && meta.color.trim() ? meta.color.trim() : STUDY_COLOR_PALETTE[0],
+    mastery: meta.mastery && typeof meta.mastery === 'object' ? meta.mastery : undefined,
     units,
     updatedAt: typeof meta.updatedAt === 'string' ? meta.updatedAt : undefined,
   };
@@ -159,6 +163,7 @@ export function buildModuleDocPatch(
       code: mod.code || undefined,
       description: mod.description || undefined,
       color: mod.color || STUDY_COLOR_PALETTE[0],
+      mastery: mod.mastery || undefined,
       updatedAt: nowIso,
     } satisfies StoredModuleMeta,
     units: mod.units.map((u, uIdx) => ({
@@ -288,6 +293,7 @@ export function mergeImportBundleIntoModule(
           type: q.type,
           payload: q.payload,
           difficulty: q.difficulty,
+          mastery_reps: q.mastery_reps,
           tags: q.tags,
           position: idx,
         };
@@ -301,6 +307,7 @@ export function mergeImportBundleIntoModule(
         subtitle: impLesson.subtitle,
         summary_md: impLesson.summary_md,
         glossary: impLesson.glossary,
+        mastery_reps: impLesson.mastery_reps ?? lesson?.mastery_reps,
         position: lesson ? lesson.position : unit.lessons.length,
         flashcards: mergedCards,
         questions: mergedQs,
@@ -324,6 +331,7 @@ export function mergeImportBundleIntoModule(
     code: updateMeta ? bundle.module.code : existing.code || bundle.module.code,
     description: updateMeta ? bundle.module.description : existing.description || bundle.module.description,
     color: updateMeta ? bundle.module.color : existing.color,
+    mastery: bundle.module.mastery ?? (updateMeta ? undefined : existing.mastery),
     units: nextUnits.map((u, idx) => ({ ...u, position: idx })),
     updatedAt: new Date().toISOString(),
   };

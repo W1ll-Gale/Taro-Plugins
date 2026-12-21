@@ -38,6 +38,7 @@ import {
   isItemDue,
   isItemMistake,
   prioritizeItems,
+  resolveMasteryConfig,
 } from './srs';
 import {
   claimQuestAndSave,
@@ -81,6 +82,7 @@ type SubView =
       order?: 'smart' | 'random';
       filter?: 'all' | 'due' | 'weak' | 'starred';
       limit?: number;
+      masteryChallenge?: boolean;
     }
   | {
       kind: 'flashcards';
@@ -604,7 +606,9 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
     glossary: StudyGlossaryTerm[]
   ): string => {
     const lStats = getLessonMastery(lesson, progressMap);
+    const masteryCfg = resolveMasteryConfig(mod.mastery);
     const playableQs = lesson.questions.length > 0 || lesson.flashcards.length >= 2;
+    const canMasteryTest = masteryCfg.allowMasteryChallenge && lStats.tier !== 'crowned' && playableQs;
     const hasCheat = Boolean(lesson.summary_md?.trim());
     const showCheat = cheatSheetLessonId === lesson.id;
 
@@ -636,6 +640,15 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
           <button type="button" class="study-card-act-btn is-cards" data-les-cards="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}" ${lesson.flashcards.length === 0 ? 'disabled' : ''}>Flashcards</button>
           <button type="button" class="study-card-act-btn is-quiz" style="--unit-accent:${escapeHtml(unitColor)}" data-les-quest="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}" ${playableQs ? '' : 'disabled'}>Quiz</button>
         </div>
+        ${
+          canMasteryTest
+            ? `<button type="button" class="study-mastery-challenge-btn${lStats.masteryPct >= 40 ? ' is-ready' : ''}" data-les-mastery="${escapeHtml(unitId)}|${escapeHtml(lesson.id)}" title="Score ${masteryCfg.challengePassPct}%+ with no hints to jump straight to Mastered">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 18h20l-2-11-5 5-3-7-3 7-5-5-2 11z"/></svg>
+                <span>${lStats.masteryPct >= 40 ? 'Mastery Test · Crown this lesson' : 'Test out · Jump to Mastered'}</span>
+                <span class="study-mastery-pass-tag">${masteryCfg.challengePassPct}%+</span>
+              </button>`
+            : ''
+        }
         ${
           hasCheat
             ? `<button type="button" class="study-cheat-toggle" data-toggle-cheat="${escapeHtml(lesson.id)}">
@@ -903,6 +916,13 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
                       <div class="study-banner-actions">
                         <button type="button" class="study-banner-btn" data-unit-guide="${escapeHtml(unit.id)}" ${unit.lessons.length === 0 ? 'disabled' : ''}>Notes</button>
                         <button type="button" class="study-banner-btn" data-unit-quest="${escapeHtml(unit.id)}" ${uStats.totalItems === 0 ? 'disabled' : ''}>Practice</button>
+                        ${
+                          resolveMasteryConfig(mod.mastery).allowMasteryChallenge &&
+                          uStats.tier !== 'crowned' &&
+                          uStats.totalItems > 0
+                            ? `<button type="button" class="study-banner-btn" data-unit-mastery="${escapeHtml(unit.id)}" title="Take a Mastery Test to crown this whole unit">Master</button>`
+                            : ''
+                        }
                         ${canEdit ? `<button type="button" class="study-banner-btn" data-add-lesson="${escapeHtml(unit.id)}">+ Lesson</button>` : ''}
                         ${canEdit ? `<button type="button" class="study-banner-btn" data-start-unit-edit="${escapeHtml(unit.id)}" title="Rename unit">Edit</button>` : ''}
                         ${canEdit ? `<button type="button" class="study-banner-btn is-danger" data-del-unit="${escapeHtml(unit.id)}" title="Delete unit">Delete</button>` : ''}
@@ -972,6 +992,13 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
                                   <button type="button" class="taro-btn taro-btn-primary" data-les-quest="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" ${playableQs ? '' : 'disabled'}>Quest</button>
                                   <button type="button" class="taro-btn" data-les-cards="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" ${lesson.flashcards.length === 0 ? 'disabled' : ''}>Cards</button>
                                   <button type="button" class="taro-btn" data-les-guide="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}">Notes</button>
+                                  ${
+                                    resolveMasteryConfig(mod.mastery).allowMasteryChallenge &&
+                                    lStats.tier !== 'crowned' &&
+                                    playableQs
+                                      ? `<button type="button" class="taro-btn study-btn-mastery" data-les-mastery="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}" title="Take a Mastery Test to jump to Mastered">Mastery Test</button>`
+                                      : ''
+                                  }
                                   ${canEdit ? `<button type="button" class="taro-btn" data-les-edit="${escapeHtml(unit.id)}|${escapeHtml(lesson.id)}">Edit</button>` : ''}
                                 </div>
                               </div>`;
@@ -1197,6 +1224,21 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         render();
       });
     });
+    mount.querySelectorAll<HTMLButtonElement>('[data-unit-mastery]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const u = mod.units.find((x) => x.id === btn.dataset.unitMastery);
+        if (!u) return;
+        subView = {
+          kind: 'quest',
+          title: `${u.title} · Mastery Test`,
+          unitId: u.id,
+          filter: 'all',
+          limit: 15,
+          masteryChallenge: true,
+        };
+        render();
+      });
+    });
     mount.querySelectorAll<HTMLButtonElement>('[data-add-lesson]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const uId = btn.dataset.addLesson || '';
@@ -1313,6 +1355,23 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         render();
       });
     });
+    mount.querySelectorAll<HTMLButtonElement>('[data-les-mastery]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [uId, lId] = (btn.dataset.lesMastery || '').split('|');
+        const l = mod.units.find((u) => u.id === uId)?.lessons.find((x) => x.id === lId);
+        if (!l) return;
+        subView = {
+          kind: 'quest',
+          title: `${l.title} · Mastery Test`,
+          unitId: uId,
+          lessonId: lId,
+          filter: 'all',
+          limit: 12,
+          masteryChallenge: true,
+        };
+        render();
+      });
+    });
     mount.querySelectorAll<HTMLButtonElement>('[data-les-cards]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const [uId, lId] = (btn.dataset.lesCards || '').split('|');
@@ -1421,6 +1480,36 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         closeSubView();
         return;
       }
+      const masteryCfg = resolveMasteryConfig(mod.mastery);
+      let masteryChallengeOpt:
+        | { targetLessons: StudyLesson[]; passPct: number; label: string }
+        | undefined;
+      if (sv.masteryChallenge) {
+        const targetUnit = sv.unitId ? mod.units.find((u) => u.id === sv.unitId) : undefined;
+        const targetLesson = sv.lessonId
+          ? targetUnit?.lessons.find((l) => l.id === sv.lessonId)
+          : undefined;
+        const targetLessons = targetLesson
+          ? [targetLesson]
+          : targetUnit
+            ? targetUnit.lessons
+            : [];
+        if (targetLessons.length > 0) {
+          masteryChallengeOpt = {
+            targetLessons,
+            passPct: masteryCfg.challengePassPct,
+            label: targetLesson ? targetLesson.title : targetUnit?.title || mod.title,
+          };
+        }
+      }
+      const currentLesson =
+        !sv.masteryChallenge && sv.lessonId && sv.unitId
+          ? mod.units.find((u) => u.id === sv.unitId)?.lessons.find((l) => l.id === sv.lessonId)
+          : undefined;
+      const canOfferChallengeHint =
+        Boolean(currentLesson) &&
+        masteryCfg.allowMasteryChallenge &&
+        getLessonMastery(currentLesson!, progressMap).tier !== 'crowned';
       const nextLesson = findNextSuggestedLesson(sv.lessonId);
       cleanupSubView = renderQuestSession(root, {
         title: sv.title,
@@ -1430,6 +1519,24 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         lessonNotesById: collectLessonNotesMap(mod),
         mod,
         profileBefore: { ...profile },
+        masteryChallenge: masteryChallengeOpt,
+        masteryChallengeHint: canOfferChallengeHint && currentLesson && sv.unitId
+          ? {
+              label: `Mastery Test (${masteryCfg.challengePassPct}%+ to crown)`,
+              onLaunch: () => {
+                subView = {
+                  kind: 'quest',
+                  title: `${currentLesson.title} · Mastery Test`,
+                  unitId: sv.unitId,
+                  lessonId: currentLesson.id,
+                  filter: 'all',
+                  limit: 12,
+                  masteryChallenge: true,
+                };
+                render();
+              },
+            }
+          : undefined,
         nextLessonHint: nextLesson
           ? {
               label: `Next: ${nextLesson.lesson.title}`,
@@ -1595,6 +1702,7 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
         allQuestions: questions,
         progressMap,
         glossary,
+        mod,
         callbacks: {
           onRecordReview: recordReview,
           onUpdateItemMeta: updateItemMeta,

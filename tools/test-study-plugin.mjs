@@ -211,16 +211,30 @@ try {
   assert.ok(builtSize < 1_800_000, `built bundle should stay well under 2 MB (got ${builtSize} bytes)`);
   console.log('  ok  manifest permissions (zero-network), passive SVG icon, sandbox-safe markup, bundle size');
 
-  // 2. SM-2 spaced repetition & "That was a guess"
+  // 2. SM-2 spaced repetition, authorable mastery pacing, difficulty scaling, & "That was a guess"
   const now = new Date('2026-06-01T12:00:00Z');
   const pGood1 = mod.computeSm2Next(undefined, 'q1', 'question', 3, now);
   assert.equal(pGood1.interval_days, 1);
   assert.equal(pGood1.repetitions, 1);
-  assert.equal(pGood1.mastery_score, 35);
+  assert.equal(pGood1.mastery_score, 48);
 
   const pGood2 = mod.computeSm2Next(pGood1, 'q1', 'question', 3, now);
   assert.equal(pGood2.interval_days, 4);
   assert.equal(pGood2.repetitions, 2);
+  assert.equal(pGood2.mastery_score, 96, 'two clean balanced answers should reach crowned mastery (>=90%)');
+
+  // Difficulty & pace scaling
+  const pEasy = mod.computeSm2Next(undefined, 'q-easy', 'question', 3, now, { difficulty: 'easy', pace: 'balanced' });
+  const pHard = mod.computeSm2Next(undefined, 'q-hard', 'question', 3, now, { difficulty: 'hard', pace: 'balanced' });
+  assert.ok(pEasy.mastery_score > pGood1.mastery_score, 'easy questions should master faster than medium');
+  assert.ok(pHard.mastery_score < pGood1.mastery_score, 'hard questions should master slower than medium');
+  assert.ok(mod.getDifficultyXpMultiplier('hard') > mod.getDifficultyXpMultiplier('medium'), 'hard questions award bonus XP');
+
+  const pFast = mod.computeSm2Next(undefined, 'q-fast', 'question', 3, now, { difficulty: 'easy', pace: 'fast' });
+  assert.equal(pFast.mastery_score, 100, 'fast easy question should master in 1 clean answer');
+
+  const pExplicit = mod.computeSm2Next(undefined, 'q-exp', 'question', 3, now, { repsToMaster: 5, explicitReps: true });
+  assert.equal(pExplicit.mastery_score, 20, 'explicit repsToMaster=5 should grant +20 per clean answer');
 
   const pAgain = mod.computeSm2Next(pGood2, 'q1', 'question', 1, now);
   assert.equal(pAgain.repetitions, 0);
@@ -237,7 +251,7 @@ try {
   assert.equal(mod.formatIntervalPreview(undefined, 2), '12h');
   assert.equal(mod.formatIntervalPreview(undefined, 3), '1d');
   assert.equal(mod.formatIntervalPreview(undefined, 4), '3d');
-  console.log('  ok  SM-2 scheduling, lapses, interval previews, and guess handling');
+  console.log('  ok  SM-2 scheduling, mastery pacing, difficulty scaling, lapses, interval previews, and guess handling');
 
   // 3. Profile streaks, freezes, daily quests, and heatmap
   let prof = mod.defaultStudyProfile(50);
@@ -438,6 +452,71 @@ try {
   assert.equal(env.userStorage.get(mod.progressStorageKey(modAItem.id))[qFromA.id].interval_days, 1);
   assert.equal(env.userStorage.get(mod.progressStorageKey(modBItem.id))[qFromB.id].interval_days, 3);
   console.log('  ok  chunked lesson storage, tombstones, per-user progress, downloadFile, commands, and cross-module due review');
+
+  // 10. Independent track lesson mastery, Mastery Challenge promotion, and authored mastery config round-trip
+  const testLesson = merged2.units[0].lessons[0];
+  const quizOnlyProg = {};
+  for (const q of testLesson.questions) {
+    quizOnlyProg[q.id] = mod.computeMasteredProgress(undefined, q.id, 'question', now);
+  }
+  const quizOnlyStats = mod.getLessonMastery(testLesson, quizOnlyProg, now.getTime());
+  assert.equal(quizOnlyStats.masteryPct, 100, 'mastering all questions should reach 100% even with untouched flashcards');
+  assert.equal(quizOnlyStats.tier, 'crowned');
+
+  const promotedBatch = mod.buildMasteryPromotionBatch([testLesson], {}, now);
+  const promotedStats = mod.getLessonMastery(testLesson, promotedBatch, now.getTime());
+  assert.equal(promotedStats.masteryPct, 100);
+  assert.equal(promotedStats.tier, 'crowned');
+  assert.equal(promotedBatch[testLesson.flashcards[0].id].mastery_score, 100);
+  assert.equal(promotedBatch[testLesson.questions[0].id].mastery_score, 100);
+
+  const authoredJson = JSON.stringify({
+    schema_version: 1,
+    module: {
+      slug: 'authored-mastery',
+      title: 'Authored Mastery',
+      mastery: { pace: 'fast', reps_to_master: 2, allow_mastery_challenge: true, challenge_pass_pct: 80 },
+      units: [
+        {
+          slug: 'u1',
+          title: 'Unit 1',
+          lessons: [
+            {
+              slug: 'l1',
+              title: 'Lesson 1',
+              mastery_reps: 3,
+              flashcards: [],
+              questions: [
+                {
+                  slug: 'q1',
+                  type: 'true_false',
+                  difficulty: 'hard',
+                  mastery_reps: 4,
+                  prompt: 'Hard question?',
+                  correct: true,
+                  explanation: 'Yes.',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  });
+  const authoredVal = mod.parseAndValidateStudyImport(authoredJson);
+  assert.equal(authoredVal.ok, true);
+  assert.equal(authoredVal.bundle.module.mastery.pace, 'fast');
+  assert.equal(authoredVal.bundle.module.mastery.challenge_pass_pct, 80);
+  assert.equal(authoredVal.bundle.units[0].lessons[0].mastery_reps, 3);
+  assert.equal(authoredVal.bundle.units[0].lessons[0].questions[0].mastery_reps, 4);
+
+  const authoredMod = mod.mergeImportBundleIntoModule(mod.createEmptyModule('m-auth', 'Auth'), authoredVal.bundle, 'replace');
+  const reExported = mod.parseAndValidateStudyImport(mod.exportModuleToJson(authoredMod));
+  assert.equal(reExported.ok, true);
+  assert.equal(reExported.bundle.module.mastery.pace, 'fast');
+  assert.equal(reExported.bundle.units[0].lessons[0].mastery_reps, 3);
+  assert.equal(reExported.bundle.units[0].lessons[0].questions[0].mastery_reps, 4);
+  console.log('  ok  independent track mastery, Mastery Challenge promotion, and authored mastery config round-trip');
 
   console.log('All Study plugin tests passed!');
 } finally {

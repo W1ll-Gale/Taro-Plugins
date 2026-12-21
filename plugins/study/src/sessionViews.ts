@@ -10,6 +10,7 @@ import type {
   ReviewRating,
   SpotBugPayload,
   StudyGlossaryTerm,
+  StudyLesson,
   StudyModule,
   StudyProfile,
   StudyProgress,
@@ -40,13 +41,17 @@ import {
   TIER_LABELS,
 } from './juice';
 import {
+  buildMasteryPromotionBatch,
   computeGuessNext,
   computeLevelFromXp,
   computeSm2Next,
   createEmptyProgress,
   formatIntervalPreview,
   getComboMultiplier,
+  getDifficultyXpMultiplier,
   getReviewValue,
+  resolveFlashcardMasteryOptions,
+  resolveQuestionMasteryOptions,
 } from './srs';
 
 export interface LessonNotesEntry {
@@ -550,16 +555,31 @@ export function renderQuestSession(
     mod?: StudyModule;
     profileBefore?: StudyProfile;
     nextLessonHint?: { label: string; onLaunch: () => void };
+    masteryChallenge?: { targetLessons: StudyLesson[]; passPct: number; label: string };
+    masteryChallengeHint?: { label: string; onLaunch: () => void };
     callbacks: SessionSaveCallbacks;
   }
 ): () => void {
-  const { title, progressMap, glossary, lessonNotesById, mod, profileBefore, nextLessonHint, callbacks } = opts;
+  const {
+    title,
+    progressMap,
+    glossary,
+    lessonNotesById,
+    mod,
+    profileBefore,
+    nextLessonHint,
+    masteryChallenge,
+    masteryChallengeHint,
+    callbacks,
+  } = opts;
   let activeQuestions: EnrichedQuestion[] = [...opts.questions];
   let startSnapshot: Record<string, StudyProgress | undefined> = {};
   for (const q of activeQuestions) startSnapshot[q.id] = progressMap[q.id];
   const tiersBefore = snapshotLessonTiers(
     mod,
-    activeQuestions.map((q) => q.lesson_id),
+    masteryChallenge
+      ? masteryChallenge.targetLessons.map((l) => l.id)
+      : activeQuestions.map((q) => q.lesson_id),
     progressMap
   );
 
@@ -578,6 +598,7 @@ export function renderQuestSession(
   let lastEarnedXp = 0;
   let justShined = false;
   let finished = false;
+  let challengePassed = false;
   let progressUpdates: Record<string, StudyProgress> = {};
   let missedQuestions: EnrichedQuestion[] = [];
   let lessonStats: Record<string, { lessonId: string; lessonTitle: string; unitTitle: string; correct: number; total: number }> = {};
@@ -617,7 +638,21 @@ export function renderQuestSession(
   const advance = async () => {
     if (idx + 1 >= activeQuestions.length) {
       finished = true;
+      const accuracy = activeQuestions.length > 0 ? Math.round((correctCount / activeQuestions.length) * 100) : 0;
       const perfect = correctCount === activeQuestions.length && activeQuestions.length > 0;
+
+      if (masteryChallenge) {
+        challengePassed = accuracy >= masteryChallenge.passPct && activeQuestions.length > 0;
+        if (challengePassed) {
+          const promoted = buildMasteryPromotionBatch(
+            masteryChallenge.targetLessons,
+            { ...progressMap, ...progressUpdates }
+          );
+          progressUpdates = { ...progressUpdates, ...promoted };
+          totalXp += 40;
+        }
+      }
+
       await callbacks.onRecordReview({
         progressUpdates,
         xpEarned: totalXp,
@@ -630,7 +665,7 @@ export function renderQuestSession(
       tierUps = computeLessonTierUps(mod, tiersBefore, mergedAfter);
       const levelBefore = profileBefore ? computeLevelFromXp(profileBefore.xp_total).level : 0;
       const levelAfter = profileBefore ? computeLevelFromXp(profileBefore.xp_total + totalXp).level : 0;
-      if (levelAfter > levelBefore) {
+      if (challengePassed || levelAfter > levelBefore) {
         soundEngine.playLevelUp();
         celebrate.levelUp();
       } else {
@@ -667,7 +702,14 @@ export function renderQuestSession(
     const rating: ReviewRating = isCorrect ? (showHint ? 2 : 3) : 1;
 
     if (!q.synthesized) {
-      progressUpdates[q.id] = computeSm2Next(existing, q.id, 'question', rating);
+      progressUpdates[q.id] = computeSm2Next(
+        existing,
+        q.id,
+        'question',
+        rating,
+        new Date(),
+        resolveQuestionMasteryOptions(q, mod)
+      );
     }
 
     const ls = lessonStats[q.lesson_id] || {
@@ -687,7 +729,8 @@ export function renderQuestSession(
       correctCount += 1;
       const val = getReviewValue(startSnapshot[q.id]);
       const mult = getComboMultiplier(combo);
-      lastEarnedXp = Math.max(4, Math.round(10 * val.mult * mult));
+      const diffMult = getDifficultyXpMultiplier(q.difficulty);
+      lastEarnedXp = Math.max(4, Math.round(10 * val.mult * mult * diffMult));
       totalXp += lastEarnedXp;
       justShined = true;
       soundEngine.playCorrect(combo);
@@ -728,7 +771,7 @@ export function renderQuestSession(
     const q = activeQuestions[idx];
     if (!q) return;
 
-    if (e.key === 'n' || e.key === 'N') {
+    if (!masteryChallenge && (e.key === 'n' || e.key === 'N')) {
       const notes = lessonNotesById?.[q.lesson_id];
       if (notes && (notes.summary_md?.trim() || (notes.glossary?.length ?? 0) > 0)) {
         showNotes = !showNotes;
@@ -743,7 +786,7 @@ export function renderQuestSession(
       else if (checked) void advance();
       return;
     }
-    if (!checked && (e.key === 'h' || e.key === 'H') && (q.payload as any).hint) {
+    if (!masteryChallenge && !checked && (e.key === 'h' || e.key === 'H') && (q.payload as any).hint) {
       showHint = !showHint;
       render();
       return;
@@ -788,6 +831,13 @@ export function renderQuestSession(
       root.innerHTML = `
         <div class="study-session-shell">
           <div class="study-complete-card taro-card animate-pop-in">
+            ${
+              masteryChallenge
+                ? challengePassed
+                  ? `<div class="study-celebration-pill is-mastery">Mastery Test passed! ${escapeHtml(masteryChallenge.label)} is now Mastered (+40 XP)</div>`
+                  : `<div class="study-celebration-pill is-warn">Scored ${accuracy}% (need ${masteryChallenge.passPct}% to crown). Your progress was still saved.</div>`
+                : ''
+            }
             ${
               leveledUp
                 ? `<div class="study-celebration-pill is-level">Level up! You're now level ${levelAfter}</div>`
@@ -859,8 +909,13 @@ export function renderQuestSession(
             }
             <div class="study-row-end">
               ${
-                missedQuestions.length > 0
+                missedQuestions.length > 0 && !masteryChallenge
                   ? `<button type="button" class="taro-btn" data-retry-missed>Retry missed (${missedQuestions.length})</button>`
+                  : ''
+              }
+              ${
+                !masteryChallenge && masteryChallengeHint && !tierUps.some((u) => u.to === 'crowned')
+                  ? `<button type="button" class="taro-btn study-btn-mastery" data-launch-mastery-hint>${escapeHtml(masteryChallengeHint.label)}</button>`
                   : ''
               }
               ${
@@ -875,6 +930,7 @@ export function renderQuestSession(
       `;
       cancelCountUp = animateCountUp(root.querySelector<HTMLElement>('[data-xp-countup]'), totalXp);
       root.querySelector('[data-retry-missed]')?.addEventListener('click', () => startRetryMissed());
+      root.querySelector('[data-launch-mastery-hint]')?.addEventListener('click', () => masteryChallengeHint?.onLaunch());
       root.querySelector('[data-next-lesson]')?.addEventListener('click', () => nextLessonHint?.onLaunch());
       root.querySelector('[data-done]')?.addEventListener('click', () => callbacks.onClose());
       return;
@@ -885,7 +941,13 @@ export function renderQuestSession(
     const val = getReviewValue(startSnapshot[q.id]);
     const canCheck = isAnswerComplete(q, currentAnswer);
     const currentNotes = lessonNotesById?.[q.lesson_id];
-    const hasNotes = Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
+    const hasNotes = !masteryChallenge && Boolean(currentNotes && (currentNotes.summary_md?.trim() || (currentNotes.glossary?.length ?? 0) > 0));
+    const maxMistakes = masteryChallenge
+      ? Math.floor(activeQuestions.length * (1 - masteryChallenge.passPct / 100))
+      : 0;
+    const mistakesLeft = Math.max(0, maxMistakes - missedQuestions.length);
+    const diffLabel = q.difficulty === 'easy' ? 'Easy' : q.difficulty === 'hard' ? 'Hard' : 'Medium';
+    const diffClass = q.difficulty === 'easy' ? 'is-good' : q.difficulty === 'hard' ? 'is-warn' : '';
 
     root.innerHTML = `
       <div class="study-session-shell">
@@ -893,6 +955,13 @@ export function renderQuestSession(
           <button type="button" class="taro-btn" data-exit>Close</button>
           <div class="study-progress-track"><div class="study-progress-fill${justShined ? ' study-bar-shine' : ''}" style="width:${pct}%"></div></div>
           <div class="study-session-counters">
+            ${
+              masteryChallenge
+                ? `<span class="study-pill is-mastery-pill" title="Score at least ${masteryChallenge.passPct}% to master">Mastery Test · ${
+                    mistakesLeft === 0 ? 'No mistakes left' : `${mistakesLeft} mistake${mistakesLeft === 1 ? '' : 's'} left`
+                  }</span>`
+                : ''
+            }
             ${
               hasNotes
                 ? `<button type="button" class="taro-btn${showNotes ? ' taro-btn-primary' : ''}" data-toggle-notes title="Peek at lesson notes (N)">Notes</button>`
@@ -907,12 +976,13 @@ export function renderQuestSession(
         <div class="study-session-card taro-card">
           <div class="study-q-meta">
             <span class="study-badge">${escapeHtml(q.type.replace('_', ' '))}</span>
+            <span class="study-badge ${diffClass}">${diffLabel}</span>
             <span class="taro-muted">${escapeHtml(q.unitTitle)} / ${escapeHtml(q.lessonTitle)}</span>
-            ${val.label ? `<span class="study-badge is-warn">${escapeHtml(val.label)}</span>` : ''}
+            ${!masteryChallenge && val.label ? `<span class="study-badge is-warn">${escapeHtml(val.label)}</span>` : ''}
           </div>
           <div class="study-q-body"></div>
           ${
-            (q.payload as any).hint && !checked
+            !masteryChallenge && (q.payload as any).hint && !checked
               ? `<div class="study-hint-wrap">
                   <button type="button" class="study-ghost-btn" data-hint>${showHint ? 'Hide hint' : 'Show hint (H)'}</button>
                   ${showHint ? `<div class="study-hint-box">${renderRichHtml((q.payload as any).hint, { inline: true, glossary })}</div>` : ''}
@@ -1084,7 +1154,14 @@ export function renderFlashcardSession(
     const card = activeCards[idx];
     if (!card) return;
     const prev = progressUpdates[card.id] ?? progressMap[card.id];
-    progressUpdates[card.id] = computeSm2Next(prev, card.id, 'flashcard', rating);
+    progressUpdates[card.id] = computeSm2Next(
+      prev,
+      card.id,
+      'flashcard',
+      rating,
+      new Date(),
+      resolveFlashcardMasteryOptions(card.lesson_id, mod)
+    );
     const xp = rating === 1 ? 2 : rating === 2 ? 6 : rating === 3 ? 10 : 12;
     totalXp += xp;
 
@@ -1481,10 +1558,11 @@ export function renderMockExamSession(
     allQuestions: EnrichedQuestion[];
     progressMap: Record<string, StudyProgress>;
     glossary: StudyGlossaryTerm[];
+    mod?: StudyModule;
     callbacks: SessionSaveCallbacks;
   }
 ): () => void {
-  const { taro, title, allQuestions, progressMap, glossary, callbacks } = opts;
+  const { taro, title, allQuestions, progressMap, glossary, mod, callbacks } = opts;
   let phase: 'setup' | 'running' | 'results' = 'setup';
   let desiredCount = Math.min(15, allQuestions.length);
   let desiredMinutes = Math.max(5, Math.min(60, Math.round(desiredCount * 1.2)));
@@ -1516,7 +1594,9 @@ export function renderMockExamSession(
         prev,
         row.question.id,
         'question',
-        row.correct ? 3 : 1
+        row.correct ? 3 : 1,
+        new Date(),
+        resolveQuestionMasteryOptions(row.question, mod)
       );
     }
 

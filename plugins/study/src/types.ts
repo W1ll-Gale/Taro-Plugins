@@ -8,8 +8,20 @@ export type QuestionType =
   | 'spot_bug';
 
 export type QuestionDifficulty = 'easy' | 'medium' | 'hard';
+export type MasteryPace = 'fast' | 'balanced' | 'thorough';
 export type ReviewRating = 1 | 2 | 3 | 4;
 export type MasteryTier = 'unstarted' | 'bronze' | 'silver' | 'gold' | 'crowned';
+
+export interface StudyMasteryConfig {
+  /** Overall pacing preset: 'fast' (~1-2 right), 'balanced' (~2-3 right), 'thorough' (~3-4 right). */
+  pace?: MasteryPace;
+  /** Optional explicit number of clean correct answers to master a standard item (1-6). */
+  reps_to_master?: number;
+  /** Whether Duolingo-style Mastery Challenge (test out to jump to Mastered) is enabled. Defaults to true. */
+  allow_mastery_challenge?: boolean;
+  /** Accuracy % required to pass a Mastery Challenge (60-100, default 85). */
+  challenge_pass_pct?: number;
+}
 
 export interface McqPayload {
   prompt: string;
@@ -108,6 +120,8 @@ export interface StudyQuestion {
   type: QuestionType;
   payload: StudyQuestionPayload;
   difficulty: QuestionDifficulty;
+  /** Optional author override: clean correct answers needed to master this specific question (1-6). */
+  mastery_reps?: number;
   tags: string[];
   position: number;
   synthesized?: boolean;
@@ -121,6 +135,8 @@ export interface StudyLesson {
   subtitle?: string;
   summary_md?: string;
   glossary?: StudyGlossaryTerm[];
+  /** Optional author override: clean correct answers needed to master items in this lesson (1-6). */
+  mastery_reps?: number;
   position: number;
   flashcards: StudyFlashcard[];
   questions: StudyQuestion[];
@@ -143,6 +159,7 @@ export interface StudyModule {
   code?: string;
   description?: string;
   color: string;
+  mastery?: StudyMasteryConfig;
   units: StudyUnit[];
   updatedAt?: string;
 }
@@ -191,6 +208,7 @@ export interface NormalizedImportLesson {
   subtitle?: string;
   summary_md?: string;
   glossary?: StudyGlossaryTerm[];
+  mastery_reps?: number;
   position: number;
   flashcards: Array<{
     slug: string;
@@ -205,6 +223,7 @@ export interface NormalizedImportLesson {
     type: QuestionType;
     payload: StudyQuestionPayload;
     difficulty: QuestionDifficulty;
+    mastery_reps?: number;
     tags: string[];
     position: number;
   }>;
@@ -226,6 +245,7 @@ export interface NormalizedImportBundle {
     code?: string;
     description?: string;
     color: string;
+    mastery?: StudyMasteryConfig;
   };
   units: NormalizedImportUnit[];
 }
