@@ -3147,6 +3147,58 @@
     vulkan_barrier: "Vulkan Barrier",
     graph_traverse: "Graph Traversal"
   };
+  var QUESTION_TYPE_GROUPS = [
+    {
+      id: "recall",
+      label: "Choice & Recall",
+      types: [
+        { id: "mcq", label: "Multiple Choice" },
+        { id: "multi_mcq", label: "Multi-Select (All that apply)" },
+        { id: "true_false", label: "True / False" },
+        { id: "short_answer", label: "Short Answer (Typed)" },
+        { id: "cloze", label: "Cloze (Fill in the blank)" }
+      ]
+    },
+    {
+      id: "structure",
+      label: "Matching, Ordering & Maths",
+      types: [
+        { id: "match_pairs", label: "Match Pairs" },
+        { id: "order_steps", label: "Order Steps" },
+        { id: "classify", label: "Classify into Buckets" },
+        { id: "numeric", label: "Numeric (Tolerance & unit)" }
+      ]
+    },
+    {
+      id: "code_read",
+      label: "Code Reading & Debugging",
+      types: [
+        { id: "predict_output", label: "Predict Output" },
+        { id: "spot_bug", label: "Spot the Bug" },
+        { id: "code_review", label: "Code Review (Git Diff)" },
+        { id: "trace_table", label: "Trace Table" }
+      ]
+    },
+    {
+      id: "code_write",
+      label: "Code Writing & Algorithms",
+      types: [
+        { id: "parsons", label: "Parsons Code (Order + Indent)" },
+        { id: "code_cloze", label: "Code Cloze (Inline blanks)" },
+        { id: "kata", label: "Code Kata (Write from scratch)" },
+        { id: "complexity", label: "Big-O Complexity" },
+        { id: "graph_traverse", label: "Graph Traversal (SVG)" }
+      ]
+    },
+    {
+      id: "systems",
+      label: "Systems & Graphics",
+      types: [
+        { id: "bit_builder", label: "Bit Builder (Toggle bits)" },
+        { id: "vulkan_barrier", label: "Vulkan Barrier (Sync)" }
+      ]
+    }
+  ];
   function shuffle(arr) {
     const copy = [...arr];
     for (let i2 = copy.length - 1; i2 > 0; i2--) {
@@ -37188,30 +37240,72 @@ DOUBLE:
     let jsCode = JS_CHALLENGES[0].starter;
     let jsResults = null;
     let jsLogs = [];
+    const LAB_GROUPS = [
+      {
+        id: "code",
+        label: "Code & Web",
+        labs: [
+          { id: "js", label: "JS / TS" },
+          { id: "htmlcss", label: "HTML / CSS" },
+          { id: "sql", label: "SQL" },
+          { id: "regex", label: "Regex" },
+          { id: "git", label: "Git DAG" }
+        ]
+      },
+      {
+        id: "systems",
+        label: "Systems & Memory",
+        labs: [
+          { id: "bits", label: "Bits & IEEE 754" },
+          { id: "layout", label: "Memory & std140" },
+          { id: "memory", label: "Stack & Heap" },
+          { id: "cache", label: "L1 Cache" },
+          { id: "concurrency", label: "Threads" },
+          { id: "asm", label: "Assembly CPU" }
+        ]
+      },
+      {
+        id: "graphics",
+        label: "3D Graphics & Shaders",
+        labs: [
+          { id: "shader", label: "GLSL Shader" },
+          { id: "graphics", label: "3D & Pipeline" },
+          { id: "vulkan", label: "Vulkan Sync" }
+        ]
+      },
+      {
+        id: "ref",
+        label: "Quick Reference",
+        labs: [{ id: "ref", label: "STL / C# / Shaders" }]
+      }
+    ];
     const render3 = () => {
       stopShaderPlaygroundLoop();
+      const curGroup = LAB_GROUPS.find((g2) => g2.labs.some((l) => l.id === activeLab)) || LAB_GROUPS[0];
       container.innerHTML = `
       <div class="study-labs-shell">
-        <div class="study-tabs" style="margin-bottom:12px">
-          <button type="button" class="study-tab${activeLab === "bits" ? " is-active" : ""}" data-lab="bits">Bits &amp; IEEE 754</button>
-          <button type="button" class="study-tab${activeLab === "layout" ? " is-active" : ""}" data-lab="layout">Memory &amp; std140</button>
-          <button type="button" class="study-tab${activeLab === "graphics" ? " is-active" : ""}" data-lab="graphics">3D &amp; Pipeline</button>
-          <button type="button" class="study-tab${activeLab === "shader" ? " is-active" : ""}" data-lab="shader">GLSL Shader</button>
-          <button type="button" class="study-tab${activeLab === "vulkan" ? " is-active" : ""}" data-lab="vulkan">Vulkan Sync</button>
-          <button type="button" class="study-tab${activeLab === "cache" ? " is-active" : ""}" data-lab="cache">L1 Cache</button>
-          <button type="button" class="study-tab${activeLab === "memory" ? " is-active" : ""}" data-lab="memory">Stack &amp; Heap</button>
-          <button type="button" class="study-tab${activeLab === "concurrency" ? " is-active" : ""}" data-lab="concurrency">Threads</button>
-          <button type="button" class="study-tab${activeLab === "htmlcss" ? " is-active" : ""}" data-lab="htmlcss">HTML/CSS</button>
-          <button type="button" class="study-tab${activeLab === "sql" ? " is-active" : ""}" data-lab="sql">SQL</button>
-          <button type="button" class="study-tab${activeLab === "asm" ? " is-active" : ""}" data-lab="asm">Assembly</button>
-          <button type="button" class="study-tab${activeLab === "git" ? " is-active" : ""}" data-lab="git">Git</button>
-          <button type="button" class="study-tab${activeLab === "regex" ? " is-active" : ""}" data-lab="regex">Regex</button>
-          <button type="button" class="study-tab${activeLab === "js" ? " is-active" : ""}" data-lab="js">JS / TS</button>
-          <button type="button" class="study-tab${activeLab === "ref" ? " is-active" : ""}" data-lab="ref">Reference</button>
+        <div class="study-tabs" style="margin-bottom:8px">
+          ${LAB_GROUPS.map(
+        (g2) => `<button type="button" class="study-tab${g2.id === curGroup.id ? " is-active" : ""}" data-lab-group="${g2.id}">${escapeHtml(g2.label)}</button>`
+      ).join("")}
         </div>
+        ${curGroup.labs.length > 1 ? `<div class="study-pill-row" style="margin-bottom:12px">
+                ${curGroup.labs.map(
+        (l) => `<button type="button" class="study-filter-pill${activeLab === l.id ? " is-active" : ""}" data-lab="${l.id}">${escapeHtml(l.label)}</button>`
+      ).join("")}
+              </div>` : ""}
         <div data-lab-body></div>
       </div>
     `;
+      container.querySelectorAll("[data-lab-group]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const g2 = LAB_GROUPS.find((x) => x.id === btn.dataset.labGroup);
+          if (g2 && g2.labs[0]) {
+            activeLab = g2.labs[0].id;
+            render3();
+          }
+        });
+      });
       container.querySelectorAll("[data-lab]").forEach((btn) => {
         btn.addEventListener("click", () => {
           activeLab = btn.dataset.lab;
@@ -39133,30 +39227,6 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
           }
           const ql = qSearch.trim().toLowerCase();
           const visibleQs = draft.questions.map((q, i2) => ({ q, i: i2 })).filter(({ q }) => !ql || `${q.type} ${q.difficulty} ${q.payload.prompt}`.toLowerCase().includes(ql));
-          const coreTypes = [
-            { id: "mcq", label: "Multiple Choice" },
-            { id: "multi_mcq", label: "Multi-Select (All that apply)" },
-            { id: "true_false", label: "True / False" },
-            { id: "cloze", label: "Cloze (Fill in the blank)" },
-            { id: "short_answer", label: "Short Answer (Typed)" },
-            { id: "numeric", label: "Numeric (With tolerance & unit)" },
-            { id: "match_pairs", label: "Match Pairs" },
-            { id: "order_steps", label: "Order Steps" },
-            { id: "classify", label: "Classify into Buckets" }
-          ];
-          const codingTypes = [
-            { id: "predict_output", label: "Predict Output (Code)" },
-            { id: "spot_bug", label: "Spot the Bug (Code)" },
-            { id: "parsons", label: "Parsons Code (Order + Indent)" },
-            { id: "trace_table", label: "Trace Table (Code Execution)" },
-            { id: "code_review", label: "Code Review (Git Diff)" },
-            { id: "complexity", label: "Big-O Complexity" },
-            { id: "bit_builder", label: "Bit Builder (Toggle Bits)" },
-            { id: "code_cloze", label: "Code Cloze (Inline Code Blanks)" },
-            { id: "kata", label: "Code Kata (Write from Scratch)" },
-            { id: "vulkan_barrier", label: "Vulkan Barrier (Sync)" },
-            { id: "graph_traverse", label: "Graph Traversal (SVG)" }
-          ];
           body.innerHTML = `
           <div class="study-q-split">
             <aside class="study-q-sidebar">
@@ -39227,12 +39297,11 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
             <label class="study-field">
               <span>Question type</span>
               <select class="taro-input" data-q-type>
-                <optgroup label="Core (Any Subject)">
-                  ${coreTypes.map((t) => `<option value="${t.id}" ${qDraftType === t.id ? "selected" : ""}>${t.label}</option>`).join("")}
-                </optgroup>
-                <optgroup label="Coding, CS &amp; Graphics">
-                  ${codingTypes.map((t) => `<option value="${t.id}" ${qDraftType === t.id ? "selected" : ""}>${t.label}</option>`).join("")}
-                </optgroup>
+                ${QUESTION_TYPE_GROUPS.map(
+              (grp) => `<optgroup label="${escapeHtml(grp.label)}">
+                    ${grp.types.map((t) => `<option value="${t.id}" ${qDraftType === t.id ? "selected" : ""}>${escapeHtml(t.label)}</option>`).join("")}
+                  </optgroup>`
+            ).join("")}
               </select>
             </label>
             <label class="study-field">
@@ -40312,9 +40381,15 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
                 </select>
                 ${availableTypes.length > 1 ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by question type" data-launcher-qtype>
                         <option value="">All question types</option>
-                        ${availableTypes.map(
-        (t) => `<option value="${t}" ${launcherQType === t ? "selected" : ""}>${escapeHtml(QUESTION_TYPE_LABELS[t] || t)}</option>`
-      ).join("")}
+                        ${QUESTION_TYPE_GROUPS.map((grp) => {
+        const present = grp.types.filter((t) => availableTypes.includes(t.id));
+        if (present.length === 0) return "";
+        return `<optgroup label="${escapeHtml(grp.label)}">
+                            ${present.map(
+          (t) => `<option value="${t.id}" ${launcherQType === t.id ? "selected" : ""}>${escapeHtml(QUESTION_TYPE_LABELS[t.id] || t.label)}</option>`
+        ).join("")}
+                          </optgroup>`;
+      }).join("")}
                       </select>` : ""}
                 ${availableTags.length > 0 ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by tag" data-launcher-tag>
                         <option value="">All tags</option>
@@ -40332,19 +40407,34 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
                     </button>`;
       }).join("")}
               </div>` : ""}
-        <div class="study-btn-group">
-          <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-quest="all" ${questions.length === 0 ? "disabled" : ""}>Smart Quest</button>
-          <button type="button" class="taro-btn study-btn-pop" data-launch-learn ${questions.length === 0 ? "disabled" : ""} title="Drill items in small batches until mastered">Learn</button>
-          <button type="button" class="taro-btn study-btn-pop" data-launch-cards="all" ${flashcards.length === 0 ? "disabled" : ""}>Flashcards</button>
-          <button type="button" class="taro-btn study-btn-pop" data-launch-exam ${questions.length === 0 ? "disabled" : ""}>Mock Exam</button>
-          <button type="button" class="taro-btn study-btn-pop" data-launch-blitz ${questions.length === 0 ? "disabled" : ""} title="90-second rapid-fire drill">Blitz 90s</button>
-          <button type="button" class="taro-btn study-btn-pop" data-launch-match-race ${flashcards.length < 3 && glossary.length < 3 ? "disabled" : ""} title="Quizlet-style timed tile matching race">Match Race</button>
-          ${mod.units.length > 1 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-interleaved ${questions.length === 0 ? "disabled" : ""} title="Alternate across different units each question">Mix &amp; Switch</button>` : ""}
-          <button type="button" class="taro-btn study-btn-pop" data-launch-feynman title="Explain topics in your own words, then check against notes">Feynman</button>
-          ${dueQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="due">Review Due</button>` : ""}
-          ${weakQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="weak">Weak Spots</button>` : ""}
-          ${starredQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="starred">Starred</button>` : ""}
-          ${weakQs.length > 0 ? `<button type="button" class="taro-btn" data-copy-weak-inline title="Copy an AI prompt targeting your weak areas">AI Weak-Spot Prompt</button>` : ""}
+        <div class="study-launcher-groups">
+          <div class="study-launcher-row">
+            <span class="study-launcher-row-lbl">Core</span>
+            <div class="study-btn-group">
+              <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-quest="all" ${questions.length === 0 ? "disabled" : ""}>Smart Quest</button>
+              <button type="button" class="taro-btn study-btn-pop" data-launch-learn ${questions.length === 0 ? "disabled" : ""} title="Drill items in small batches until mastered">Learn</button>
+              <button type="button" class="taro-btn study-btn-pop" data-launch-cards="all" ${flashcards.length === 0 ? "disabled" : ""}>Flashcards</button>
+              <button type="button" class="taro-btn study-btn-pop" data-launch-exam ${questions.length === 0 ? "disabled" : ""}>Mock Exam</button>
+            </div>
+          </div>
+          <div class="study-launcher-row">
+            <span class="study-launcher-row-lbl">Drills</span>
+            <div class="study-btn-group">
+              <button type="button" class="taro-btn study-btn-pop" data-launch-blitz ${questions.length === 0 ? "disabled" : ""} title="90-second rapid-fire drill">Blitz 90s</button>
+              <button type="button" class="taro-btn study-btn-pop" data-launch-match-race ${flashcards.length < 3 && glossary.length < 3 ? "disabled" : ""} title="Quizlet-style timed tile matching race">Match Race</button>
+              ${mod.units.length > 1 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-interleaved ${questions.length === 0 ? "disabled" : ""} title="Alternate across different units each question">Mix &amp; Switch</button>` : ""}
+              <button type="button" class="taro-btn study-btn-pop" data-launch-feynman title="Explain topics in your own words, then check against notes">Feynman</button>
+            </div>
+          </div>
+          ${dueQs.length > 0 || weakQs.length > 0 || starredQs.length > 0 ? `<div class="study-launcher-row">
+                  <span class="study-launcher-row-lbl">Focus</span>
+                  <div class="study-btn-group">
+                    ${dueQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="due">Review Due</button>` : ""}
+                    ${weakQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="weak">Weak Spots</button>` : ""}
+                    ${starredQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="starred">Starred</button>` : ""}
+                    ${weakQs.length > 0 ? `<button type="button" class="taro-btn" data-copy-weak-inline title="Copy an AI prompt targeting your weak areas">AI Weak-Spot Prompt</button>` : ""}
+                  </div>
+                </div>` : ""}
         </div>
       </div>
 

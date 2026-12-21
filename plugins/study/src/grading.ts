@@ -59,6 +59,65 @@ export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
   graph_traverse: 'Graph Traversal',
 };
 
+export interface QuestionTypeGroup {
+  id: string;
+  label: string;
+  types: Array<{ id: QuestionType; label: string }>;
+}
+
+export const QUESTION_TYPE_GROUPS: QuestionTypeGroup[] = [
+  {
+    id: 'recall',
+    label: 'Choice & Recall',
+    types: [
+      { id: 'mcq', label: 'Multiple Choice' },
+      { id: 'multi_mcq', label: 'Multi-Select (All that apply)' },
+      { id: 'true_false', label: 'True / False' },
+      { id: 'short_answer', label: 'Short Answer (Typed)' },
+      { id: 'cloze', label: 'Cloze (Fill in the blank)' },
+    ],
+  },
+  {
+    id: 'structure',
+    label: 'Matching, Ordering & Maths',
+    types: [
+      { id: 'match_pairs', label: 'Match Pairs' },
+      { id: 'order_steps', label: 'Order Steps' },
+      { id: 'classify', label: 'Classify into Buckets' },
+      { id: 'numeric', label: 'Numeric (Tolerance & unit)' },
+    ],
+  },
+  {
+    id: 'code_read',
+    label: 'Code Reading & Debugging',
+    types: [
+      { id: 'predict_output', label: 'Predict Output' },
+      { id: 'spot_bug', label: 'Spot the Bug' },
+      { id: 'code_review', label: 'Code Review (Git Diff)' },
+      { id: 'trace_table', label: 'Trace Table' },
+    ],
+  },
+  {
+    id: 'code_write',
+    label: 'Code Writing & Algorithms',
+    types: [
+      { id: 'parsons', label: 'Parsons Code (Order + Indent)' },
+      { id: 'code_cloze', label: 'Code Cloze (Inline blanks)' },
+      { id: 'kata', label: 'Code Kata (Write from scratch)' },
+      { id: 'complexity', label: 'Big-O Complexity' },
+      { id: 'graph_traverse', label: 'Graph Traversal (SVG)' },
+    ],
+  },
+  {
+    id: 'systems',
+    label: 'Systems & Graphics',
+    types: [
+      { id: 'bit_builder', label: 'Bit Builder (Toggle bits)' },
+      { id: 'vulkan_barrier', label: 'Vulkan Barrier (Sync)' },
+    ],
+  },
+];
+
 export type ExamAnswer =
   | { kind: 'option'; index: number }
   | { kind: 'multi_option'; indices: number[] }

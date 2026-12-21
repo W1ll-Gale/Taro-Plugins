@@ -323,26 +323,28 @@ function projectCubeSvg(yawDeg: number, pitchDeg: number, fovDeg: number, api: '
   return { svg, matrixRows };
 }
 
+type LabId =
+  | 'bits'
+  | 'layout'
+  | 'graphics'
+  | 'shader'
+  | 'vulkan'
+  | 'cache'
+  | 'memory'
+  | 'concurrency'
+  | 'htmlcss'
+  | 'sql'
+  | 'asm'
+  | 'git'
+  | 'regex'
+  | 'js'
+  | 'ref';
+
 /**
  * Interactive Coding & Graphics Programming Labs (100% offline).
  */
 export function renderCodingLabsView(container: HTMLElement): void {
-  let activeLab:
-    | 'bits'
-    | 'layout'
-    | 'graphics'
-    | 'shader'
-    | 'vulkan'
-    | 'cache'
-    | 'memory'
-    | 'concurrency'
-    | 'htmlcss'
-    | 'sql'
-    | 'asm'
-    | 'git'
-    | 'regex'
-    | 'js'
-    | 'ref' = 'bits';
+  let activeLab: LabId = 'bits';
 
   // Bit inspector state
   let bits32 = floatToBits32(3.1415927);
@@ -376,31 +378,86 @@ export function renderCodingLabsView(container: HTMLElement): void {
   let jsResults: Array<{ label: string; ok: boolean; detail: string }> | null = null;
   let jsLogs: string[] = [];
 
+  const LAB_GROUPS: Array<{
+    id: 'code' | 'systems' | 'graphics' | 'ref';
+    label: string;
+    labs: Array<{ id: LabId; label: string }>;
+  }> = [
+    {
+      id: 'code',
+      label: 'Code & Web',
+      labs: [
+        { id: 'js', label: 'JS / TS' },
+        { id: 'htmlcss', label: 'HTML / CSS' },
+        { id: 'sql', label: 'SQL' },
+        { id: 'regex', label: 'Regex' },
+        { id: 'git', label: 'Git DAG' },
+      ],
+    },
+    {
+      id: 'systems',
+      label: 'Systems & Memory',
+      labs: [
+        { id: 'bits', label: 'Bits & IEEE 754' },
+        { id: 'layout', label: 'Memory & std140' },
+        { id: 'memory', label: 'Stack & Heap' },
+        { id: 'cache', label: 'L1 Cache' },
+        { id: 'concurrency', label: 'Threads' },
+        { id: 'asm', label: 'Assembly CPU' },
+      ],
+    },
+    {
+      id: 'graphics',
+      label: '3D Graphics & Shaders',
+      labs: [
+        { id: 'shader', label: 'GLSL Shader' },
+        { id: 'graphics', label: '3D & Pipeline' },
+        { id: 'vulkan', label: 'Vulkan Sync' },
+      ],
+    },
+    {
+      id: 'ref',
+      label: 'Quick Reference',
+      labs: [{ id: 'ref', label: 'STL / C# / Shaders' }],
+    },
+  ];
+
   const render = () => {
     stopShaderPlaygroundLoop();
+    const curGroup = LAB_GROUPS.find((g) => g.labs.some((l) => l.id === activeLab)) || LAB_GROUPS[0];
     container.innerHTML = `
       <div class="study-labs-shell">
-        <div class="study-tabs" style="margin-bottom:12px">
-          <button type="button" class="study-tab${activeLab === 'bits' ? ' is-active' : ''}" data-lab="bits">Bits &amp; IEEE 754</button>
-          <button type="button" class="study-tab${activeLab === 'layout' ? ' is-active' : ''}" data-lab="layout">Memory &amp; std140</button>
-          <button type="button" class="study-tab${activeLab === 'graphics' ? ' is-active' : ''}" data-lab="graphics">3D &amp; Pipeline</button>
-          <button type="button" class="study-tab${activeLab === 'shader' ? ' is-active' : ''}" data-lab="shader">GLSL Shader</button>
-          <button type="button" class="study-tab${activeLab === 'vulkan' ? ' is-active' : ''}" data-lab="vulkan">Vulkan Sync</button>
-          <button type="button" class="study-tab${activeLab === 'cache' ? ' is-active' : ''}" data-lab="cache">L1 Cache</button>
-          <button type="button" class="study-tab${activeLab === 'memory' ? ' is-active' : ''}" data-lab="memory">Stack &amp; Heap</button>
-          <button type="button" class="study-tab${activeLab === 'concurrency' ? ' is-active' : ''}" data-lab="concurrency">Threads</button>
-          <button type="button" class="study-tab${activeLab === 'htmlcss' ? ' is-active' : ''}" data-lab="htmlcss">HTML/CSS</button>
-          <button type="button" class="study-tab${activeLab === 'sql' ? ' is-active' : ''}" data-lab="sql">SQL</button>
-          <button type="button" class="study-tab${activeLab === 'asm' ? ' is-active' : ''}" data-lab="asm">Assembly</button>
-          <button type="button" class="study-tab${activeLab === 'git' ? ' is-active' : ''}" data-lab="git">Git</button>
-          <button type="button" class="study-tab${activeLab === 'regex' ? ' is-active' : ''}" data-lab="regex">Regex</button>
-          <button type="button" class="study-tab${activeLab === 'js' ? ' is-active' : ''}" data-lab="js">JS / TS</button>
-          <button type="button" class="study-tab${activeLab === 'ref' ? ' is-active' : ''}" data-lab="ref">Reference</button>
+        <div class="study-tabs" style="margin-bottom:8px">
+          ${LAB_GROUPS.map(
+            (g) =>
+              `<button type="button" class="study-tab${g.id === curGroup.id ? ' is-active' : ''}" data-lab-group="${g.id}">${escapeHtml(g.label)}</button>`
+          ).join('')}
         </div>
+        ${
+          curGroup.labs.length > 1
+            ? `<div class="study-pill-row" style="margin-bottom:12px">
+                ${curGroup.labs
+                  .map(
+                    (l) =>
+                      `<button type="button" class="study-filter-pill${activeLab === l.id ? ' is-active' : ''}" data-lab="${l.id}">${escapeHtml(l.label)}</button>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
         <div data-lab-body></div>
       </div>
     `;
 
+    container.querySelectorAll<HTMLButtonElement>('[data-lab-group]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const g = LAB_GROUPS.find((x) => x.id === btn.dataset.labGroup);
+        if (g && g.labs[0]) {
+          activeLab = g.labs[0].id;
+          render();
+        }
+      });
+    });
     container.querySelectorAll<HTMLButtonElement>('[data-lab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeLab = btn.dataset.lab as typeof activeLab;

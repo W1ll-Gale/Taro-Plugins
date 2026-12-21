@@ -16,7 +16,7 @@ import type {
   WorkspaceStudyModuleSummary,
 } from './types';
 import { createCodingSampleBundle, createSampleBundle, STUDY_COLOR_PALETTE } from './importer';
-import { QUESTION_TYPE_LABELS } from './grading';
+import { QUESTION_TYPE_GROUPS, QUESTION_TYPE_LABELS } from './grading';
 import {
   buildHeatmapDays,
   DAILY_QUESTS,
@@ -1002,12 +1002,18 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
                   availableTypes.length > 1
                     ? `<select class="taro-input study-select study-limit-select" aria-label="Filter by question type" data-launcher-qtype>
                         <option value="">All question types</option>
-                        ${availableTypes
-                          .map(
-                            (t) =>
-                              `<option value="${t}" ${launcherQType === t ? 'selected' : ''}>${escapeHtml(QUESTION_TYPE_LABELS[t] || t)}</option>`
-                          )
-                          .join('')}
+                        ${QUESTION_TYPE_GROUPS.map((grp) => {
+                          const present = grp.types.filter((t) => availableTypes.includes(t.id));
+                          if (present.length === 0) return '';
+                          return `<optgroup label="${escapeHtml(grp.label)}">
+                            ${present
+                              .map(
+                                (t) =>
+                                  `<option value="${t.id}" ${launcherQType === t.id ? 'selected' : ''}>${escapeHtml(QUESTION_TYPE_LABELS[t.id] || t.label)}</option>`
+                              )
+                              .join('')}
+                          </optgroup>`;
+                        }).join('')}
                       </select>`
                     : ''
                 }
@@ -1041,19 +1047,38 @@ export async function mountStudyModuleView(root: HTMLElement, taro: TaroPluginSd
               </div>`
             : ''
         }
-        <div class="study-btn-group">
-          <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-quest="all" ${questions.length === 0 ? 'disabled' : ''}>Smart Quest</button>
-          <button type="button" class="taro-btn study-btn-pop" data-launch-learn ${questions.length === 0 ? 'disabled' : ''} title="Drill items in small batches until mastered">Learn</button>
-          <button type="button" class="taro-btn study-btn-pop" data-launch-cards="all" ${flashcards.length === 0 ? 'disabled' : ''}>Flashcards</button>
-          <button type="button" class="taro-btn study-btn-pop" data-launch-exam ${questions.length === 0 ? 'disabled' : ''}>Mock Exam</button>
-          <button type="button" class="taro-btn study-btn-pop" data-launch-blitz ${questions.length === 0 ? 'disabled' : ''} title="90-second rapid-fire drill">Blitz 90s</button>
-          <button type="button" class="taro-btn study-btn-pop" data-launch-match-race ${flashcards.length < 3 && glossary.length < 3 ? 'disabled' : ''} title="Quizlet-style timed tile matching race">Match Race</button>
-          ${mod.units.length > 1 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-interleaved ${questions.length === 0 ? 'disabled' : ''} title="Alternate across different units each question">Mix &amp; Switch</button>` : ''}
-          <button type="button" class="taro-btn study-btn-pop" data-launch-feynman title="Explain topics in your own words, then check against notes">Feynman</button>
-          ${dueQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="due">Review Due</button>` : ''}
-          ${weakQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="weak">Weak Spots</button>` : ''}
-          ${starredQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="starred">Starred</button>` : ''}
-          ${weakQs.length > 0 ? `<button type="button" class="taro-btn" data-copy-weak-inline title="Copy an AI prompt targeting your weak areas">AI Weak-Spot Prompt</button>` : ''}
+        <div class="study-launcher-groups">
+          <div class="study-launcher-row">
+            <span class="study-launcher-row-lbl">Core</span>
+            <div class="study-btn-group">
+              <button type="button" class="taro-btn taro-btn-primary study-btn-pop" data-launch-quest="all" ${questions.length === 0 ? 'disabled' : ''}>Smart Quest</button>
+              <button type="button" class="taro-btn study-btn-pop" data-launch-learn ${questions.length === 0 ? 'disabled' : ''} title="Drill items in small batches until mastered">Learn</button>
+              <button type="button" class="taro-btn study-btn-pop" data-launch-cards="all" ${flashcards.length === 0 ? 'disabled' : ''}>Flashcards</button>
+              <button type="button" class="taro-btn study-btn-pop" data-launch-exam ${questions.length === 0 ? 'disabled' : ''}>Mock Exam</button>
+            </div>
+          </div>
+          <div class="study-launcher-row">
+            <span class="study-launcher-row-lbl">Drills</span>
+            <div class="study-btn-group">
+              <button type="button" class="taro-btn study-btn-pop" data-launch-blitz ${questions.length === 0 ? 'disabled' : ''} title="90-second rapid-fire drill">Blitz 90s</button>
+              <button type="button" class="taro-btn study-btn-pop" data-launch-match-race ${flashcards.length < 3 && glossary.length < 3 ? 'disabled' : ''} title="Quizlet-style timed tile matching race">Match Race</button>
+              ${mod.units.length > 1 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-interleaved ${questions.length === 0 ? 'disabled' : ''} title="Alternate across different units each question">Mix &amp; Switch</button>` : ''}
+              <button type="button" class="taro-btn study-btn-pop" data-launch-feynman title="Explain topics in your own words, then check against notes">Feynman</button>
+            </div>
+          </div>
+          ${
+            dueQs.length > 0 || weakQs.length > 0 || starredQs.length > 0
+              ? `<div class="study-launcher-row">
+                  <span class="study-launcher-row-lbl">Focus</span>
+                  <div class="study-btn-group">
+                    ${dueQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="due">Review Due</button>` : ''}
+                    ${weakQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="weak">Weak Spots</button>` : ''}
+                    ${starredQs.length > 0 ? `<button type="button" class="taro-btn study-btn-pop" data-launch-quest="starred">Starred</button>` : ''}
+                    ${weakQs.length > 0 ? `<button type="button" class="taro-btn" data-copy-weak-inline title="Copy an AI prompt targeting your weak areas">AI Weak-Spot Prompt</button>` : ''}
+                  </div>
+                </div>`
+              : ''
+          }
         </div>
       </div>
 
