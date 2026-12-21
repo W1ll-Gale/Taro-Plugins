@@ -82,7 +82,9 @@ export function renderImportExportView(
   }
 ) {
   const { taro, mod, progressMap, canEdit, onSaveModule, onClose } = opts;
+  let mainTab: 'import' | 'prompts' | 'export' = canEdit ? 'import' : 'export';
   let tab: 'json' | 'csv' | 'md' = 'json';
+  let promptStyle: 'general' | 'coding' | 'graphics' = 'general';
   let rawJson = '';
   let loadedFileMeta: { name: string; bytes: number } | null = null;
   let importMode: 'merge' | 'replace' = 'merge';
@@ -94,9 +96,13 @@ export function renderImportExportView(
   let csvLessonTitle = 'Quick Imported Cards';
   let inputDebounce: number | null = null;
 
+  const totalLessons = mod.units.reduce((acc, u) => acc + u.lessons.length, 0);
+  const totalCards = mod.units.reduce((acc, u) => acc + u.lessons.reduce((a, l) => a + l.flashcards.length, 0), 0);
+  const totalQs = mod.units.reduce((acc, u) => acc + u.lessons.reduce((a, l) => a + l.questions.length, 0), 0);
+
   const render = () => {
     const validation =
-      tab === 'json' && rawJson.trim()
+      mainTab === 'import' && tab === 'json' && rawJson.trim()
         ? parseAndValidateStudyImport(rawJson, {
             module: { slug: mod.slug, title: mod.title, code: mod.code, color: mod.color },
           })
@@ -105,8 +111,8 @@ export function renderImportExportView(
       validation?.ok && validation.bundle && importMode === 'merge' && mod.units.length > 0
         ? computeImportDiff(mod, validation.bundle)
         : null;
-    const csvCards = tab === 'csv' ? parseQuickCardsText(csvText) : [];
-    const mdGen = tab === 'md' && mdText.trim() ? generateCardsFromMarkdown(mdText) : null;
+    const csvCards = mainTab === 'import' && tab === 'csv' ? parseQuickCardsText(csvText) : [];
+    const mdGen = mainTab === 'import' && tab === 'md' && mdText.trim() ? generateCardsFromMarkdown(mdText) : null;
     const isLargeLoadedFile = Boolean(loadedFileMeta && rawJson.length > 250_000);
 
     container.innerHTML = `
@@ -116,152 +122,214 @@ export function renderImportExportView(
           <button type="button" class="taro-btn" data-close>Back</button>
         </div>
 
-        <div class="taro-card study-editor-section">
-          <div class="study-section-label">Export &amp; AI Authoring Prompts</div>
-          <p class="taro-muted">Download or copy this module in Taro Study JSON format, or copy a specialised AI prompt tailored to your subject.</p>
-          <div class="study-btn-group">
-            <button type="button" class="taro-btn taro-btn-primary" data-download-json>Download JSON</button>
-            <button type="button" class="taro-btn" data-copy-json>Copy JSON</button>
-            <button type="button" class="taro-btn" data-copy-prompt>AI Prompt (General)</button>
-            <button type="button" class="taro-btn" data-copy-coding-prompt>AI Prompt (Coding / CS)</button>
-            <button type="button" class="taro-btn" data-copy-graphics-prompt>AI Prompt (Graphics / Vulkan / GL)</button>
-            <button type="button" class="taro-btn" data-copy-weak-prompt>Weak Areas Prompt</button>
-          </div>
-        </div>
+        <nav class="study-tabs" role="tablist">
+          ${canEdit ? `<button type="button" class="study-tab${mainTab === 'import' ? ' is-active' : ''}" data-io-main="import">Import</button>` : ''}
+          <button type="button" class="study-tab${mainTab === 'prompts' ? ' is-active' : ''}" data-io-main="prompts">AI Prompts</button>
+          <button type="button" class="study-tab${mainTab === 'export' ? ' is-active' : ''}" data-io-main="export">Export</button>
+        </nav>
 
         ${
-          canEdit
+          mainTab === 'prompts'
             ? `<div class="taro-card study-editor-section">
-                <div class="study-tabs" style="margin-bottom:10px">
-                  <button type="button" class="study-tab${tab === 'json' ? ' is-active' : ''}" data-io-tab="json">JSON Module Import</button>
-                  <button type="button" class="study-tab${tab === 'md' ? ' is-active' : ''}" data-io-tab="md">Markdown Notes -&gt; Cards</button>
-                  <button type="button" class="study-tab${tab === 'csv' ? ' is-active' : ''}" data-io-tab="csv">CSV / Tab Quick Cards</button>
+                <div class="study-section-label">Generate a Module with AI</div>
+                <p class="taro-muted">Copy a prompt, paste it into ChatGPT, Claude, or Gemini along with your notes or slides, then import the JSON back here.</p>
+                <div class="study-form-grid" style="margin-top:10px;align-items:end">
+                  <label class="study-field">
+                    <span>Subject style</span>
+                    <select class="taro-input" data-prompt-style>
+                      <option value="general" ${promptStyle === 'general' ? 'selected' : ''}>General (any subject)</option>
+                      <option value="coding" ${promptStyle === 'coding' ? 'selected' : ''}>Programming &amp; Computer Science</option>
+                      <option value="graphics" ${promptStyle === 'graphics' ? 'selected' : ''}>3D Graphics &amp; Shaders (Vulkan / OpenGL)</option>
+                    </select>
+                  </label>
+                  <div>
+                    <button type="button" class="taro-btn taro-btn-primary" data-copy-selected-prompt>Copy AI Prompt</button>
+                  </div>
                 </div>
+              </div>
 
-                ${
-                  tab === 'json'
-                    ? `<p class="taro-muted">Drop any size <code>.json</code> file, pick one from your device, or paste JSON straight from ChatGPT, Claude, or Gemini. Markdown code fences and surrounding prose are stripped automatically.</p>
-                      <div class="study-dropzone" data-json-dropzone>
-                        <span>Drop a <code>.study.json</code> file here, or</span>
-                        <label class="taro-btn study-file-label">
-                          <span>Choose .json file</span>
-                          <input type="file" accept=".json,application/json,text/plain" class="study-file-hidden" data-json-file />
-                        </label>
-                      </div>
-                      <div class="study-btn-group" style="margin-bottom:10px">
-                        <button type="button" class="taro-btn" data-load-coding-sample>Load C++ &amp; Graphics starter</button>
-                        <button type="button" class="taro-btn" data-load-sample>Load general sample</button>
-                        <select class="taro-input study-select" data-import-mode>
-                          <option value="merge" ${importMode === 'merge' ? 'selected' : ''}>Merge into module (keeps progress on matching slugs)</option>
-                          <option value="replace" ${importMode === 'replace' ? 'selected' : ''}>Replace all units &amp; lessons</option>
-                        </select>
-                      </div>
-                      ${
-                        isLargeLoadedFile && loadedFileMeta
-                          ? `<div class="study-valid-box" style="margin-bottom:10px">
-                              <strong>Loaded file:</strong> ${escapeHtml(loadedFileMeta.name)} (${formatByteSize(loadedFileMeta.bytes)}), ready to import without slowing down the text box.
-                            </div>`
-                          : `<textarea class="taro-input study-json-area" rows="12" placeholder='Paste { "schema_version": 1, "module": { ... } } here...' data-json-input>${escapeHtml(rawJson)}</textarea>`
-                      }
-
-                      ${
-                        validation
-                          ? validation.ok
-                            ? `<div class="study-valid-box">
-                                <strong>Valid JSON:</strong> ${escapeHtml(validation.stats.moduleTitle)} · ${validation.stats.units} unit(s), ${validation.stats.lessons} lesson(s), ${validation.stats.flashcards} flashcard(s), ${validation.stats.questions} question(s).
-                                ${
-                                  importDiff
-                                    ? `<div style="margin-top:4px;font-size:12px"><strong>Merge diff:</strong> +${importDiff.newUnits} new / ${importDiff.updatedUnits} updated units · +${importDiff.newLessons} new / ${importDiff.updatedLessons} updated lessons · +${importDiff.newFlashcards} new cards · +${importDiff.newQuestions} new questions.</div>`
-                                    : ''
-                                }
-                                ${
-                                  validation.warnings.length > 0
-                                    ? `<ul class="study-warn-list">${validation.warnings.slice(0, 8).map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul>`
-                                    : ''
-                                }
-                              </div>`
-                            : `<div class="study-error-box">
-                                <strong>Fix these issues before importing:</strong>
-                                <ul>${validation.errors.slice(0, 8).map((er) => `<li>${escapeHtml(er)}</li>`).join('')}</ul>
-                              </div>`
-                          : ''
-                      }
-
-                      <div class="study-row-end" style="margin-top:12px">
-                        <button type="button" class="taro-btn" data-clear-json ${rawJson ? '' : 'disabled'}>Clear</button>
-                        <button type="button" class="taro-btn taro-btn-primary" data-apply-import ${validation?.ok && !importing ? '' : 'disabled'}>
-                          ${importing ? 'Importing...' : importMode === 'replace' ? 'Replace module contents' : 'Merge into module'}
-                        </button>
-                      </div>`
-                    : tab === 'md'
-                      ? `<p class="taro-muted">Paste Markdown notes (e.g. from a Taro Note). Supports <code>- **Term**: definition</code>, <code>## Headings</code>, and Anki-style <code>{{c1::cloze}}</code> statements.</p>
-                        <div class="study-form-grid" style="margin-bottom:10px">
-                          <label class="study-field">
-                            <span>Target unit</span>
-                            <select class="taro-input study-select" data-csv-unit>
-                              ${mod.units.map((u) => `<option value="${escapeHtml(u.id)}" ${csvUnitId === u.id ? 'selected' : ''}>${escapeHtml(u.title)}</option>`).join('')}
-                              <option value="__new__" ${csvUnitId === '__new__' ? 'selected' : ''}>+ Create new unit...</option>
-                            </select>
-                          </label>
-                          <label class="study-field">
-                            <span>Lesson title</span>
-                            <input type="text" class="taro-input" value="${escapeHtml(csvLessonTitle)}" data-csv-lesson-title />
-                          </label>
-                        </div>
-                        <textarea class="taro-input study-json-area" rows="10" placeholder="- **RAII**: Bind resource cleanup to object lifetime.&#10;In std140, vec3 aligns to {{c1::16 bytes}}." data-md-input>${escapeHtml(mdText)}</textarea>
-                        ${
-                          mdGen && (mdGen.flashcards.length > 0 || mdGen.clozeQuestions.length > 0)
-                            ? `<div class="study-valid-box" style="margin-top:10px"><strong>Generated:</strong> ${mdGen.flashcards.length} flashcard(s) and ${mdGen.clozeQuestions.length} cloze question(s).</div>`
-                            : ''
-                        }
-                        <div class="study-row-end" style="margin-top:12px">
-                          <button type="button" class="taro-btn taro-btn-primary" data-apply-md ${mdGen && (mdGen.flashcards.length > 0 || mdGen.clozeQuestions.length > 0) ? '' : 'disabled'}>Import generated items</button>
-                        </div>`
-                      : `<p class="taro-muted">Paste one flashcard per line separated by a <strong>Tab</strong> (from Quizlet, Anki, or Excel), <code> :: </code>, or a <strong>Comma</strong>.</p>
-                      <div class="study-form-grid" style="margin-bottom:10px">
-                        <label class="study-field">
-                          <span>Target unit</span>
-                          <select class="taro-input study-select" data-csv-unit>
-                            ${mod.units.map((u) => `<option value="${escapeHtml(u.id)}" ${csvUnitId === u.id ? 'selected' : ''}>${escapeHtml(u.title)}</option>`).join('')}
-                            <option value="__new__" ${csvUnitId === '__new__' ? 'selected' : ''}>+ Create new unit...</option>
-                          </select>
-                        </label>
-                        ${
-                          csvUnitId === '__new__'
-                            ? `<label class="study-field">
-                                <span>New unit title</span>
-                                <input type="text" class="taro-input" value="${escapeHtml(csvUnitTitle)}" data-csv-unit-title />
-                              </label>`
-                            : ''
-                        }
-                        <label class="study-field">
-                          <span>Lesson title</span>
-                          <input type="text" class="taro-input" value="${escapeHtml(csvLessonTitle)}" data-csv-lesson-title />
-                        </label>
-                      </div>
-                      <textarea class="taro-input study-json-area" rows="10" placeholder="Term 1&#9;Definition 1&#10;Term 2&#9;Definition 2" data-csv-input>${escapeHtml(csvText)}</textarea>
-                      ${
-                        csvCards.length > 0
-                          ? `<div class="study-valid-box" style="margin-top:10px"><strong>Ready:</strong> ${csvCards.length} flashcard${csvCards.length === 1 ? '' : 's'} detected.</div>`
-                          : ''
-                      }
-                      <div class="study-row-end" style="margin-top:12px">
-                        <button type="button" class="taro-btn taro-btn-primary" data-apply-csv ${csvCards.length > 0 ? '' : 'disabled'}>Import ${csvCards.length} flashcard${csvCards.length === 1 ? '' : 's'}</button>
-                      </div>`
-                }
+              <div class="taro-card study-editor-section">
+                <div class="study-section-label">Weak Areas Follow-up</div>
+                <p class="taro-muted">Generates a targeted prompt focused on the cards and questions you have missed most in this module.</p>
+                <div style="margin-top:8px">
+                  <button type="button" class="taro-btn" data-copy-weak-prompt>Copy Weak Areas Prompt</button>
+                </div>
               </div>`
-            : `<div class="taro-card taro-muted">You have read-only access to this workspace, so importing is disabled.</div>`
+            : mainTab === 'export'
+              ? `<div class="taro-card study-editor-section">
+                  <div class="study-section-label">Export Module</div>
+                  <p class="taro-muted">${escapeHtml(mod.title)} · ${mod.units.length} unit(s), ${totalLessons} lesson(s), ${totalCards} card(s), ${totalQs} question(s).</p>
+                  <div class="study-btn-group" style="margin-top:10px">
+                    <button type="button" class="taro-btn taro-btn-primary" data-download-json>Download .study.json</button>
+                    <button type="button" class="taro-btn" data-copy-json>Copy JSON</button>
+                  </div>
+                </div>`
+              : canEdit
+                ? `<div class="taro-card study-editor-section">
+                    <div class="study-pill-row" style="margin-bottom:12px">
+                      <button type="button" class="study-filter-pill${tab === 'json' ? ' is-active' : ''}" data-io-tab="json">JSON Module</button>
+                      <button type="button" class="study-filter-pill${tab === 'md' ? ' is-active' : ''}" data-io-tab="md">Markdown Notes -&gt; Cards</button>
+                      <button type="button" class="study-filter-pill${tab === 'csv' ? ' is-active' : ''}" data-io-tab="csv">CSV / Tab Cards</button>
+                    </div>
+
+                    ${
+                      tab === 'json'
+                        ? `<div class="study-dropzone" data-json-dropzone>
+                            <span>Drop a <code>.study.json</code> file here, or</span>
+                            <label class="taro-btn study-file-label">
+                              <span>Choose .json file</span>
+                              <input type="file" accept=".json,application/json,text/plain" class="study-file-hidden" data-json-file />
+                            </label>
+                          </div>
+                          <div class="study-field" style="margin-bottom:10px">
+                            <span>Import behaviour</span>
+                            <select class="taro-input study-select" data-import-mode>
+                              <option value="merge" ${importMode === 'merge' ? 'selected' : ''}>Merge into module (keeps progress on matching slugs)</option>
+                              <option value="replace" ${importMode === 'replace' ? 'selected' : ''}>Replace all units &amp; lessons</option>
+                            </select>
+                          </div>
+                          ${
+                            isLargeLoadedFile && loadedFileMeta
+                              ? `<div class="study-valid-box" style="margin-bottom:10px">
+                                  <strong>Loaded file:</strong> ${escapeHtml(loadedFileMeta.name)} (${formatByteSize(loadedFileMeta.bytes)}), ready to import.
+                                </div>`
+                              : `<textarea class="taro-input study-json-area" rows="10" placeholder='Or paste JSON straight from an AI chat here (code fences are stripped automatically)...' data-json-input>${escapeHtml(rawJson)}</textarea>`
+                          }
+
+                          ${
+                            validation
+                              ? validation.ok
+                                ? `<div class="study-valid-box">
+                                    <strong>Valid JSON:</strong> ${escapeHtml(validation.stats.moduleTitle)} · ${validation.stats.units} unit(s), ${validation.stats.lessons} lesson(s), ${validation.stats.flashcards} flashcard(s), ${validation.stats.questions} question(s).
+                                    ${
+                                      importDiff
+                                        ? `<div style="margin-top:4px;font-size:12px"><strong>Merge diff:</strong> +${importDiff.newUnits} new / ${importDiff.updatedUnits} updated units · +${importDiff.newLessons} new / ${importDiff.updatedLessons} updated lessons · +${importDiff.newFlashcards} new cards · +${importDiff.newQuestions} new questions.</div>`
+                                        : ''
+                                    }
+                                    ${
+                                      validation.warnings.length > 0
+                                        ? `<ul class="study-warn-list">${validation.warnings.slice(0, 8).map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul>`
+                                        : ''
+                                    }
+                                  </div>`
+                                : `<div class="study-error-box">
+                                    <strong>Fix these issues before importing:</strong>
+                                    <ul>${validation.errors.slice(0, 8).map((er) => `<li>${escapeHtml(er)}</li>`).join('')}</ul>
+                                  </div>`
+                              : ''
+                          }
+
+                          <div class="study-row-end" style="margin-top:12px">
+                            <button type="button" class="taro-btn" data-clear-json ${rawJson ? '' : 'disabled'}>Clear</button>
+                            <button type="button" class="taro-btn taro-btn-primary" data-apply-import ${validation?.ok && !importing ? '' : 'disabled'}>
+                              ${importing ? 'Importing...' : importMode === 'replace' ? 'Replace module contents' : 'Merge into module'}
+                            </button>
+                          </div>
+
+                          <details class="study-collapsible" style="margin-top:14px">
+                            <summary class="study-collapsible-summary">Need an example? Load a starter module</summary>
+                            <div class="study-btn-group" style="margin-top:8px">
+                              <button type="button" class="taro-btn" data-load-sample>General sample</button>
+                              <button type="button" class="taro-btn" data-load-coding-sample>C++ &amp; Graphics starter</button>
+                            </div>
+                          </details>`
+                        : tab === 'md'
+                          ? `<p class="taro-muted">Paste Markdown notes (e.g. from a Taro Note). Supports <code>- **Term**: definition</code>, <code>## Headings</code>, and Anki-style <code>{{c1::cloze}}</code> statements.</p>
+                            <div class="study-form-grid" style="margin-bottom:10px">
+                              <label class="study-field">
+                                <span>Target unit</span>
+                                <select class="taro-input study-select" data-csv-unit>
+                                  ${mod.units.map((u) => `<option value="${escapeHtml(u.id)}" ${csvUnitId === u.id ? 'selected' : ''}>${escapeHtml(u.title)}</option>`).join('')}
+                                  <option value="__new__" ${csvUnitId === '__new__' ? 'selected' : ''}>+ Create new unit...</option>
+                                </select>
+                              </label>
+                              <label class="study-field">
+                                <span>Lesson title</span>
+                                <input type="text" class="taro-input" value="${escapeHtml(csvLessonTitle)}" data-csv-lesson-title />
+                              </label>
+                            </div>
+                            <textarea class="taro-input study-json-area" rows="10" placeholder="- **Term**: Short plain definition.&#10;Key concept with a {{c1::blank}}." data-md-input>${escapeHtml(mdText)}</textarea>
+                            ${
+                              mdGen && (mdGen.flashcards.length > 0 || mdGen.clozeQuestions.length > 0)
+                                ? `<div class="study-valid-box" style="margin-top:10px"><strong>Generated:</strong> ${mdGen.flashcards.length} flashcard(s) and ${mdGen.clozeQuestions.length} cloze question(s).</div>`
+                                : ''
+                            }
+                            <div class="study-row-end" style="margin-top:12px">
+                              <button type="button" class="taro-btn taro-btn-primary" data-apply-md ${mdGen && (mdGen.flashcards.length > 0 || mdGen.clozeQuestions.length > 0) ? '' : 'disabled'}>Import generated items</button>
+                            </div>`
+                          : `<p class="taro-muted">Paste one flashcard per line separated by a <strong>Tab</strong> (from Quizlet, Anki, or Excel), <code> :: </code>, or a <strong>Comma</strong>.</p>
+                          <div class="study-form-grid" style="margin-bottom:10px">
+                            <label class="study-field">
+                              <span>Target unit</span>
+                              <select class="taro-input study-select" data-csv-unit>
+                                ${mod.units.map((u) => `<option value="${escapeHtml(u.id)}" ${csvUnitId === u.id ? 'selected' : ''}>${escapeHtml(u.title)}</option>`).join('')}
+                                <option value="__new__" ${csvUnitId === '__new__' ? 'selected' : ''}>+ Create new unit...</option>
+                              </select>
+                            </label>
+                            ${
+                              csvUnitId === '__new__'
+                                ? `<label class="study-field">
+                                    <span>New unit title</span>
+                                    <input type="text" class="taro-input" value="${escapeHtml(csvUnitTitle)}" data-csv-unit-title />
+                                  </label>`
+                                : ''
+                            }
+                            <label class="study-field">
+                              <span>Lesson title</span>
+                              <input type="text" class="taro-input" value="${escapeHtml(csvLessonTitle)}" data-csv-lesson-title />
+                            </label>
+                          </div>
+                          <textarea class="taro-input study-json-area" rows="10" placeholder="Term 1&#9;Definition 1&#10;Term 2&#9;Definition 2" data-csv-input>${escapeHtml(csvText)}</textarea>
+                          ${
+                            csvCards.length > 0
+                              ? `<div class="study-valid-box" style="margin-top:10px"><strong>Ready:</strong> ${csvCards.length} flashcard${csvCards.length === 1 ? '' : 's'} detected.</div>`
+                              : ''
+                          }
+                          <div class="study-row-end" style="margin-top:12px">
+                            <button type="button" class="taro-btn taro-btn-primary" data-apply-csv ${csvCards.length > 0 ? '' : 'disabled'}>Import ${csvCards.length} flashcard${csvCards.length === 1 ? '' : 's'}</button>
+                          </div>`
+                    }
+                  </div>`
+                : `<div class="taro-card taro-muted">You have read-only access to this workspace, so importing is disabled.</div>`
         }
       </div>
     `;
 
     container.querySelector('[data-close]')?.addEventListener('click', onClose);
+    container.querySelectorAll<HTMLButtonElement>('[data-io-main]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.ioMain;
+        if (next === 'import' || next === 'prompts' || next === 'export') {
+          mainTab = next;
+          render();
+        }
+      });
+    });
     container.querySelectorAll<HTMLButtonElement>('[data-io-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextTab = btn.dataset.ioTab;
         tab = nextTab === 'csv' ? 'csv' : nextTab === 'md' ? 'md' : 'json';
         render();
       });
+    });
+    container.querySelector<HTMLSelectElement>('[data-prompt-style]')?.addEventListener('change', (e) => {
+      promptStyle = (e.target as HTMLSelectElement).value as 'general' | 'coding' | 'graphics';
+    });
+    container.querySelector('[data-copy-selected-prompt]')?.addEventListener('click', async () => {
+      const prompt =
+        promptStyle === 'coding'
+          ? CODING_AI_AUTHORING_PROMPT
+          : promptStyle === 'graphics'
+            ? GRAPHICS_AI_AUTHORING_PROMPT
+            : AI_AUTHORING_PROMPT;
+      const label =
+        promptStyle === 'coding'
+          ? 'Programming & CS'
+          : promptStyle === 'graphics'
+            ? 'Graphics & Shaders'
+            : 'General';
+      const res = await taro.ui.copyText(prompt);
+      await taro.ui.toast(res.ok ? `Copied ${label} AI Prompt` : 'Could not copy prompt', res.ok ? 'success' : 'error');
     });
     container.querySelector('[data-download-json]')?.addEventListener('click', async () => {
       const json = exportModuleToJson(mod);
@@ -270,18 +338,6 @@ export function renderImportExportView(
     container.querySelector('[data-copy-json]')?.addEventListener('click', async () => {
       const res = await taro.ui.copyText(exportModuleToJson(mod));
       await taro.ui.toast(res.ok ? 'Copied module JSON' : 'Could not copy JSON', res.ok ? 'success' : 'error');
-    });
-    container.querySelector('[data-copy-prompt]')?.addEventListener('click', async () => {
-      const res = await taro.ui.copyText(AI_AUTHORING_PROMPT);
-      await taro.ui.toast(res.ok ? 'Copied AI Authoring Prompt' : 'Could not copy prompt', res.ok ? 'success' : 'error');
-    });
-    container.querySelector('[data-copy-coding-prompt]')?.addEventListener('click', async () => {
-      const res = await taro.ui.copyText(CODING_AI_AUTHORING_PROMPT);
-      await taro.ui.toast(res.ok ? 'Copied Coding / CS Authoring Prompt' : 'Could not copy prompt', res.ok ? 'success' : 'error');
-    });
-    container.querySelector('[data-copy-graphics-prompt]')?.addEventListener('click', async () => {
-      const res = await taro.ui.copyText(GRAPHICS_AI_AUTHORING_PROMPT);
-      await taro.ui.toast(res.ok ? 'Copied Graphics Programming Prompt' : 'Could not copy prompt', res.ok ? 'success' : 'error');
     });
     container.querySelector('[data-copy-weak-prompt]')?.addEventListener('click', async () => {
       const { prompt, count } = buildWeakAreasPrompt(mod, progressMap);

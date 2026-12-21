@@ -34923,67 +34923,174 @@ ${card.back}` : ""}` : card.back;
   // plugins/study/src/guideAndCram.ts
   function renderStudyGuideView(container, opts) {
     const { taro, mod, glossary, onBack } = opts;
-    let unitFilter = opts.initialUnitId || "all";
+    const totalLessonCount = mod.units.reduce((acc, u) => acc + u.lessons.length, 0);
+    let unitFilter = opts.initialUnitId || (totalLessonCount > 6 && mod.units.length > 1 ? mod.units[0].id : "all");
     let lessonFilter = opts.initialLessonId || "all";
-    let includeCards = true;
+    let includeCards = Boolean(opts.initialLessonId) || totalLessonCount <= 8;
     let compactPrint = false;
     let query = "";
+    const PAGE_SIZE = 5;
+    let visibleLessonLimit = PAGE_SIZE;
+    let searchTimer = null;
+    const lessonHtmlCache = /* @__PURE__ */ new Map();
+    const renderLessonArticle = (l) => {
+      const key = `${l.id}|${includeCards ? 1 : 0}`;
+      const cached = lessonHtmlCache.get(key);
+      if (cached !== void 0) return cached;
+      const html2 = `<article class="study-guide-lesson taro-card">
+      <h3 class="study-guide-lesson-title">${escapeHtml(l.title)}</h3>
+      ${l.subtitle ? `<div class="study-guide-subtitle taro-muted">${escapeHtml(l.subtitle)}</div>` : ""}
+      ${l.summary_md?.trim() ? `<div class="study-prose">${renderRichHtml(l.summary_md, { inline: false, glossary })}</div>` : `<p class="taro-muted">No cheat sheet notes written for this lesson yet.</p>`}
+      ${l.glossary && l.glossary.length > 0 ? `<div class="study-guide-section">
+              <h4>Key Terms &amp; Syntax</h4>
+              <div class="study-glossary-table-wrap">
+                <table class="study-glossary-table">
+                  <thead><tr><th>Term</th><th>Explanation</th><th>Syntax</th></tr></thead>
+                  <tbody>
+                    ${l.glossary.map(
+        (g2) => `<tr>
+                          <td><code>${escapeHtml(g2.term)}</code></td>
+                          <td>${escapeHtml(g2.info)}</td>
+                          <td>${g2.syntax ? `<code>${escapeHtml(g2.syntax)}</code>` : ""}</td>
+                        </tr>`
+      ).join("")}
+                  </tbody>
+                </table>
+              </div>
+            </div>` : ""}
+      ${includeCards && l.flashcards.length > 0 ? `<div class="study-guide-section">
+              <h4>Quick Q&amp;A Recap (${l.flashcards.length})</h4>
+              <div class="study-qa-list">
+                ${l.flashcards.map(
+        (fc) => `<div class="study-qa-item">
+                      <div class="study-qa-q"><strong>Q:</strong> ${renderRichHtml(fc.front, { inline: true, glossary })}</div>
+                      <div class="study-qa-a"><strong>A:</strong> ${renderRichHtml(fc.back, { inline: true, glossary })}</div>
+                    </div>`
+      ).join("")}
+              </div>
+            </div>` : ""}
+    </article>`;
+      lessonHtmlCache.set(key, html2);
+      return html2;
+    };
+    const searchHayByLessonId = /* @__PURE__ */ new Map();
+    for (const u of mod.units) {
+      for (const l of u.lessons) {
+        searchHayByLessonId.set(
+          l.id,
+          [
+            u.title,
+            l.title,
+            l.subtitle || "",
+            l.summary_md || "",
+            ...(l.glossary || []).map((g2) => `${g2.term} ${g2.info}`),
+            ...l.flashcards.map((fc) => `${fc.front} ${fc.back}`)
+          ].join(" ").toLowerCase()
+        );
+      }
+    }
     const getFilteredUnits = () => {
       const q = query.trim().toLowerCase();
       const out = [];
       for (const u of mod.units) {
-        if (unitFilter !== "all" && u.id !== unitFilter) continue;
+        if (!q && unitFilter !== "all" && u.id !== unitFilter) continue;
         const lessons = [];
         for (const l of u.lessons) {
-          if (lessonFilter !== "all" && l.id !== lessonFilter) continue;
-          if (q) {
-            const hay = [
-              u.title,
-              l.title,
-              l.subtitle || "",
-              l.summary_md || "",
-              ...(l.glossary || []).map((g2) => `${g2.term} ${g2.info}`),
-              ...l.flashcards.map((fc) => `${fc.front} ${fc.back}`)
-            ].join(" ").toLowerCase();
-            if (!hay.includes(q)) continue;
-          }
+          if (!q && lessonFilter !== "all" && l.id !== lessonFilter) continue;
+          if (q && !(searchHayByLessonId.get(l.id) || "").includes(q)) continue;
           lessons.push(l);
         }
         if (lessons.length > 0) out.push({ ...u, lessons });
       }
       return out;
     };
-    const render3 = () => {
+    const flatLessons = [];
+    for (const u of mod.units) {
+      for (const l of u.lessons) {
+        flatLessons.push({ unitId: u.id, lessonId: l.id, title: l.title });
+      }
+    }
+    const renderContent = () => {
+      const contentHost = container.querySelector("[data-guide-content]");
+      if (!contentHost) return;
       const units = getFilteredUnits();
       const activeUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
-      const singleLessonObj = lessonFilter !== "all" && activeUnit ? activeUnit.lessons.find((l) => l.id === lessonFilter) : void 0;
-      const flatLessons = [];
-      for (const u of mod.units) {
-        for (const l of u.lessons) {
-          flatLessons.push({ unitId: u.id, lessonId: l.id, title: l.title });
-        }
-      }
+      const singleLessonObj = !query.trim() && lessonFilter !== "all" && activeUnit ? activeUnit.lessons.find((l) => l.id === lessonFilter) : void 0;
       const flatIdx = singleLessonObj ? flatLessons.findIndex((x) => x.lessonId === singleLessonObj.id) : -1;
       const prevLesson = flatIdx > 0 ? flatLessons[flatIdx - 1] : null;
       const nextLesson = flatIdx >= 0 && flatIdx + 1 < flatLessons.length ? flatLessons[flatIdx + 1] : null;
+      const totalMatchingLessons = units.reduce((acc, u) => acc + u.lessons.length, 0);
+      let renderedCount = 0;
+      const chunks = [];
+      for (const u of units) {
+        if (renderedCount >= visibleLessonLimit) break;
+        const slice = [];
+        for (const l of u.lessons) {
+          if (renderedCount >= visibleLessonLimit) break;
+          slice.push(l);
+          renderedCount += 1;
+        }
+        if (slice.length === 0) continue;
+        chunks.push(`<section class="study-guide-unit">
+        <h2 class="study-guide-unit-title">${escapeHtml(u.title)}</h2>
+        ${u.description ? `<p class="taro-muted">${escapeHtml(u.description)}</p>` : ""}
+        ${slice.map((l) => renderLessonArticle(l)).join("")}
+      </section>`);
+      }
+      const remaining = Math.max(0, totalMatchingLessons - renderedCount);
+      contentHost.innerHTML = `
+      ${units.length === 0 ? `<div class="study-empty taro-card">No matching lessons found in this module.</div>` : chunks.join("")}
+      ${remaining > 0 ? `<div class="study-guide-more taro-card study-no-print" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:12px 14px">
+              <span class="taro-muted">Showing ${renderedCount} of ${totalMatchingLessons} lessons to keep scrolling fast.</span>
+              <div class="study-btn-group">
+                <button type="button" class="taro-btn taro-btn-primary" data-show-more>Show next ${Math.min(PAGE_SIZE, remaining)}</button>
+                <button type="button" class="taro-btn" data-show-all>Load all (${remaining} more)</button>
+              </div>
+            </div>` : ""}
+      ${singleLessonObj && (prevLesson || nextLesson) ? `<div class="study-guide-nav study-no-print">
+              ${prevLesson ? `<button type="button" class="taro-btn" data-nav-lesson="${escapeHtml(prevLesson.unitId)}|${escapeHtml(prevLesson.lessonId)}">← ${escapeHtml(prevLesson.title)}</button>` : `<span></span>`}
+              ${nextLesson ? `<button type="button" class="taro-btn taro-btn-primary" data-nav-lesson="${escapeHtml(nextLesson.unitId)}|${escapeHtml(nextLesson.lessonId)}">${escapeHtml(nextLesson.title)} →</button>` : `<span></span>`}
+            </div>` : ""}
+    `;
+      contentHost.querySelector("[data-show-more]")?.addEventListener("click", () => {
+        visibleLessonLimit += PAGE_SIZE;
+        renderContent();
+      });
+      contentHost.querySelector("[data-show-all]")?.addEventListener("click", () => {
+        visibleLessonLimit = Math.max(totalMatchingLessons, 9999);
+        renderContent();
+      });
+      contentHost.querySelectorAll("[data-nav-lesson]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [uId, lId] = (btn.dataset.navLesson || "").split("|");
+          unitFilter = uId;
+          lessonFilter = lId;
+          visibleLessonLimit = PAGE_SIZE;
+          renderShell();
+          window.scrollTo?.({ top: 0, behavior: "smooth" });
+        });
+      });
+    };
+    const renderShell = () => {
+      const activeUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
       container.innerHTML = `
       <div class="study-guide-shell study-print-sheet${compactPrint ? " is-compact-sheet" : ""}">
         <div class="study-guide-controls taro-card study-no-print">
           <div class="study-guide-row">
             ${onBack ? `<button type="button" class="taro-btn" data-back>Back</button>` : ""}
             <select class="taro-input study-select" data-unit-filter>
-              <option value="all">All units (${mod.units.length})</option>
+              <option value="all" ${unitFilter === "all" ? "selected" : ""}>All units (${mod.units.length})</option>
               ${mod.units.map(
-        (u) => `<option value="${escapeHtml(u.id)}" ${unitFilter === u.id ? "selected" : ""}>${escapeHtml(u.title)}</option>`
+        (u) => `<option value="${escapeHtml(u.id)}" ${unitFilter === u.id ? "selected" : ""}>${escapeHtml(u.title)} (${u.lessons.length})</option>`
       ).join("")}
             </select>
             ${activeUnit ? `<select class="taro-input study-select" data-lesson-filter>
-                    <option value="all">All lessons in unit</option>
+                    <option value="all" ${lessonFilter === "all" ? "selected" : ""}>All lessons in unit (${activeUnit.lessons.length})</option>
                     ${activeUnit.lessons.map(
         (l) => `<option value="${escapeHtml(l.id)}" ${lessonFilter === l.id ? "selected" : ""}>${escapeHtml(l.title)}</option>`
       ).join("")}
                   </select>` : ""}
-            <input type="search" class="taro-input study-search-input" placeholder="Filter cheat sheet..." value="${escapeHtml(query)}" data-guide-search />
+            <input type="search" class="taro-input study-search-input" placeholder="Search all notes..." value="${escapeHtml(query)}" data-guide-search />
           </div>
           <div class="study-guide-row study-guide-actions">
             <label class="study-check-label">
@@ -35001,97 +35108,52 @@ ${card.back}` : ""}` : card.back;
             </div>
           </div>
         </div>
-
-        ${units.length === 0 ? `<div class="study-empty taro-card">No matching lessons found in this module.</div>` : units.map(
-        (u) => `<section class="study-guide-unit">
-                    <h2 class="study-guide-unit-title">${escapeHtml(u.title)}</h2>
-                    ${u.description ? `<p class="taro-muted">${escapeHtml(u.description)}</p>` : ""}
-                    ${u.lessons.map(
-          (l) => `<article class="study-guide-lesson taro-card">
-                          <h3 class="study-guide-lesson-title">${escapeHtml(l.title)}</h3>
-                          ${l.subtitle ? `<div class="study-guide-subtitle taro-muted">${escapeHtml(l.subtitle)}</div>` : ""}
-                          ${l.summary_md?.trim() ? `<div class="study-prose">${renderRichHtml(l.summary_md, { inline: false, glossary })}</div>` : `<p class="taro-muted">No cheat sheet notes written for this lesson yet.</p>`}
-                          ${l.glossary && l.glossary.length > 0 ? `<div class="study-guide-section">
-                                  <h4>Key Terms &amp; Syntax</h4>
-                                  <div class="study-glossary-table-wrap">
-                                    <table class="study-glossary-table">
-                                      <thead><tr><th>Term</th><th>Explanation</th><th>Syntax</th></tr></thead>
-                                      <tbody>
-                                        ${l.glossary.map(
-            (g2) => `<tr>
-                                              <td><code>${escapeHtml(g2.term)}</code></td>
-                                              <td>${escapeHtml(g2.info)}</td>
-                                              <td>${g2.syntax ? `<code>${escapeHtml(g2.syntax)}</code>` : ""}</td>
-                                            </tr>`
-          ).join("")}
-                                      </tbody>
-                                    </table>
-                                  </div>
-                                </div>` : ""}
-                          ${includeCards && l.flashcards.length > 0 ? `<div class="study-guide-section">
-                                  <h4>Quick Q&amp;A Recap (${l.flashcards.length})</h4>
-                                  <div class="study-qa-list">
-                                    ${l.flashcards.map(
-            (fc) => `<div class="study-qa-item">
-                                          <div class="study-qa-q"><strong>Q:</strong> ${renderRichHtml(fc.front, { inline: true, glossary })}</div>
-                                          <div class="study-qa-a"><strong>A:</strong> ${renderRichHtml(fc.back, { inline: true, glossary })}</div>
-                                        </div>`
-          ).join("")}
-                                  </div>
-                                </div>` : ""}
-                        </article>`
-        ).join("")}
-                  </section>`
-      ).join("")}
-        ${singleLessonObj && (prevLesson || nextLesson) ? `<div class="study-guide-nav study-no-print">
-                ${prevLesson ? `<button type="button" class="taro-btn" data-nav-lesson="${escapeHtml(prevLesson.unitId)}|${escapeHtml(prevLesson.lessonId)}">← ${escapeHtml(prevLesson.title)}</button>` : `<span></span>`}
-                ${nextLesson ? `<button type="button" class="taro-btn taro-btn-primary" data-nav-lesson="${escapeHtml(nextLesson.unitId)}|${escapeHtml(nextLesson.lessonId)}">${escapeHtml(nextLesson.title)} →</button>` : `<span></span>`}
-              </div>` : ""}
+        <div data-guide-content></div>
       </div>
     `;
       container.querySelector("[data-back]")?.addEventListener("click", () => onBack?.());
-      container.querySelectorAll("[data-nav-lesson]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const [uId, lId] = (btn.dataset.navLesson || "").split("|");
-          unitFilter = uId;
-          lessonFilter = lId;
-          render3();
-          window.scrollTo?.({ top: 0, behavior: "smooth" });
-        });
-      });
       container.querySelector("[data-unit-filter]")?.addEventListener("change", (e) => {
         unitFilter = e.target.value;
         lessonFilter = "all";
-        render3();
+        visibleLessonLimit = PAGE_SIZE;
+        renderShell();
       });
       container.querySelector("[data-lesson-filter]")?.addEventListener("change", (e) => {
         lessonFilter = e.target.value;
-        render3();
+        visibleLessonLimit = PAGE_SIZE;
+        renderContent();
       });
       container.querySelector("[data-guide-search]")?.addEventListener("input", (e) => {
         query = e.target.value;
-        render3();
-        const inp = container.querySelector("[data-guide-search]");
-        if (inp) {
-          inp.focus();
-          inp.setSelectionRange(query.length, query.length);
-        }
+        visibleLessonLimit = PAGE_SIZE;
+        if (searchTimer !== null) window.clearTimeout(searchTimer);
+        searchTimer = window.setTimeout(() => {
+          searchTimer = null;
+          renderContent();
+        }, 180);
       });
       container.querySelector("[data-toggle-cards]")?.addEventListener("change", (e) => {
         includeCards = e.target.checked;
-        render3();
+        renderContent();
       });
       container.querySelector("[data-toggle-compact]")?.addEventListener("change", (e) => {
         compactPrint = e.target.checked;
-        render3();
+        container.querySelector(".study-guide-shell")?.classList.toggle("is-compact-sheet", compactPrint);
       });
-      const buildMd = () => exportStudyGuideToMarkdown({
-        mod,
-        units: singleLessonObj ? void 0 : units,
-        singleLesson: singleLessonObj && activeUnit ? { unit: activeUnit, lesson: singleLessonObj } : void 0,
-        includeFlashcards: includeCards
-      });
+      const buildMd = () => {
+        const units = getFilteredUnits();
+        const curUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
+        const singleLessonObj = !query.trim() && lessonFilter !== "all" && curUnit ? curUnit.lessons.find((l) => l.id === lessonFilter) : void 0;
+        return exportStudyGuideToMarkdown({
+          mod,
+          units: singleLessonObj ? void 0 : units,
+          singleLesson: singleLessonObj && curUnit ? { unit: curUnit, lesson: singleLessonObj } : void 0,
+          includeFlashcards: includeCards
+        });
+      };
       container.querySelector("[data-print-guide]")?.addEventListener("click", () => {
+        visibleLessonLimit = 9999;
+        renderContent();
         window.print();
       });
       container.querySelector("[data-copy-md]")?.addEventListener("click", async () => {
@@ -35099,11 +35161,14 @@ ${card.back}` : ""}` : card.back;
         await taro.ui.toast(res.ok ? "Copied Markdown study guide" : "Could not copy Markdown", res.ok ? "success" : "error");
       });
       container.querySelector("[data-download-md]")?.addEventListener("click", async () => {
+        const curUnit = unitFilter !== "all" ? mod.units.find((u) => u.id === unitFilter) : void 0;
+        const singleLessonObj = !query.trim() && lessonFilter !== "all" && curUnit ? curUnit.lessons.find((l) => l.id === lessonFilter) : void 0;
         const name = `${slugify(singleLessonObj?.title || mod.title, "study-guide")}-guide.md`;
         await downloadOrCopyFile(taro, name, buildMd(), "text/markdown;charset=utf-8");
       });
+      renderContent();
     };
-    render3();
+    renderShell();
   }
   function renderCramView(container, opts) {
     const { mod, progressMap, glossary, onToggleStar, onUnsuspend } = opts;
@@ -37940,7 +38005,9 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
   }
   function renderImportExportView(container, opts) {
     const { taro, mod, progressMap, canEdit, onSaveModule, onClose } = opts;
+    let mainTab = canEdit ? "import" : "export";
     let tab = "json";
+    let promptStyle = "general";
     let rawJson = "";
     let loadedFileMeta = null;
     let importMode = "merge";
@@ -37951,13 +38018,16 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
     let csvUnitTitle = mod.units[0]?.title || "Unit 1";
     let csvLessonTitle = "Quick Imported Cards";
     let inputDebounce = null;
+    const totalLessons = mod.units.reduce((acc, u) => acc + u.lessons.length, 0);
+    const totalCards = mod.units.reduce((acc, u) => acc + u.lessons.reduce((a2, l) => a2 + l.flashcards.length, 0), 0);
+    const totalQs = mod.units.reduce((acc, u) => acc + u.lessons.reduce((a2, l) => a2 + l.questions.length, 0), 0);
     const render3 = () => {
-      const validation = tab === "json" && rawJson.trim() ? parseAndValidateStudyImport(rawJson, {
+      const validation = mainTab === "import" && tab === "json" && rawJson.trim() ? parseAndValidateStudyImport(rawJson, {
         module: { slug: mod.slug, title: mod.title, code: mod.code, color: mod.color }
       }) : null;
       const importDiff = validation?.ok && validation.bundle && importMode === "merge" && mod.units.length > 0 ? computeImportDiff(mod, validation.bundle) : null;
-      const csvCards = tab === "csv" ? parseQuickCardsText(csvText) : [];
-      const mdGen = tab === "md" && mdText.trim() ? generateCardsFromMarkdown(mdText) : null;
+      const csvCards = mainTab === "import" && tab === "csv" ? parseQuickCardsText(csvText) : [];
+      const mdGen = mainTab === "import" && tab === "md" && mdText.trim() ? generateCardsFromMarkdown(mdText) : null;
       const isLargeLoadedFile = Boolean(loadedFileMeta && rawJson.length > 25e4);
       container.innerHTML = `
       <div class="study-editor-shell">
@@ -37966,111 +38036,159 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
           <button type="button" class="taro-btn" data-close>Back</button>
         </div>
 
-        <div class="taro-card study-editor-section">
-          <div class="study-section-label">Export &amp; AI Authoring Prompts</div>
-          <p class="taro-muted">Download or copy this module in Taro Study JSON format, or copy a specialised AI prompt tailored to your subject.</p>
-          <div class="study-btn-group">
-            <button type="button" class="taro-btn taro-btn-primary" data-download-json>Download JSON</button>
-            <button type="button" class="taro-btn" data-copy-json>Copy JSON</button>
-            <button type="button" class="taro-btn" data-copy-prompt>AI Prompt (General)</button>
-            <button type="button" class="taro-btn" data-copy-coding-prompt>AI Prompt (Coding / CS)</button>
-            <button type="button" class="taro-btn" data-copy-graphics-prompt>AI Prompt (Graphics / Vulkan / GL)</button>
-            <button type="button" class="taro-btn" data-copy-weak-prompt>Weak Areas Prompt</button>
-          </div>
-        </div>
+        <nav class="study-tabs" role="tablist">
+          ${canEdit ? `<button type="button" class="study-tab${mainTab === "import" ? " is-active" : ""}" data-io-main="import">Import</button>` : ""}
+          <button type="button" class="study-tab${mainTab === "prompts" ? " is-active" : ""}" data-io-main="prompts">AI Prompts</button>
+          <button type="button" class="study-tab${mainTab === "export" ? " is-active" : ""}" data-io-main="export">Export</button>
+        </nav>
 
-        ${canEdit ? `<div class="taro-card study-editor-section">
-                <div class="study-tabs" style="margin-bottom:10px">
-                  <button type="button" class="study-tab${tab === "json" ? " is-active" : ""}" data-io-tab="json">JSON Module Import</button>
-                  <button type="button" class="study-tab${tab === "md" ? " is-active" : ""}" data-io-tab="md">Markdown Notes -&gt; Cards</button>
-                  <button type="button" class="study-tab${tab === "csv" ? " is-active" : ""}" data-io-tab="csv">CSV / Tab Quick Cards</button>
+        ${mainTab === "prompts" ? `<div class="taro-card study-editor-section">
+                <div class="study-section-label">Generate a Module with AI</div>
+                <p class="taro-muted">Copy a prompt, paste it into ChatGPT, Claude, or Gemini along with your notes or slides, then import the JSON back here.</p>
+                <div class="study-form-grid" style="margin-top:10px;align-items:end">
+                  <label class="study-field">
+                    <span>Subject style</span>
+                    <select class="taro-input" data-prompt-style>
+                      <option value="general" ${promptStyle === "general" ? "selected" : ""}>General (any subject)</option>
+                      <option value="coding" ${promptStyle === "coding" ? "selected" : ""}>Programming &amp; Computer Science</option>
+                      <option value="graphics" ${promptStyle === "graphics" ? "selected" : ""}>3D Graphics &amp; Shaders (Vulkan / OpenGL)</option>
+                    </select>
+                  </label>
+                  <div>
+                    <button type="button" class="taro-btn taro-btn-primary" data-copy-selected-prompt>Copy AI Prompt</button>
+                  </div>
                 </div>
+              </div>
 
-                ${tab === "json" ? `<p class="taro-muted">Drop any size <code>.json</code> file, pick one from your device, or paste JSON straight from ChatGPT, Claude, or Gemini. Markdown code fences and surrounding prose are stripped automatically.</p>
-                      <div class="study-dropzone" data-json-dropzone>
-                        <span>Drop a <code>.study.json</code> file here, or</span>
-                        <label class="taro-btn study-file-label">
-                          <span>Choose .json file</span>
-                          <input type="file" accept=".json,application/json,text/plain" class="study-file-hidden" data-json-file />
-                        </label>
-                      </div>
-                      <div class="study-btn-group" style="margin-bottom:10px">
-                        <button type="button" class="taro-btn" data-load-coding-sample>Load C++ &amp; Graphics starter</button>
-                        <button type="button" class="taro-btn" data-load-sample>Load general sample</button>
-                        <select class="taro-input study-select" data-import-mode>
-                          <option value="merge" ${importMode === "merge" ? "selected" : ""}>Merge into module (keeps progress on matching slugs)</option>
-                          <option value="replace" ${importMode === "replace" ? "selected" : ""}>Replace all units &amp; lessons</option>
-                        </select>
-                      </div>
-                      ${isLargeLoadedFile && loadedFileMeta ? `<div class="study-valid-box" style="margin-bottom:10px">
-                              <strong>Loaded file:</strong> ${escapeHtml(loadedFileMeta.name)} (${formatByteSize(loadedFileMeta.bytes)}), ready to import without slowing down the text box.
-                            </div>` : `<textarea class="taro-input study-json-area" rows="12" placeholder='Paste { "schema_version": 1, "module": { ... } } here...' data-json-input>${escapeHtml(rawJson)}</textarea>`}
+              <div class="taro-card study-editor-section">
+                <div class="study-section-label">Weak Areas Follow-up</div>
+                <p class="taro-muted">Generates a targeted prompt focused on the cards and questions you have missed most in this module.</p>
+                <div style="margin-top:8px">
+                  <button type="button" class="taro-btn" data-copy-weak-prompt>Copy Weak Areas Prompt</button>
+                </div>
+              </div>` : mainTab === "export" ? `<div class="taro-card study-editor-section">
+                  <div class="study-section-label">Export Module</div>
+                  <p class="taro-muted">${escapeHtml(mod.title)} · ${mod.units.length} unit(s), ${totalLessons} lesson(s), ${totalCards} card(s), ${totalQs} question(s).</p>
+                  <div class="study-btn-group" style="margin-top:10px">
+                    <button type="button" class="taro-btn taro-btn-primary" data-download-json>Download .study.json</button>
+                    <button type="button" class="taro-btn" data-copy-json>Copy JSON</button>
+                  </div>
+                </div>` : canEdit ? `<div class="taro-card study-editor-section">
+                    <div class="study-pill-row" style="margin-bottom:12px">
+                      <button type="button" class="study-filter-pill${tab === "json" ? " is-active" : ""}" data-io-tab="json">JSON Module</button>
+                      <button type="button" class="study-filter-pill${tab === "md" ? " is-active" : ""}" data-io-tab="md">Markdown Notes -&gt; Cards</button>
+                      <button type="button" class="study-filter-pill${tab === "csv" ? " is-active" : ""}" data-io-tab="csv">CSV / Tab Cards</button>
+                    </div>
 
-                      ${validation ? validation.ok ? `<div class="study-valid-box">
-                                <strong>Valid JSON:</strong> ${escapeHtml(validation.stats.moduleTitle)} · ${validation.stats.units} unit(s), ${validation.stats.lessons} lesson(s), ${validation.stats.flashcards} flashcard(s), ${validation.stats.questions} question(s).
-                                ${importDiff ? `<div style="margin-top:4px;font-size:12px"><strong>Merge diff:</strong> +${importDiff.newUnits} new / ${importDiff.updatedUnits} updated units · +${importDiff.newLessons} new / ${importDiff.updatedLessons} updated lessons · +${importDiff.newFlashcards} new cards · +${importDiff.newQuestions} new questions.</div>` : ""}
-                                ${validation.warnings.length > 0 ? `<ul class="study-warn-list">${validation.warnings.slice(0, 8).map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : ""}
-                              </div>` : `<div class="study-error-box">
-                                <strong>Fix these issues before importing:</strong>
-                                <ul>${validation.errors.slice(0, 8).map((er) => `<li>${escapeHtml(er)}</li>`).join("")}</ul>
-                              </div>` : ""}
-
-                      <div class="study-row-end" style="margin-top:12px">
-                        <button type="button" class="taro-btn" data-clear-json ${rawJson ? "" : "disabled"}>Clear</button>
-                        <button type="button" class="taro-btn taro-btn-primary" data-apply-import ${validation?.ok && !importing ? "" : "disabled"}>
-                          ${importing ? "Importing..." : importMode === "replace" ? "Replace module contents" : "Merge into module"}
-                        </button>
-                      </div>` : tab === "md" ? `<p class="taro-muted">Paste Markdown notes (e.g. from a Taro Note). Supports <code>- **Term**: definition</code>, <code>## Headings</code>, and Anki-style <code>{{c1::cloze}}</code> statements.</p>
-                        <div class="study-form-grid" style="margin-bottom:10px">
-                          <label class="study-field">
-                            <span>Target unit</span>
-                            <select class="taro-input study-select" data-csv-unit>
-                              ${mod.units.map((u) => `<option value="${escapeHtml(u.id)}" ${csvUnitId === u.id ? "selected" : ""}>${escapeHtml(u.title)}</option>`).join("")}
-                              <option value="__new__" ${csvUnitId === "__new__" ? "selected" : ""}>+ Create new unit...</option>
+                    ${tab === "json" ? `<div class="study-dropzone" data-json-dropzone>
+                            <span>Drop a <code>.study.json</code> file here, or</span>
+                            <label class="taro-btn study-file-label">
+                              <span>Choose .json file</span>
+                              <input type="file" accept=".json,application/json,text/plain" class="study-file-hidden" data-json-file />
+                            </label>
+                          </div>
+                          <div class="study-field" style="margin-bottom:10px">
+                            <span>Import behaviour</span>
+                            <select class="taro-input study-select" data-import-mode>
+                              <option value="merge" ${importMode === "merge" ? "selected" : ""}>Merge into module (keeps progress on matching slugs)</option>
+                              <option value="replace" ${importMode === "replace" ? "selected" : ""}>Replace all units &amp; lessons</option>
                             </select>
-                          </label>
-                          <label class="study-field">
-                            <span>Lesson title</span>
-                            <input type="text" class="taro-input" value="${escapeHtml(csvLessonTitle)}" data-csv-lesson-title />
-                          </label>
-                        </div>
-                        <textarea class="taro-input study-json-area" rows="10" placeholder="- **RAII**: Bind resource cleanup to object lifetime.&#10;In std140, vec3 aligns to {{c1::16 bytes}}." data-md-input>${escapeHtml(mdText)}</textarea>
-                        ${mdGen && (mdGen.flashcards.length > 0 || mdGen.clozeQuestions.length > 0) ? `<div class="study-valid-box" style="margin-top:10px"><strong>Generated:</strong> ${mdGen.flashcards.length} flashcard(s) and ${mdGen.clozeQuestions.length} cloze question(s).</div>` : ""}
-                        <div class="study-row-end" style="margin-top:12px">
-                          <button type="button" class="taro-btn taro-btn-primary" data-apply-md ${mdGen && (mdGen.flashcards.length > 0 || mdGen.clozeQuestions.length > 0) ? "" : "disabled"}>Import generated items</button>
-                        </div>` : `<p class="taro-muted">Paste one flashcard per line separated by a <strong>Tab</strong> (from Quizlet, Anki, or Excel), <code> :: </code>, or a <strong>Comma</strong>.</p>
-                      <div class="study-form-grid" style="margin-bottom:10px">
-                        <label class="study-field">
-                          <span>Target unit</span>
-                          <select class="taro-input study-select" data-csv-unit>
-                            ${mod.units.map((u) => `<option value="${escapeHtml(u.id)}" ${csvUnitId === u.id ? "selected" : ""}>${escapeHtml(u.title)}</option>`).join("")}
-                            <option value="__new__" ${csvUnitId === "__new__" ? "selected" : ""}>+ Create new unit...</option>
-                          </select>
-                        </label>
-                        ${csvUnitId === "__new__" ? `<label class="study-field">
-                                <span>New unit title</span>
-                                <input type="text" class="taro-input" value="${escapeHtml(csvUnitTitle)}" data-csv-unit-title />
-                              </label>` : ""}
-                        <label class="study-field">
-                          <span>Lesson title</span>
-                          <input type="text" class="taro-input" value="${escapeHtml(csvLessonTitle)}" data-csv-lesson-title />
-                        </label>
-                      </div>
-                      <textarea class="taro-input study-json-area" rows="10" placeholder="Term 1&#9;Definition 1&#10;Term 2&#9;Definition 2" data-csv-input>${escapeHtml(csvText)}</textarea>
-                      ${csvCards.length > 0 ? `<div class="study-valid-box" style="margin-top:10px"><strong>Ready:</strong> ${csvCards.length} flashcard${csvCards.length === 1 ? "" : "s"} detected.</div>` : ""}
-                      <div class="study-row-end" style="margin-top:12px">
-                        <button type="button" class="taro-btn taro-btn-primary" data-apply-csv ${csvCards.length > 0 ? "" : "disabled"}>Import ${csvCards.length} flashcard${csvCards.length === 1 ? "" : "s"}</button>
-                      </div>`}
-              </div>` : `<div class="taro-card taro-muted">You have read-only access to this workspace, so importing is disabled.</div>`}
+                          </div>
+                          ${isLargeLoadedFile && loadedFileMeta ? `<div class="study-valid-box" style="margin-bottom:10px">
+                                  <strong>Loaded file:</strong> ${escapeHtml(loadedFileMeta.name)} (${formatByteSize(loadedFileMeta.bytes)}), ready to import.
+                                </div>` : `<textarea class="taro-input study-json-area" rows="10" placeholder='Or paste JSON straight from an AI chat here (code fences are stripped automatically)...' data-json-input>${escapeHtml(rawJson)}</textarea>`}
+
+                          ${validation ? validation.ok ? `<div class="study-valid-box">
+                                    <strong>Valid JSON:</strong> ${escapeHtml(validation.stats.moduleTitle)} · ${validation.stats.units} unit(s), ${validation.stats.lessons} lesson(s), ${validation.stats.flashcards} flashcard(s), ${validation.stats.questions} question(s).
+                                    ${importDiff ? `<div style="margin-top:4px;font-size:12px"><strong>Merge diff:</strong> +${importDiff.newUnits} new / ${importDiff.updatedUnits} updated units · +${importDiff.newLessons} new / ${importDiff.updatedLessons} updated lessons · +${importDiff.newFlashcards} new cards · +${importDiff.newQuestions} new questions.</div>` : ""}
+                                    ${validation.warnings.length > 0 ? `<ul class="study-warn-list">${validation.warnings.slice(0, 8).map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : ""}
+                                  </div>` : `<div class="study-error-box">
+                                    <strong>Fix these issues before importing:</strong>
+                                    <ul>${validation.errors.slice(0, 8).map((er) => `<li>${escapeHtml(er)}</li>`).join("")}</ul>
+                                  </div>` : ""}
+
+                          <div class="study-row-end" style="margin-top:12px">
+                            <button type="button" class="taro-btn" data-clear-json ${rawJson ? "" : "disabled"}>Clear</button>
+                            <button type="button" class="taro-btn taro-btn-primary" data-apply-import ${validation?.ok && !importing ? "" : "disabled"}>
+                              ${importing ? "Importing..." : importMode === "replace" ? "Replace module contents" : "Merge into module"}
+                            </button>
+                          </div>
+
+                          <details class="study-collapsible" style="margin-top:14px">
+                            <summary class="study-collapsible-summary">Need an example? Load a starter module</summary>
+                            <div class="study-btn-group" style="margin-top:8px">
+                              <button type="button" class="taro-btn" data-load-sample>General sample</button>
+                              <button type="button" class="taro-btn" data-load-coding-sample>C++ &amp; Graphics starter</button>
+                            </div>
+                          </details>` : tab === "md" ? `<p class="taro-muted">Paste Markdown notes (e.g. from a Taro Note). Supports <code>- **Term**: definition</code>, <code>## Headings</code>, and Anki-style <code>{{c1::cloze}}</code> statements.</p>
+                            <div class="study-form-grid" style="margin-bottom:10px">
+                              <label class="study-field">
+                                <span>Target unit</span>
+                                <select class="taro-input study-select" data-csv-unit>
+                                  ${mod.units.map((u) => `<option value="${escapeHtml(u.id)}" ${csvUnitId === u.id ? "selected" : ""}>${escapeHtml(u.title)}</option>`).join("")}
+                                  <option value="__new__" ${csvUnitId === "__new__" ? "selected" : ""}>+ Create new unit...</option>
+                                </select>
+                              </label>
+                              <label class="study-field">
+                                <span>Lesson title</span>
+                                <input type="text" class="taro-input" value="${escapeHtml(csvLessonTitle)}" data-csv-lesson-title />
+                              </label>
+                            </div>
+                            <textarea class="taro-input study-json-area" rows="10" placeholder="- **Term**: Short plain definition.&#10;Key concept with a {{c1::blank}}." data-md-input>${escapeHtml(mdText)}</textarea>
+                            ${mdGen && (mdGen.flashcards.length > 0 || mdGen.clozeQuestions.length > 0) ? `<div class="study-valid-box" style="margin-top:10px"><strong>Generated:</strong> ${mdGen.flashcards.length} flashcard(s) and ${mdGen.clozeQuestions.length} cloze question(s).</div>` : ""}
+                            <div class="study-row-end" style="margin-top:12px">
+                              <button type="button" class="taro-btn taro-btn-primary" data-apply-md ${mdGen && (mdGen.flashcards.length > 0 || mdGen.clozeQuestions.length > 0) ? "" : "disabled"}>Import generated items</button>
+                            </div>` : `<p class="taro-muted">Paste one flashcard per line separated by a <strong>Tab</strong> (from Quizlet, Anki, or Excel), <code> :: </code>, or a <strong>Comma</strong>.</p>
+                          <div class="study-form-grid" style="margin-bottom:10px">
+                            <label class="study-field">
+                              <span>Target unit</span>
+                              <select class="taro-input study-select" data-csv-unit>
+                                ${mod.units.map((u) => `<option value="${escapeHtml(u.id)}" ${csvUnitId === u.id ? "selected" : ""}>${escapeHtml(u.title)}</option>`).join("")}
+                                <option value="__new__" ${csvUnitId === "__new__" ? "selected" : ""}>+ Create new unit...</option>
+                              </select>
+                            </label>
+                            ${csvUnitId === "__new__" ? `<label class="study-field">
+                                    <span>New unit title</span>
+                                    <input type="text" class="taro-input" value="${escapeHtml(csvUnitTitle)}" data-csv-unit-title />
+                                  </label>` : ""}
+                            <label class="study-field">
+                              <span>Lesson title</span>
+                              <input type="text" class="taro-input" value="${escapeHtml(csvLessonTitle)}" data-csv-lesson-title />
+                            </label>
+                          </div>
+                          <textarea class="taro-input study-json-area" rows="10" placeholder="Term 1&#9;Definition 1&#10;Term 2&#9;Definition 2" data-csv-input>${escapeHtml(csvText)}</textarea>
+                          ${csvCards.length > 0 ? `<div class="study-valid-box" style="margin-top:10px"><strong>Ready:</strong> ${csvCards.length} flashcard${csvCards.length === 1 ? "" : "s"} detected.</div>` : ""}
+                          <div class="study-row-end" style="margin-top:12px">
+                            <button type="button" class="taro-btn taro-btn-primary" data-apply-csv ${csvCards.length > 0 ? "" : "disabled"}>Import ${csvCards.length} flashcard${csvCards.length === 1 ? "" : "s"}</button>
+                          </div>`}
+                  </div>` : `<div class="taro-card taro-muted">You have read-only access to this workspace, so importing is disabled.</div>`}
       </div>
     `;
       container.querySelector("[data-close]")?.addEventListener("click", onClose);
+      container.querySelectorAll("[data-io-main]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const next = btn.dataset.ioMain;
+          if (next === "import" || next === "prompts" || next === "export") {
+            mainTab = next;
+            render3();
+          }
+        });
+      });
       container.querySelectorAll("[data-io-tab]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const nextTab = btn.dataset.ioTab;
           tab = nextTab === "csv" ? "csv" : nextTab === "md" ? "md" : "json";
           render3();
         });
+      });
+      container.querySelector("[data-prompt-style]")?.addEventListener("change", (e) => {
+        promptStyle = e.target.value;
+      });
+      container.querySelector("[data-copy-selected-prompt]")?.addEventListener("click", async () => {
+        const prompt = promptStyle === "coding" ? CODING_AI_AUTHORING_PROMPT : promptStyle === "graphics" ? GRAPHICS_AI_AUTHORING_PROMPT : AI_AUTHORING_PROMPT;
+        const label = promptStyle === "coding" ? "Programming & CS" : promptStyle === "graphics" ? "Graphics & Shaders" : "General";
+        const res = await taro.ui.copyText(prompt);
+        await taro.ui.toast(res.ok ? `Copied ${label} AI Prompt` : "Could not copy prompt", res.ok ? "success" : "error");
       });
       container.querySelector("[data-download-json]")?.addEventListener("click", async () => {
         const json2 = exportModuleToJson(mod);
@@ -38079,18 +38197,6 @@ return typeof solve === 'function' ? solve : null;`)(mockConsole);
       container.querySelector("[data-copy-json]")?.addEventListener("click", async () => {
         const res = await taro.ui.copyText(exportModuleToJson(mod));
         await taro.ui.toast(res.ok ? "Copied module JSON" : "Could not copy JSON", res.ok ? "success" : "error");
-      });
-      container.querySelector("[data-copy-prompt]")?.addEventListener("click", async () => {
-        const res = await taro.ui.copyText(AI_AUTHORING_PROMPT);
-        await taro.ui.toast(res.ok ? "Copied AI Authoring Prompt" : "Could not copy prompt", res.ok ? "success" : "error");
-      });
-      container.querySelector("[data-copy-coding-prompt]")?.addEventListener("click", async () => {
-        const res = await taro.ui.copyText(CODING_AI_AUTHORING_PROMPT);
-        await taro.ui.toast(res.ok ? "Copied Coding / CS Authoring Prompt" : "Could not copy prompt", res.ok ? "success" : "error");
-      });
-      container.querySelector("[data-copy-graphics-prompt]")?.addEventListener("click", async () => {
-        const res = await taro.ui.copyText(GRAPHICS_AI_AUTHORING_PROMPT);
-        await taro.ui.toast(res.ok ? "Copied Graphics Programming Prompt" : "Could not copy prompt", res.ok ? "success" : "error");
       });
       container.querySelector("[data-copy-weak-prompt]")?.addEventListener("click", async () => {
         const { prompt, count } = buildWeakAreasPrompt(mod, progressMap);

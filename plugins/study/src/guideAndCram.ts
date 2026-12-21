@@ -22,33 +22,106 @@ export function renderStudyGuideView(
   }
 ) {
   const { taro, mod, glossary, onBack } = opts;
-  let unitFilter = opts.initialUnitId || 'all';
+  const totalLessonCount = mod.units.reduce((acc, u) => acc + u.lessons.length, 0);
+  // Default to the first unit on large modules so opening Study Guide is instant instead of parsing dozens of lessons synchronously.
+  let unitFilter = opts.initialUnitId || (totalLessonCount > 6 && mod.units.length > 1 ? mod.units[0].id : 'all');
   let lessonFilter = opts.initialLessonId || 'all';
-  let includeCards = true;
+  let includeCards = Boolean(opts.initialLessonId) || totalLessonCount <= 8;
   let compactPrint = false;
   let query = '';
+  const PAGE_SIZE = 5;
+  let visibleLessonLimit = PAGE_SIZE;
+  let searchTimer: number | null = null;
+
+  // Per-lesson rendered HTML cache so switching filters or typing never re-runs Marked/KaTeX/highlight.js for already-rendered lessons.
+  const lessonHtmlCache = new Map<string, string>();
+  const renderLessonArticle = (l: StudyLesson): string => {
+    const key = `${l.id}|${includeCards ? 1 : 0}`;
+    const cached = lessonHtmlCache.get(key);
+    if (cached !== undefined) return cached;
+    const html = `<article class="study-guide-lesson taro-card">
+      <h3 class="study-guide-lesson-title">${escapeHtml(l.title)}</h3>
+      ${l.subtitle ? `<div class="study-guide-subtitle taro-muted">${escapeHtml(l.subtitle)}</div>` : ''}
+      ${
+        l.summary_md?.trim()
+          ? `<div class="study-prose">${renderRichHtml(l.summary_md, { inline: false, glossary })}</div>`
+          : `<p class="taro-muted">No cheat sheet notes written for this lesson yet.</p>`
+      }
+      ${
+        l.glossary && l.glossary.length > 0
+          ? `<div class="study-guide-section">
+              <h4>Key Terms &amp; Syntax</h4>
+              <div class="study-glossary-table-wrap">
+                <table class="study-glossary-table">
+                  <thead><tr><th>Term</th><th>Explanation</th><th>Syntax</th></tr></thead>
+                  <tbody>
+                    ${l.glossary
+                      .map(
+                        (g) => `<tr>
+                          <td><code>${escapeHtml(g.term)}</code></td>
+                          <td>${escapeHtml(g.info)}</td>
+                          <td>${g.syntax ? `<code>${escapeHtml(g.syntax)}</code>` : ''}</td>
+                        </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`
+          : ''
+      }
+      ${
+        includeCards && l.flashcards.length > 0
+          ? `<div class="study-guide-section">
+              <h4>Quick Q&amp;A Recap (${l.flashcards.length})</h4>
+              <div class="study-qa-list">
+                ${l.flashcards
+                  .map(
+                    (fc) => `<div class="study-qa-item">
+                      <div class="study-qa-q"><strong>Q:</strong> ${renderRichHtml(fc.front, { inline: true, glossary })}</div>
+                      <div class="study-qa-a"><strong>A:</strong> ${renderRichHtml(fc.back, { inline: true, glossary })}</div>
+                    </div>`
+                  )
+                  .join('')}
+              </div>
+            </div>`
+          : ''
+      }
+    </article>`;
+    lessonHtmlCache.set(key, html);
+    return html;
+  };
+
+  // Precompute lowercase search text per lesson once so filtering is O(n) string includes with zero allocations.
+  const searchHayByLessonId = new Map<string, string>();
+  for (const u of mod.units) {
+    for (const l of u.lessons) {
+      searchHayByLessonId.set(
+        l.id,
+        [
+          u.title,
+          l.title,
+          l.subtitle || '',
+          l.summary_md || '',
+          ...(l.glossary || []).map((g) => `${g.term} ${g.info}`),
+          ...l.flashcards.map((fc) => `${fc.front} ${fc.back}`),
+        ]
+          .join(' ')
+          .toLowerCase()
+      );
+    }
+  }
 
   const getFilteredUnits = (): StudyUnit[] => {
     const q = query.trim().toLowerCase();
     const out: StudyUnit[] = [];
     for (const u of mod.units) {
-      if (unitFilter !== 'all' && u.id !== unitFilter) continue;
+      // When searching, search across all units even if a single unit was auto-selected.
+      if (!q && unitFilter !== 'all' && u.id !== unitFilter) continue;
       const lessons: StudyLesson[] = [];
       for (const l of u.lessons) {
-        if (lessonFilter !== 'all' && l.id !== lessonFilter) continue;
-        if (q) {
-          const hay = [
-            u.title,
-            l.title,
-            l.subtitle || '',
-            l.summary_md || '',
-            ...(l.glossary || []).map((g) => `${g.term} ${g.info}`),
-            ...l.flashcards.map((fc) => `${fc.front} ${fc.back}`),
-          ]
-            .join(' ')
-            .toLowerCase();
-          if (!hay.includes(q)) continue;
-        }
+        if (!q && lessonFilter !== 'all' && l.id !== lessonFilter) continue;
+        if (q && !(searchHayByLessonId.get(l.id) || '').includes(q)) continue;
         lessons.push(l);
       }
       if (lessons.length > 0) out.push({ ...u, lessons });
@@ -56,42 +129,123 @@ export function renderStudyGuideView(
     return out;
   };
 
-  const render = () => {
+  const flatLessons: Array<{ unitId: string; lessonId: string; title: string }> = [];
+  for (const u of mod.units) {
+    for (const l of u.lessons) {
+      flatLessons.push({ unitId: u.id, lessonId: l.id, title: l.title });
+    }
+  }
+
+  const renderContent = () => {
+    const contentHost = container.querySelector<HTMLElement>('[data-guide-content]');
+    if (!contentHost) return;
     const units = getFilteredUnits();
     const activeUnit = unitFilter !== 'all' ? mod.units.find((u) => u.id === unitFilter) : undefined;
     const singleLessonObj =
-      lessonFilter !== 'all' && activeUnit
+      !query.trim() && lessonFilter !== 'all' && activeUnit
         ? activeUnit.lessons.find((l) => l.id === lessonFilter)
         : undefined;
-
-    const flatLessons: Array<{ unitId: string; lessonId: string; title: string }> = [];
-    for (const u of mod.units) {
-      for (const l of u.lessons) {
-        flatLessons.push({ unitId: u.id, lessonId: l.id, title: l.title });
-      }
-    }
     const flatIdx = singleLessonObj ? flatLessons.findIndex((x) => x.lessonId === singleLessonObj.id) : -1;
     const prevLesson = flatIdx > 0 ? flatLessons[flatIdx - 1] : null;
     const nextLesson = flatIdx >= 0 && flatIdx + 1 < flatLessons.length ? flatLessons[flatIdx + 1] : null;
 
+    const totalMatchingLessons = units.reduce((acc, u) => acc + u.lessons.length, 0);
+    let renderedCount = 0;
+    const chunks: string[] = [];
+
+    for (const u of units) {
+      if (renderedCount >= visibleLessonLimit) break;
+      const slice: StudyLesson[] = [];
+      for (const l of u.lessons) {
+        if (renderedCount >= visibleLessonLimit) break;
+        slice.push(l);
+        renderedCount += 1;
+      }
+      if (slice.length === 0) continue;
+      chunks.push(`<section class="study-guide-unit">
+        <h2 class="study-guide-unit-title">${escapeHtml(u.title)}</h2>
+        ${u.description ? `<p class="taro-muted">${escapeHtml(u.description)}</p>` : ''}
+        ${slice.map((l) => renderLessonArticle(l)).join('')}
+      </section>`);
+    }
+
+    const remaining = Math.max(0, totalMatchingLessons - renderedCount);
+
+    contentHost.innerHTML = `
+      ${
+        units.length === 0
+          ? `<div class="study-empty taro-card">No matching lessons found in this module.</div>`
+          : chunks.join('')
+      }
+      ${
+        remaining > 0
+          ? `<div class="study-guide-more taro-card study-no-print" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:12px 14px">
+              <span class="taro-muted">Showing ${renderedCount} of ${totalMatchingLessons} lessons to keep scrolling fast.</span>
+              <div class="study-btn-group">
+                <button type="button" class="taro-btn taro-btn-primary" data-show-more>Show next ${Math.min(PAGE_SIZE, remaining)}</button>
+                <button type="button" class="taro-btn" data-show-all>Load all (${remaining} more)</button>
+              </div>
+            </div>`
+          : ''
+      }
+      ${
+        singleLessonObj && (prevLesson || nextLesson)
+          ? `<div class="study-guide-nav study-no-print">
+              ${
+                prevLesson
+                  ? `<button type="button" class="taro-btn" data-nav-lesson="${escapeHtml(prevLesson.unitId)}|${escapeHtml(prevLesson.lessonId)}">← ${escapeHtml(prevLesson.title)}</button>`
+                  : `<span></span>`
+              }
+              ${
+                nextLesson
+                  ? `<button type="button" class="taro-btn taro-btn-primary" data-nav-lesson="${escapeHtml(nextLesson.unitId)}|${escapeHtml(nextLesson.lessonId)}">${escapeHtml(nextLesson.title)} →</button>`
+                  : `<span></span>`
+              }
+            </div>`
+          : ''
+      }
+    `;
+
+    contentHost.querySelector('[data-show-more]')?.addEventListener('click', () => {
+      visibleLessonLimit += PAGE_SIZE;
+      renderContent();
+    });
+    contentHost.querySelector('[data-show-all]')?.addEventListener('click', () => {
+      visibleLessonLimit = Math.max(totalMatchingLessons, 9999);
+      renderContent();
+    });
+    contentHost.querySelectorAll<HTMLButtonElement>('[data-nav-lesson]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [uId, lId] = (btn.dataset.navLesson || '').split('|');
+        unitFilter = uId;
+        lessonFilter = lId;
+        visibleLessonLimit = PAGE_SIZE;
+        renderShell();
+        window.scrollTo?.({ top: 0, behavior: 'smooth' });
+      });
+    });
+  };
+
+  const renderShell = () => {
+    const activeUnit = unitFilter !== 'all' ? mod.units.find((u) => u.id === unitFilter) : undefined;
     container.innerHTML = `
       <div class="study-guide-shell study-print-sheet${compactPrint ? ' is-compact-sheet' : ''}">
         <div class="study-guide-controls taro-card study-no-print">
           <div class="study-guide-row">
             ${onBack ? `<button type="button" class="taro-btn" data-back>Back</button>` : ''}
             <select class="taro-input study-select" data-unit-filter>
-              <option value="all">All units (${mod.units.length})</option>
+              <option value="all" ${unitFilter === 'all' ? 'selected' : ''}>All units (${mod.units.length})</option>
               ${mod.units
                 .map(
                   (u) =>
-                    `<option value="${escapeHtml(u.id)}" ${unitFilter === u.id ? 'selected' : ''}>${escapeHtml(u.title)}</option>`
+                    `<option value="${escapeHtml(u.id)}" ${unitFilter === u.id ? 'selected' : ''}>${escapeHtml(u.title)} (${u.lessons.length})</option>`
                 )
                 .join('')}
             </select>
             ${
               activeUnit
                 ? `<select class="taro-input study-select" data-lesson-filter>
-                    <option value="all">All lessons in unit</option>
+                    <option value="all" ${lessonFilter === 'all' ? 'selected' : ''}>All lessons in unit (${activeUnit.lessons.length})</option>
                     ${activeUnit.lessons
                       .map(
                         (l) =>
@@ -101,7 +255,7 @@ export function renderStudyGuideView(
                   </select>`
                 : ''
             }
-            <input type="search" class="taro-input study-search-input" placeholder="Filter cheat sheet..." value="${escapeHtml(query)}" data-guide-search />
+            <input type="search" class="taro-input study-search-input" placeholder="Search all notes..." value="${escapeHtml(query)}" data-guide-search />
           </div>
           <div class="study-guide-row study-guide-actions">
             <label class="study-check-label">
@@ -119,137 +273,58 @@ export function renderStudyGuideView(
             </div>
           </div>
         </div>
-
-        ${
-          units.length === 0
-            ? `<div class="study-empty taro-card">No matching lessons found in this module.</div>`
-            : units
-                .map(
-                  (u) => `<section class="study-guide-unit">
-                    <h2 class="study-guide-unit-title">${escapeHtml(u.title)}</h2>
-                    ${u.description ? `<p class="taro-muted">${escapeHtml(u.description)}</p>` : ''}
-                    ${u.lessons
-                      .map(
-                        (l) => `<article class="study-guide-lesson taro-card">
-                          <h3 class="study-guide-lesson-title">${escapeHtml(l.title)}</h3>
-                          ${l.subtitle ? `<div class="study-guide-subtitle taro-muted">${escapeHtml(l.subtitle)}</div>` : ''}
-                          ${
-                            l.summary_md?.trim()
-                              ? `<div class="study-prose">${renderRichHtml(l.summary_md, { inline: false, glossary })}</div>`
-                              : `<p class="taro-muted">No cheat sheet notes written for this lesson yet.</p>`
-                          }
-                          ${
-                            l.glossary && l.glossary.length > 0
-                              ? `<div class="study-guide-section">
-                                  <h4>Key Terms &amp; Syntax</h4>
-                                  <div class="study-glossary-table-wrap">
-                                    <table class="study-glossary-table">
-                                      <thead><tr><th>Term</th><th>Explanation</th><th>Syntax</th></tr></thead>
-                                      <tbody>
-                                        ${l.glossary
-                                          .map(
-                                            (g) => `<tr>
-                                              <td><code>${escapeHtml(g.term)}</code></td>
-                                              <td>${escapeHtml(g.info)}</td>
-                                              <td>${g.syntax ? `<code>${escapeHtml(g.syntax)}</code>` : ''}</td>
-                                            </tr>`
-                                          )
-                                          .join('')}
-                                      </tbody>
-                                    </table>
-                                  </div>
-                                </div>`
-                              : ''
-                          }
-                          ${
-                            includeCards && l.flashcards.length > 0
-                              ? `<div class="study-guide-section">
-                                  <h4>Quick Q&amp;A Recap (${l.flashcards.length})</h4>
-                                  <div class="study-qa-list">
-                                    ${l.flashcards
-                                      .map(
-                                        (fc) => `<div class="study-qa-item">
-                                          <div class="study-qa-q"><strong>Q:</strong> ${renderRichHtml(fc.front, { inline: true, glossary })}</div>
-                                          <div class="study-qa-a"><strong>A:</strong> ${renderRichHtml(fc.back, { inline: true, glossary })}</div>
-                                        </div>`
-                                      )
-                                      .join('')}
-                                  </div>
-                                </div>`
-                              : ''
-                          }
-                        </article>`
-                      )
-                      .join('')}
-                  </section>`
-                )
-                .join('')
-        }
-        ${
-          singleLessonObj && (prevLesson || nextLesson)
-            ? `<div class="study-guide-nav study-no-print">
-                ${
-                  prevLesson
-                    ? `<button type="button" class="taro-btn" data-nav-lesson="${escapeHtml(prevLesson.unitId)}|${escapeHtml(prevLesson.lessonId)}">← ${escapeHtml(prevLesson.title)}</button>`
-                    : `<span></span>`
-                }
-                ${
-                  nextLesson
-                    ? `<button type="button" class="taro-btn taro-btn-primary" data-nav-lesson="${escapeHtml(nextLesson.unitId)}|${escapeHtml(nextLesson.lessonId)}">${escapeHtml(nextLesson.title)} →</button>`
-                    : `<span></span>`
-                }
-              </div>`
-            : ''
-        }
+        <div data-guide-content></div>
       </div>
     `;
 
     container.querySelector('[data-back]')?.addEventListener('click', () => onBack?.());
-    container.querySelectorAll<HTMLButtonElement>('[data-nav-lesson]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const [uId, lId] = (btn.dataset.navLesson || '').split('|');
-        unitFilter = uId;
-        lessonFilter = lId;
-        render();
-        window.scrollTo?.({ top: 0, behavior: 'smooth' });
-      });
-    });
     container.querySelector<HTMLSelectElement>('[data-unit-filter]')?.addEventListener('change', (e) => {
       unitFilter = (e.target as HTMLSelectElement).value;
       lessonFilter = 'all';
-      render();
+      visibleLessonLimit = PAGE_SIZE;
+      renderShell();
     });
     container.querySelector<HTMLSelectElement>('[data-lesson-filter]')?.addEventListener('change', (e) => {
       lessonFilter = (e.target as HTMLSelectElement).value;
-      render();
+      visibleLessonLimit = PAGE_SIZE;
+      renderContent();
     });
     container.querySelector<HTMLInputElement>('[data-guide-search]')?.addEventListener('input', (e) => {
       query = (e.target as HTMLInputElement).value;
-      render();
-      const inp = container.querySelector<HTMLInputElement>('[data-guide-search]');
-      if (inp) {
-        inp.focus();
-        inp.setSelectionRange(query.length, query.length);
-      }
+      visibleLessonLimit = PAGE_SIZE;
+      if (searchTimer !== null) window.clearTimeout(searchTimer);
+      searchTimer = window.setTimeout(() => {
+        searchTimer = null;
+        renderContent();
+      }, 180);
     });
     container.querySelector<HTMLInputElement>('[data-toggle-cards]')?.addEventListener('change', (e) => {
       includeCards = (e.target as HTMLInputElement).checked;
-      render();
+      renderContent();
     });
     container.querySelector<HTMLInputElement>('[data-toggle-compact]')?.addEventListener('change', (e) => {
       compactPrint = (e.target as HTMLInputElement).checked;
-      render();
+      container.querySelector('.study-guide-shell')?.classList.toggle('is-compact-sheet', compactPrint);
     });
 
-    const buildMd = () =>
-      exportStudyGuideToMarkdown({
+    const buildMd = () => {
+      const units = getFilteredUnits();
+      const curUnit = unitFilter !== 'all' ? mod.units.find((u) => u.id === unitFilter) : undefined;
+      const singleLessonObj =
+        !query.trim() && lessonFilter !== 'all' && curUnit
+          ? curUnit.lessons.find((l) => l.id === lessonFilter)
+          : undefined;
+      return exportStudyGuideToMarkdown({
         mod,
         units: singleLessonObj ? undefined : units,
-        singleLesson: singleLessonObj && activeUnit ? { unit: activeUnit, lesson: singleLessonObj } : undefined,
+        singleLesson: singleLessonObj && curUnit ? { unit: curUnit, lesson: singleLessonObj } : undefined,
         includeFlashcards: includeCards,
       });
+    };
 
     container.querySelector('[data-print-guide]')?.addEventListener('click', () => {
+      visibleLessonLimit = 9999;
+      renderContent();
       window.print();
     });
     container.querySelector('[data-copy-md]')?.addEventListener('click', async () => {
@@ -257,12 +332,19 @@ export function renderStudyGuideView(
       await taro.ui.toast(res.ok ? 'Copied Markdown study guide' : 'Could not copy Markdown', res.ok ? 'success' : 'error');
     });
     container.querySelector('[data-download-md]')?.addEventListener('click', async () => {
+      const curUnit = unitFilter !== 'all' ? mod.units.find((u) => u.id === unitFilter) : undefined;
+      const singleLessonObj =
+        !query.trim() && lessonFilter !== 'all' && curUnit
+          ? curUnit.lessons.find((l) => l.id === lessonFilter)
+          : undefined;
       const name = `${slugify(singleLessonObj?.title || mod.title, 'study-guide')}-guide.md`;
       await downloadOrCopyFile(taro, name, buildMd(), 'text/markdown;charset=utf-8');
     });
+
+    renderContent();
   };
 
-  render();
+  renderShell();
 }
 
 /**
