@@ -37,6 +37,83 @@ import type {
   VulkanBarrierPayload,
 } from './types';
 
+export function resolveClassifyBucket(raw: unknown, buckets: string[]): number {
+  if (typeof raw === 'number' && Number.isInteger(raw)) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    const lower = trimmed.toLowerCase();
+    const idx = buckets.findIndex((b) => b.trim().toLowerCase() === lower);
+    if (idx >= 0) return idx;
+  }
+  return -1;
+}
+
+export function normaliseVulkanStage(raw: string): string {
+  const s = raw.trim().toUpperCase().replace(/^VK_PIPELINE_STAGE_2?_/, '').replace(/_BIT(_KHR|_EXT)?$/, '');
+  return s || 'NONE';
+}
+
+export function normaliseVulkanAccess(raw: string): string {
+  const s = raw.trim().toUpperCase().replace(/^VK_ACCESS_2?_/, '').replace(/_BIT(_KHR|_EXT)?$/, '');
+  return s || 'NONE';
+}
+
+export function normaliseVulkanLayout(raw: string): string {
+  return raw.trim().toUpperCase().replace(/^VK_IMAGE_LAYOUT_/, '');
+}
+
+/**
+ * Normalises persisted question payloads on load (e.g. AI-authored string bucket labels
+ * on `classify` or verbose `VK_*` / empty-array access masks on `vulkan_barrier`) so
+ * grading and dropdowns always match cleanly.
+ */
+export function normaliseQuestionForRuntime(q: StudyQuestion): StudyQuestion {
+  if (!q || typeof q !== 'object' || !q.payload || typeof q.payload !== 'object') return q;
+  if (q.type === 'classify') {
+    const p = q.payload as ClassifyPayload;
+    if (Array.isArray(p.buckets) && Array.isArray(p.items)) {
+      const needsFix = p.items.some((it) => typeof it?.bucket !== 'number');
+      if (needsFix) {
+        return {
+          ...q,
+          payload: {
+            ...p,
+            items: p.items.map((it) => ({
+              ...it,
+              bucket: resolveClassifyBucket((it as any)?.bucket, p.buckets),
+            })),
+          },
+        };
+      }
+    }
+  }
+  if (q.type === 'vulkan_barrier') {
+    const p = q.payload as VulkanBarrierPayload;
+    const normArr = (arr: unknown, fn: (s: string) => string): string[] => {
+      const list = Array.isArray(arr)
+        ? arr.map((x) => fn(String(x ?? ''))).filter(Boolean)
+        : typeof arr === 'string' && arr.trim()
+          ? [fn(arr)]
+          : [];
+      return list.length > 0 ? Array.from(new Set(list)) : ['NONE'];
+    };
+    return {
+      ...q,
+      payload: {
+        ...p,
+        expected_src_stage: normArr(p.expected_src_stage, normaliseVulkanStage),
+        expected_src_access: normArr(p.expected_src_access, normaliseVulkanAccess),
+        expected_dst_stage: normArr(p.expected_dst_stage, normaliseVulkanStage),
+        expected_dst_access: normArr(p.expected_dst_access, normaliseVulkanAccess),
+        expected_old_layout: p.expected_old_layout ? normaliseVulkanLayout(p.expected_old_layout) : undefined,
+        expected_new_layout: p.expected_new_layout ? normaliseVulkanLayout(p.expected_new_layout) : undefined,
+      },
+    };
+  }
+  return q;
+}
+
 export const STUDY_COLOR_PALETTE = [
   '#8A52F7',
   '#2E97F5',
@@ -633,7 +710,7 @@ function validateAndNormalizeQuestion(
           .filter((it: any) => it && typeof it === 'object')
           .map((it: any) => ({
             text: String(it.text || '').trim(),
-            bucket: Number(it.bucket),
+            bucket: resolveClassifyBucket(it.bucket, buckets),
             code: it.code ? String(it.code) : undefined,
           }))
           .filter((it: { text: string; bucket: number }) => Boolean(it.text) && Number.isInteger(it.bucket) && it.bucket >= 0 && it.bucket < buckets.length)
@@ -791,16 +868,18 @@ function validateAndNormalizeQuestion(
 
   if (type === 'vulkan_barrier') {
     const prompt = String(src.prompt || 'Configure the Vulkan barrier for this transition:').trim();
-    const toStrArr = (v: unknown): string[] =>
-      Array.isArray(v)
-        ? v.map((x) => String(x ?? '').trim()).filter(Boolean)
+    const toNormArr = (v: unknown, fn: (s: string) => string): string[] => {
+      const list = Array.isArray(v)
+        ? v.map((x) => fn(String(x ?? ''))).filter(Boolean)
         : typeof v === 'string' && v.trim()
-          ? [v.trim()]
+          ? [fn(v)]
           : [];
-    const expected_src_stage = toStrArr(src.expected_src_stage);
-    const expected_src_access = toStrArr(src.expected_src_access);
-    const expected_dst_stage = toStrArr(src.expected_dst_stage);
-    const expected_dst_access = toStrArr(src.expected_dst_access);
+      return list.length > 0 ? Array.from(new Set(list)) : (Array.isArray(v) ? ['NONE'] : []);
+    };
+    const expected_src_stage = toNormArr(src.expected_src_stage, normaliseVulkanStage);
+    const expected_src_access = toNormArr(src.expected_src_access, normaliseVulkanAccess);
+    const expected_dst_stage = toNormArr(src.expected_dst_stage, normaliseVulkanStage);
+    const expected_dst_access = toNormArr(src.expected_dst_access, normaliseVulkanAccess);
     if (!expected_src_stage.length || !expected_src_access.length || !expected_dst_stage.length || !expected_dst_access.length) {
       errors.push(`${label} (vulkan_barrier): needs expected_src_stage, expected_src_access, expected_dst_stage, and expected_dst_access.`);
       return null;
@@ -812,8 +891,8 @@ function validateAndNormalizeQuestion(
       expected_src_access,
       expected_dst_stage,
       expected_dst_access,
-      expected_old_layout: src.expected_old_layout ? String(src.expected_old_layout).trim() : undefined,
-      expected_new_layout: src.expected_new_layout ? String(src.expected_new_layout).trim() : undefined,
+      expected_old_layout: src.expected_old_layout ? normaliseVulkanLayout(String(src.expected_old_layout)) : undefined,
+      expected_new_layout: src.expected_new_layout ? normaliseVulkanLayout(String(src.expected_new_layout)) : undefined,
       hint,
       explanation,
       ...commonExtras,

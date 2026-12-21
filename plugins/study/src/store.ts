@@ -19,7 +19,7 @@ import type {
   StudyUnit,
   WorkspaceStudyModuleSummary,
 } from './types';
-import { STUDY_COLOR_PALETTE, slugify } from './importer';
+import { STUDY_COLOR_PALETTE, normaliseQuestionForRuntime, slugify } from './importer';
 import {
   applyStudyReviewToProfile,
   claimDailyQuestState,
@@ -123,7 +123,9 @@ export function parseModuleFromDocData(
             mastery_reps: typeof rawL.mastery_reps === 'number' ? rawL.mastery_reps : undefined,
             position: typeof rawL.position === 'number' ? rawL.position : lIdx,
             flashcards: Array.isArray(rawL.flashcards) ? (rawL.flashcards as StudyFlashcard[]) : [],
-            questions: Array.isArray(rawL.questions) ? (rawL.questions as StudyQuestion[]) : [],
+            questions: Array.isArray(rawL.questions)
+              ? (rawL.questions as StudyQuestion[]).map(normaliseQuestionForRuntime)
+              : [],
           };
         })
         .filter((x): x is StudyLesson => x !== null)

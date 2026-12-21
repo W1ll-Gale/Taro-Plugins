@@ -1599,6 +1599,69 @@
   });
 
   // plugins/study/src/importer.ts
+  function resolveClassifyBucket(raw, buckets) {
+    if (typeof raw === "number" && Number.isInteger(raw)) return raw;
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (/^\d+$/.test(trimmed)) return Number(trimmed);
+      const lower = trimmed.toLowerCase();
+      const idx = buckets.findIndex((b) => b.trim().toLowerCase() === lower);
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  }
+  function normaliseVulkanStage(raw) {
+    const s = raw.trim().toUpperCase().replace(/^VK_PIPELINE_STAGE_2?_/, "").replace(/_BIT(_KHR|_EXT)?$/, "");
+    return s || "NONE";
+  }
+  function normaliseVulkanAccess(raw) {
+    const s = raw.trim().toUpperCase().replace(/^VK_ACCESS_2?_/, "").replace(/_BIT(_KHR|_EXT)?$/, "");
+    return s || "NONE";
+  }
+  function normaliseVulkanLayout(raw) {
+    return raw.trim().toUpperCase().replace(/^VK_IMAGE_LAYOUT_/, "");
+  }
+  function normaliseQuestionForRuntime(q) {
+    if (!q || typeof q !== "object" || !q.payload || typeof q.payload !== "object") return q;
+    if (q.type === "classify") {
+      const p = q.payload;
+      if (Array.isArray(p.buckets) && Array.isArray(p.items)) {
+        const needsFix = p.items.some((it2) => typeof it2?.bucket !== "number");
+        if (needsFix) {
+          return {
+            ...q,
+            payload: {
+              ...p,
+              items: p.items.map((it2) => ({
+                ...it2,
+                bucket: resolveClassifyBucket(it2?.bucket, p.buckets)
+              }))
+            }
+          };
+        }
+      }
+    }
+    if (q.type === "vulkan_barrier") {
+      const p = q.payload;
+      const normArr = (arr, fn2) => {
+        const list = Array.isArray(arr) ? arr.map((x) => fn2(String(x ?? ""))).filter(Boolean) : typeof arr === "string" && arr.trim() ? [fn2(arr)] : [];
+        return list.length > 0 ? Array.from(new Set(list)) : ["NONE"];
+      };
+      return {
+        ...q,
+        payload: {
+          ...p,
+          expected_src_stage: normArr(p.expected_src_stage, normaliseVulkanStage),
+          expected_src_access: normArr(p.expected_src_access, normaliseVulkanAccess),
+          expected_dst_stage: normArr(p.expected_dst_stage, normaliseVulkanStage),
+          expected_dst_access: normArr(p.expected_dst_access, normaliseVulkanAccess),
+          expected_old_layout: p.expected_old_layout ? normaliseVulkanLayout(p.expected_old_layout) : void 0,
+          expected_new_layout: p.expected_new_layout ? normaliseVulkanLayout(p.expected_new_layout) : void 0
+        }
+      };
+    }
+    return q;
+  }
   var STUDY_COLOR_PALETTE = [
     "#8A52F7",
     "#2E97F5",
@@ -2059,7 +2122,7 @@
       const buckets = Array.isArray(src.buckets) ? src.buckets.map((b) => String(b ?? "").trim()).filter(Boolean) : [];
       const items = Array.isArray(src.items) ? src.items.filter((it2) => it2 && typeof it2 === "object").map((it2) => ({
         text: String(it2.text || "").trim(),
-        bucket: Number(it2.bucket),
+        bucket: resolveClassifyBucket(it2.bucket, buckets),
         code: it2.code ? String(it2.code) : void 0
       })).filter((it2) => Boolean(it2.text) && Number.isInteger(it2.bucket) && it2.bucket >= 0 && it2.bucket < buckets.length) : [];
       if (buckets.length < 2 || items.length < 2) {
@@ -2193,11 +2256,14 @@
     }
     if (type === "vulkan_barrier") {
       const prompt = String(src.prompt || "Configure the Vulkan barrier for this transition:").trim();
-      const toStrArr = (v) => Array.isArray(v) ? v.map((x) => String(x ?? "").trim()).filter(Boolean) : typeof v === "string" && v.trim() ? [v.trim()] : [];
-      const expected_src_stage = toStrArr(src.expected_src_stage);
-      const expected_src_access = toStrArr(src.expected_src_access);
-      const expected_dst_stage = toStrArr(src.expected_dst_stage);
-      const expected_dst_access = toStrArr(src.expected_dst_access);
+      const toNormArr = (v, fn2) => {
+        const list = Array.isArray(v) ? v.map((x) => fn2(String(x ?? ""))).filter(Boolean) : typeof v === "string" && v.trim() ? [fn2(v)] : [];
+        return list.length > 0 ? Array.from(new Set(list)) : Array.isArray(v) ? ["NONE"] : [];
+      };
+      const expected_src_stage = toNormArr(src.expected_src_stage, normaliseVulkanStage);
+      const expected_src_access = toNormArr(src.expected_src_access, normaliseVulkanAccess);
+      const expected_dst_stage = toNormArr(src.expected_dst_stage, normaliseVulkanStage);
+      const expected_dst_access = toNormArr(src.expected_dst_access, normaliseVulkanAccess);
       if (!expected_src_stage.length || !expected_src_access.length || !expected_dst_stage.length || !expected_dst_access.length) {
         errors.push(`${label} (vulkan_barrier): needs expected_src_stage, expected_src_access, expected_dst_stage, and expected_dst_access.`);
         return null;
@@ -2209,8 +2275,8 @@
         expected_src_access,
         expected_dst_stage,
         expected_dst_access,
-        expected_old_layout: src.expected_old_layout ? String(src.expected_old_layout).trim() : void 0,
-        expected_new_layout: src.expected_new_layout ? String(src.expected_new_layout).trim() : void 0,
+        expected_old_layout: src.expected_old_layout ? normaliseVulkanLayout(String(src.expected_old_layout)) : void 0,
+        expected_new_layout: src.expected_new_layout ? normaliseVulkanLayout(String(src.expected_new_layout)) : void 0,
         hint,
         explanation,
         ...commonExtras
@@ -31902,7 +31968,7 @@ Please report this to https://github.com/markedjs/marked.`;
           mastery_reps: typeof rawL.mastery_reps === "number" ? rawL.mastery_reps : void 0,
           position: typeof rawL.position === "number" ? rawL.position : lIdx,
           flashcards: Array.isArray(rawL.flashcards) ? rawL.flashcards : [],
-          questions: Array.isArray(rawL.questions) ? rawL.questions : []
+          questions: Array.isArray(rawL.questions) ? rawL.questions.map(normaliseQuestionForRuntime) : []
         };
       }).filter((x) => x !== null).sort((a2, b) => a2.position - b.position);
       return {
